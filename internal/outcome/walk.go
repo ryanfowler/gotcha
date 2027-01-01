@@ -43,7 +43,9 @@ type Way struct {
 
 	into  *ssa.BasicBlock // the block of the instruction for WayInto, or nil
 	blind bool            // the walk knows nothing about the conditions
-	limit int             // of the places, or 0 for the usual one
+	// asksCalls tells that the walk does not enter a loop that is empty for each call of the function; see emptyLoop.
+	asksCalls bool
+	limit     int // of the places, or 0 for the usual one
 	// from is what the run knows at Start, for a walk that has no way to Start, or nil. passed is also only for this walk; see node.
 	from   *Known
 	passed string
@@ -103,11 +105,42 @@ func Walk[M comparable](r *Results, w Way, start M, steps Steps[M]) *Found {
 	if found = r.underCallers(w, found); found.Open == nil {
 		found.Open = r.noRunTo(w.Start.next())
 	}
+	if found.Open == nil && !w.asksCalls {
+		if loop := r.emptyLoopOn(w, found); loop != nil {
+			w.asksCalls = true
+			if other := Walk(r, w, start, steps); other != nil {
+				return other
+			}
+			found.Open = loop
+		}
+	}
 	if found.Open == nil && found.End != nil {
 		// A call can give two parameters the same value.
 		found.Open = r.sourcesFor(found.End.Parent()).disagreement(found.End.Block(), func(cond ssa.Value) bool { return every(r.originsOf(cond), isParameter) })
 	}
 	return found
+}
+
+// emptyLoopOn returns the first step of found, a run of the way w, to an iteration of a loop that is always empty, or nil.
+func (r *Results) emptyLoopOn(w Way, found *Found) *Open {
+	path := w.pathOf(found)
+	for i := 1; i < len(path); i++ {
+		from := path[i-1]
+		if branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If); ok && from.Succs[0] != from.Succs[1] {
+			if step := r.emptyLoop(branch); step >= 0 && from.Succs[step] == path[i] {
+				return &Open{Branch: branch, Holds: step == 0}
+			}
+		}
+	}
+	return nil
+}
+
+// pathOf returns the blocks of found, a run of the way, and also the block before the step Begin.
+func (w *Way) pathOf(found *Found) []*ssa.BasicBlock {
+	if w.Begin == nil {
+		return found.Path
+	}
+	return append([]*ssa.BasicBlock{w.Begin[0]}, found.Path...)
 }
 
 // next returns the instruction after the place, or the last one of the block.
@@ -456,6 +489,9 @@ func (k *walk[M]) neverTaken(b *ssa.BasicBlock) int {
 	}
 	if k.w.into != nil {
 		return k.r.neverStep(branch)
+	}
+	if k.w.asksCalls {
+		return k.r.emptyLoop(branch)
 	}
 	return -1
 }

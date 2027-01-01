@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -418,15 +419,15 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 			return s.load(x, want)
 		}
 	case *ssa.Convert:
+		if isTypeParam(x.X.Type()) || isTypeParam(x.Type()) {
+			return give(Unclear) // each type of the constraint has its own numbers
+		}
 		from, isBasic := x.X.Type().Underlying().(*types.Basic)
 		if to, ok := x.Type().Underlying().(*types.Basic); ok && isBasic && (from.Info()&to.Info()&types.IsInteger != 0 || from.Info()&to.Info()&types.IsString != 0) {
-			if !keepsValue(from, to) {
-				if s.outside(x.X) {
-					return anyOf(x.Type(), want)
-				}
-				return give(Unclear)
+			if from.Info()&types.IsInteger == 0 {
+				return s.value(x.X, want)
 			}
-			return s.value(x.X, want)
+			return s.converted(x, s.r.integerOf(from), s.r.integerOf(to), want)
 		}
 	case *ssa.Field:
 		if !isResponseField(fieldOfValue(x)) && s.outside(x.X) {
@@ -440,9 +441,98 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 	return give(Unclear)
 }
 
-// keepsValue reports whether each value of the type from has the same value in the type to.
-func keepsValue(from, to *types.Basic) bool {
-	return from.Info()&types.IsInteger == 0 || len(numbersOf(from).and(numbersOf(to).others())) == 0
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
+}
+
+// integerType tells which numbers an integer type has on the platform of the analysis.
+type integerType struct {
+	bits     int
+	unsigned bool
+}
+
+func (r *Results) integerOf(t *types.Basic) integerType {
+	return integerType{8 * int(r.pass.TypesSizes.Sizeof(t)), t.Info()&types.IsUnsigned != 0}
+}
+
+// limits returns the lowest number of the type, and the first one that is too large for it.
+func (t integerType) limits() (low, end constant.Value) {
+	if t.unsigned {
+		return constant.MakeInt64(0), powerOfTwo(t.bits)
+	}
+	end = powerOfTwo(t.bits - 1)
+	return constant.UnaryOp(token.SUB, end, 0), end
+}
+
+func powerOfTwo(n int) constant.Value {
+	return constant.Shift(constant.MakeInt64(1), token.SHL, uint(n))
+}
+
+// beyond is a part of an integer type: the numbers at one end that a different type does not have. A conversion to this type adds change to
+// each of them, possibly more than one time.
+type beyond struct {
+	is     test
+	change constant.Value
+}
+
+// beyond returns the numbers of from that the type does not have.
+func (to integerType) beyond(from integerType) (parts []beyond) {
+	low, end := to.limits()
+	fromLow, fromEnd := from.limits()
+	if constant.Compare(fromEnd, token.GTR, end) {
+		parts = append(parts, beyond{test{op: token.GEQ, value: end}, constant.UnaryOp(token.SUB, powerOfTwo(to.bits), 0)})
+	}
+	if constant.Compare(fromLow, token.LSS, low) {
+		parts = append(parts, beyond{test{op: token.LSS, value: low}, powerOfTwo(to.bits)})
+	}
+	return parts
+}
+
+// converted tells if the conversion x of an integer can give such a value. A number that is too large or too small for the new type becomes a
+// different one: int64(u) is -1 for the largest uint64.
+func (s *sources) converted(x *ssa.Convert, from, to integerType, want []test) source {
+	parts := to.beyond(from)
+	if len(parts) == 0 {
+		return s.value(x.X, want)
+	}
+	if from.bits >= to.bits && s.outside(x.X) {
+		return anyOf(x.Type(), want)
+	}
+	kept := slices.Clone(want)
+	for _, part := range parts {
+		kept = append(kept, oppositeTest(part.is))
+	}
+	found := s.value(x.X, kept)
+	for _, part := range parts {
+		if found.can == Possible {
+			break
+		}
+		before := []test{part.is}
+		if from.bits > to.bits {
+			// The search does not calculate how often the conversion adds the change.
+			if s.value(x.X, before).can != Impossible {
+				found = found.or(give(Unclear))
+			}
+			continue
+		}
+		for _, t := range want {
+			if t.value == nil || t.value.Kind() != constant.Int {
+				return give(Unclear)
+			}
+			before = append(before, test{op: t.op, value: constant.BinaryOp(t.value, token.SUB, part.change)})
+		}
+		found = found.or(s.value(x.X, before))
+	}
+	return found
+}
+
+// oppositeTest returns the test for the numbers that do not fulfill t, which is a test for one end of a range.
+func oppositeTest(t test) test {
+	if t.op == token.LSS {
+		return test{op: token.GEQ, value: t.value}
+	}
+	return test{op: token.LSS, value: t.value}
 }
 
 // fits tells if the constant value fulfills the tests.
@@ -535,7 +625,10 @@ func anyOf(t types.Type, want []test) source {
 		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
 			nums = nums.and(numbersFor(w.op, n))
 		} else if isInteger(t) {
-			return give(Unclear)
+			if w.value.Kind() != constant.Int || constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
+				return give(Unclear)
+			}
+			nums = nums.and(numbers{{math.MinInt64, math.MaxInt64 - 1}}) // these are surely less than the large number
 		}
 	}
 	switch {
@@ -741,7 +834,18 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		if mask, ok := x.Y.(*ssa.Const); ok && mask.Value != nil && len(want) == 1 && want[0].value != nil && want[0].value.Kind() == constant.Int && s.outside(x.X) {
 			bits, isPart := constant.ToInt(mask.Value), constant.BinaryOp(want[0].value, token.AND, mask.Value)
 			if want[0].op == token.EQL && constant.Compare(isPart, token.EQL, want[0].value) || want[0].op == token.NEQ && constant.Sign(bits) != 0 {
-				return give(Possible)
+				// A number from outside is possibly a smaller one after a conversion, and then does not have each bit.
+				numbers := []constant.Value{want[0].value}
+				if want[0].op == token.NEQ {
+					numbers = []constant.Value{constant.MakeInt64(0), constant.BinaryOp(bits, token.AND, constant.UnaryOp(token.SUB, bits, 0)), bits}
+				}
+				found := give(Unclear)
+				for _, n := range numbers {
+					if fits(constant.BinaryOp(n, token.AND, bits), want) == Possible {
+						found = found.or(s.value(x.X, []test{{op: token.EQL, value: n}}))
+					}
+				}
+				return found
 			}
 		}
 	}
@@ -1486,9 +1590,13 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call, nil) {
 		return give(fits(constant.MakeInt64(0), want))
 	}
-	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
-		array := engine.Deref(list.X.Type()).Underlying().(*types.Array)
-		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
+	if size, ok := lengthOf(v); ok {
+		return give(fits(constant.MakeInt64(size), want)) // []string{"a", "b"}
+	}
+	if list, ok := v.(*ssa.MakeSlice); ok {
+		if size, ok := engine.ConstantLen(list.Len); ok {
+			return give(fits(constant.MakeInt64(size), want))
+		}
 	}
 	before := len(s.needs)
 	if s.withText(textOfLength(v, want), func() bool { return s.aboutLength(func() bool { return s.outside(v) }) }) {

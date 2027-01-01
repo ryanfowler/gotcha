@@ -3361,6 +3361,35 @@ function tells this to its callers, so a helper that ends with such a call is al
 
 Known gap: a method value, as in `die := logger.Fatal; die("no user")`, still gives the finding.
 
+## Values that a run does not have
+
+A scan of the search for runs found three wrong proofs. Each of them gave a condition a value that the code does not give.
+
+**A store through a different pointer.** After `touch(&skip)`, the store `*other = true` can change `skip`. The search took it as a sure assignment,
+so `skip` was true. With a pointer to a different type, the analysis of the package stopped with a panic. Now only a store to the variable itself is
+an assignment. After a different store, the value is unknown, and the finding has an assumption.
+
+- Accepted limit: if a function gives back the address that it gets, as in `p := same(&skip)`, a real defect after `*p = true` is only `likely`.
+
+**A conversion between integer types.** The search took `int64(u)` as the same number as `u`, although `math.MaxUint64` becomes -1. Now it knows the
+range of each type on the platform of the analysis: `int` has 32 bits on `386`. A number in both ranges keeps its value, so a known small number
+gives the same answers as before. If the new type has at least as many bits, the search also calculates the changed number. Thus it now proves some
+real defects that it did not find before. A conversion from a smaller type does not give each number: `uint16(n) == 200` is false for each `int8`.
+The same is true for the bits in `uint16(b)&0x100`, also in a different function. With a type parameter, the answer is unclear.
+
+- A test compares the ranges with real conversions of the limits of all 11 integer types, for 32 and 64 bits.
+- Accepted limit: if a conversion to a smaller type changes a constant, as in `int8(300)`, the answer is unclear.
+
+**A loop that never runs.** The search took each loop as entered, unless an earlier condition examined its limit. In
+`func work(n int) { for i := 0; i < n; i++ { ... } }`, this is wrong if all calls are `work(0)`. Now a proof that enters a loop asks for the arguments
+of all calls. If no call gives the loop an iteration, the search looks for a different run, which does not enter the loop. Without such a run, the
+finding has an assumption. If one call can enter the loop, or if other code can call the function, the proof stays.
+
+- Each branch has only one answer, and only a proof asks for it. Thus the cost is small.
+- The start of a loop now has no single value if a condition selects it, as in `i := 0; if low { i = -5 }`. Before, the search took the first one.
+- The length of `make([]string, 0, n)` is now known also if `n` is not a constant.
+- Accepted limit: if the limit is a field of a struct that the function gets as a value, the proof stays. The search does not follow such a copy.
+
 ## A value that the code compares with nil and then uses
 
 A comparison such as `if m == nil` says that nil is possible. If the nil branch only writes to a log and continues, a later write to `m` panics.

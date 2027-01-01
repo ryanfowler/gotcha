@@ -203,7 +203,8 @@ func (s *shape) examine(b *ssa.BasicBlock, variables []changing) {
 		for _, variable := range variables {
 			if variable.changes(instr) {
 				var stored ssa.Value
-				if store, ok := instr.(*ssa.Store); ok {
+				// A store through a different pointer possibly changes another variable.
+				if store, ok := instr.(*ssa.Store); ok && store.Addr == s.values[variable.index] {
 					stored = store.Val
 				}
 				out.events = append(out.events, event{variable: variable.index, load: -1, stored: stored})

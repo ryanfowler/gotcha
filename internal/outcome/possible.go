@@ -688,13 +688,12 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 	}
 	holds := isTrue == (iteration == 0)
 	if x, ok := cond.(*ssa.BinOp); ok {
-		if counter, ok := x.X.(*ssa.Phi); ok && counter.Block() == branch.Block() {
-			first := firstValue(counter)
-			if first == nil {
+		b := branch.Block()
+		if phi, ok := x.Y.(*ssa.Phi); isPhiOf(x.X, b) || ok && isPhiOf(phi, b) && isChanged(phi) {
+			compared := *x
+			if compared.X, compared.Y = beforeLoop(x.X, b), beforeLoop(x.Y, b); compared.X == nil || compared.Y == nil {
 				return Unclear
 			}
-			compared := *x
-			compared.X = first
 			v, want, ok := testOf(&compared, holds)
 			if !ok {
 				return Unclear
@@ -772,14 +771,41 @@ func implies(nums numbers, known, want []test) bool {
 	return len(nums) > 0 && len(nums.and(wanted.others())) == 0
 }
 
-// firstValue returns the constant that the counter of a loop has before the first iteration, or nil.
-func firstValue(counter *ssa.Phi) *ssa.Const {
-	for i, pred := range counter.Block().Preds {
-		if k, ok := counter.Edges[i].(*ssa.Const); ok && !leadsTo(counter.Block(), pred) {
-			return k
+func isPhiOf(v ssa.Value, b *ssa.BasicBlock) bool {
+	phi, ok := v.(*ssa.Phi)
+	return ok && phi.Block() == b
+}
+
+// beforeLoop returns the value of v at the first condition of the loop with the first block b. It is v itself if no iteration changes v, and nil
+// if the value is not known.
+func beforeLoop(v ssa.Value, b *ssa.BasicBlock) ssa.Value {
+	if !isPhiOf(v, b) {
+		return v
+	}
+	phi := v.(*ssa.Phi)
+	if first := firstValue(phi); first != nil {
+		return first
+	}
+	for i, pred := range b.Preds {
+		if b.Dominates(pred) && phi.Edges[i] != v {
+			return nil
 		}
 	}
-	return nil
+	return v
+}
+
+// firstValue returns the value that the counter of a loop has before the first iteration. It is nil if a condition before the loop selects it.
+func firstValue(counter *ssa.Phi) ssa.Value {
+	var first ssa.Value
+	for i, pred := range counter.Block().Preds {
+		if v := counter.Edges[i]; !counter.Block().Dominates(pred) {
+			if first != nil && first != v && !sameConstant(first, v) {
+				return nil
+			}
+			first = v
+		}
+	}
+	return first
 }
 
 // sidesOf adds the results that the test of an error in the branch can have to those that the usual search knows; see Results.errorSides.

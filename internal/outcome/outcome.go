@@ -100,6 +100,8 @@ type branchInfo struct {
 	stopsAt     int       // the step that always ends with a panic or with the end of the process, or -1
 	alwaysAsked bool      // each run of the function gets to the branch
 	never       int       // the step that the package never takes, because its code settles the condition, or -1; see engine.Program.Settled
+
+	emptyLoop atomic.Pointer[int] // see Results.emptyLoop
 }
 
 func (r *Results) branchOf(branch *ssa.If) *branchInfo {
@@ -142,6 +144,22 @@ func (r *Results) fullBranchOf(branch *ssa.If) *branchInfo {
 		}
 	})
 	return info
+}
+
+// emptyLoop returns the step that starts an iteration, if the branch is the condition of a loop that never has one: no call of the function
+// gives it a list with an element, or a limit above the start. It returns -1 for each other branch, also if the package does not have all calls.
+func (r *Results) emptyLoop(branch *ssa.If) int {
+	info := r.branchOf(branch)
+	known := info.emptyLoop.Load()
+	if known == nil {
+		step, never := r.sourcesFor(branch.Parent()).neverStarts(&relations{}, branch)
+		if !never {
+			step = -1
+		}
+		known = &step
+		info.emptyLoop.Store(known)
+	}
+	return *known
 }
 
 // shape returns the shape of fn. r can be nil.

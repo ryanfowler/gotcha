@@ -177,8 +177,8 @@ func iterations(cond ssa.Value) (size ssa.Value, start constant.Value, ok bool) 
 	if !ok {
 		return nil, nil, false
 	}
-	first := firstValue(phi)
-	if first == nil || first.Value == nil || first.Value.Kind() != constant.Int {
+	first, ok := firstValue(phi).(*ssa.Const)
+	if !ok || first.Value == nil || first.Value.Kind() != constant.Int {
 		return nil, nil, false
 	}
 	return x.Y, constant.BinaryOp(first.Value, token.ADD, before), true
