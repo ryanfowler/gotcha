@@ -3828,6 +3828,21 @@ If a condition is not clear, the finding is `likely`.
 - An old limit stays: a deferred send before a helper that can panic has no finding, also if this call closes the channel.
 - Known false proof: two helpers with opposite conditions, as in `closeIf(ch, ok); closeIfNot(ch, ok)`. The rules ask for each call alone.
 
+## A goroutine that releases the lock of its starter
+
+A helper that releases the lock of its caller, such as `worker(held bool)`, is no handoff of the lock. But `mu.Lock(); go worker(true); mu.Lock()` is
+correct: the goroutine releases the lock of its starter. `self-deadlock` had a wrong proof there.
+
+Such a helper is now a handoff again if it can run in a goroutine that did not take the lock itself. The search goes from the helper to its callers,
+and stops at a call for which the caller took the lock. So `go work()` with `mu.Lock(); worker(true)` in `work` hides no deadlock. A function that
+the package gives to other code, as in `time.AfterFunc(d, func() { worker(true) })`, possibly runs in a different goroutine.
+
+- A helper that always takes the lock first is no handoff, although a call of unknown code can make its summary doubtful. Without this rule, moby lost
+  its real deadlock in `SafePath.Close`, because a test gives a function literal that calls `Close` to `t.Run`.
+- Accepted limit: a library that calls such a function in the same goroutine, as `slices.SortFunc` does, also makes the helper a handoff. Then the
+  deadlock rules ignore this lock in the package, as before.
+- Accepted limit: a goroutine in a different package has no effect, for example `go pkg.Worker(&mu, true)`.
+
 ## A lock that is free because the mutex is a different one
 
 Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the

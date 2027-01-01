@@ -99,7 +99,7 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 				}
 			}
 			for _, unc := range fi.Summary.Uncertain {
-				if unc.Bits&facts.MustIfHeld == 0 && !unc.Takes {
+				if unc.Bits&facts.MustIfHeld == 0 && (!unc.Takes || !takesFirst(fi, unc.Lock) && ds.r.sched.runsApart(fi.Fn, unc.Lock)) {
 					if id, _, ok := engine.CanonicalLockID(fi.Fn, unc.Lock); ok {
 						ds.handoffLocks[id] = true
 					}
@@ -150,6 +150,14 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 			}
 		}
 	}
+}
+
+// takesFirst reports whether each complete run of fi takes the lock key before it can release it. It then never releases a lock of its starter,
+// also if its summary is not sure because of a call of unknown code.
+func takesFirst(fi *lockset.FuncInfo, key engine.LockKey) bool {
+	return slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool {
+		return acq.Key == key && unconditionalAcquire(fi.Fn, acq)
+	})
 }
 
 // runsInFrame reports whether only the code of its declared function calls or defers the literal fn, and not in a new goroutine. A lock that

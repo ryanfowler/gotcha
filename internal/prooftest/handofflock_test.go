@@ -148,6 +148,27 @@ func demo() {
 	s.mu.Unlock()
 }
 `},
+	{name: "handofftimermethod", code: `
+type store struct {
+	mu   sync.Mutex
+	held bool
+}
+
+func (s *store) step() {
+	if !s.held {
+		s.mu.Lock()
+	}
+	s.mu.Unlock()
+}
+
+func demo() {
+	s := &store{held: true}
+	s.mu.Lock()
+	time.AfterFunc(time.Millisecond, s.step)
+	s.mu.Lock()
+	s.mu.Unlock()
+}
+`},
 	// The helper runs only in the goroutine of its caller.
 	{name: "nohandoff", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
 func demo() {
@@ -181,6 +202,38 @@ func work() {
 
 func demo() {
 	go work()
+	again()
+}
+`},
+	{name: "nohandoffheldliteral", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func demo() {
+	go func() {
+		mu.Lock()
+		defer worker(true)
+		println("works")
+	}()
+	again()
+}
+`},
+	// The summary of tidy is doubtful because of the lock in the list, but tidy always takes the lock first.
+	{name: "nohandofftakesfirst", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func size() {
+	mu.Lock()
+	defer mu.Unlock()
+	println("size")
+}
+
+func tidy(locks []sync.Locker, all bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	if all {
+		locks[0].Unlock()
+		size()
+	}
+}
+
+func demo() {
+	go tidy(nil, false)
 	again()
 }
 `},

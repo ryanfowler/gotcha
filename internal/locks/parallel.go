@@ -474,6 +474,44 @@ func isRaftFSM(t types.Type) bool {
 	return ok && engine.TypeIs(types.Unalias(ptr.Elem()), "github.com/hashicorp/raft.Log")
 }
 
+// runsApart reports whether fn can run in a goroutine that did not take the lock key itself. If fn then releases this lock, a different
+// goroutine took it. A function that the package gives to code that the analysis does not see can also run there. This does not apply to an
+// exported function: a caller outside of the package is not known.
+func (s *schedule) runsApart(fn *ssa.Function, key engine.LockKey) bool {
+	type run struct {
+		fn    *ssa.Function
+		key   engine.LockKey
+		named bool // fn has a name for the lock, which is key
+	}
+	seen := make(map[run]bool)
+	var apart func(run) bool
+	apart = func(r run) bool {
+		if seen[r] {
+			return false
+		}
+		seen[r] = true
+		sites := s.callers[r.fn]
+		if len(s.starts[r.fn]) > 0 || s.dynamicStart(r.fn) {
+			return true
+		}
+		isGiven := s.values[r.fn.Object()]
+		if r.fn.Parent() != nil {
+			isGiven = !runsInFrame(r.fn)
+		}
+		if isGiven && !slices.ContainsFunc(sites, func(site *lockset.CallSite) bool { return site.Instr.Common().StaticCallee() != r.fn }) {
+			return true
+		}
+		return slices.ContainsFunc(sites, func(site *lockset.CallSite) bool {
+			caller := run{fn: site.Caller}
+			if r.named {
+				caller.key, caller.named = lockset.KeyInCaller(r.key, site.Instr.Common(), r.fn, site.Caller)
+			}
+			return !(caller.named && site.Held.MustLocal(caller.key)) && apart(caller)
+		})
+	}
+	return apart(run{fn, key, true})
+}
+
 // calledFromOutside reports whether code that the analysis does not see can
 // call fn.
 func (s *schedule) calledFromOutside(fn *ssa.Function) bool {
