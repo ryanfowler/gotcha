@@ -3280,8 +3280,9 @@ func (s *store) flush(locked bool) {
 After `s.mu.Lock()`, the call `s.flush(true)` panics, and it never waits. The rule called the lock unconditional, because each run that returns takes it.
 It did not look at the runs that stop. `sync.Once.Do` had the same error.
 
-`outcome.Results.Through` now follows the calls from the first lock to the second one. It uses the arguments of these calls. If the run always stops first, there is no finding. If a condition is not clear, the finding is only `likely`. If
-the values of the first function are right for only some of its callers, one such caller is sufficient for a proof.
+`outcome.Results.Through` now follows the calls from the first lock to the second one. It uses the arguments of these calls. If the run always stops
+first, there is no finding. If a condition is not clear, the finding is only `likely`. If the values of the first function are right for only some of
+its callers, one such caller is sufficient for a proof. The known findings in moby and kubernetes stay the same.
 
 - The other searches let a run pass a check that stops the program, because a function that always stops has no use. This is right for a function, but
   not for one call of it. Only `Through` asks the question again.
