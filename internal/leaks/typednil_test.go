@@ -641,3 +641,65 @@ func Bad(name string) string {
 `,
 	}, "p")
 }
+
+// TestTypedNilForOneConstant checks a helper that gives nil for only one constant. The conditions of the caller can exclude it.
+func TestTypedNilForOneConstant(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleTypedNil, `package p
+
+type statusError struct{ code int }
+
+func (*statusError) Error() string { return "status" }
+
+func newStatus(code int) *statusError {
+	if code == 200 {
+		return nil
+	}
+	return &statusError{code}
+}
+
+func GoodReturn(code int) error {
+	if code == 200 {
+		return nil
+	}
+	return newStatus(code)
+}
+
+func GoodOther(code int) error {
+	if code == 404 {
+		return newStatus(code)
+	}
+	return nil
+}
+
+func GoodBranch(code int) error {
+	if code != 200 {
+		return newStatus(code)
+	}
+	return nil
+}
+
+func Bad(code int) error { return newStatus(code) } // want "newStatus can return nil"
+
+func BadOther(code int) error {
+	if code == 404 {
+		return nil
+	}
+	return newStatus(code) // want "newStatus can return nil"
+}
+
+func BadSame(code int) error {
+	if code == 200 {
+		return newStatus(code) // want "newStatus can return nil"
+	}
+	return nil
+}
+
+func BadOtherValue(code, last int) error {
+	if last == 200 {
+		return nil
+	}
+	return newStatus(code) // want "newStatus can return nil"
+}
+`)
+}
