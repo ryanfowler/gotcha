@@ -398,7 +398,10 @@ func isCloseCall(instr ssa.Instruction) bool {
 }
 
 func (h *hearing) multipleWaitsBeforeTarget(object ssa.Value, isSend bool) bool {
-	if h.speaker.body == nil || h.targetAt == nil {
+	if h.speaker.body == nil {
+		return false // only deafLibrary asks, and the function waits one time
+	}
+	if h.targetAt == nil {
 		return true
 	}
 	count := 0
@@ -1461,7 +1464,8 @@ func (c *checker) libraryOnlyWaits(call *ssa.CallCommon, v ssa.Value) bool {
 		return false
 	}
 	for i, arg := range call.Args {
-		if arg == v && !slices.ContainsFunc(rs.Callbacks, func(cb facts.RaceCallback) bool { return slices.Contains(cb.Waits, i) }) {
+		if arg == v && !slices.ContainsFunc(rs.Callbacks, func(cb facts.RaceCallback) bool { return slices.Contains(cb.Waits, i) }) &&
+			!slices.ContainsFunc(rs.Spawns, func(g facts.RaceSpawn) bool { return slices.Contains(g.Waits, i) }) {
 			return false
 		}
 	}

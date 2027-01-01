@@ -224,14 +224,14 @@ type spawn struct {
 }
 
 // launch is an instruction of fn that starts a goroutine. If library is not nil, it is a function of a different package that calls fn in
-// the goroutine, and at is nil.
+// the goroutine, and at is nil. If fn is nil too, the function starts the goroutine itself, and no function of the package runs in it.
 type launch struct {
 	fn      *ssa.Function
 	at      ssa.Instruction
 	library *libraryOrder
 }
 
-// libraryOrder is what a function of a different package does before and after it calls a callback.
+// libraryOrder is what a function of a different package does before and after it calls a callback, or before it starts a goroutine.
 type libraryOrder struct {
 	// enter has the channel sets that it can avoid before the callback, and release has the channels on which it can signal after it.
 	enter   signals

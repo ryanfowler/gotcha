@@ -3529,12 +3529,18 @@ after it. The masks do not tell the object. So the fact also names the parameter
 wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
 The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
 
+The fact has the same parameters for a goroutine that the function starts itself: `go lib.Load(ch, &x)`, if `Load` waits for `ch` and then starts a
+goroutine that reads `x`. This form had a proven race too, although the starter closes `ch` after its write.
+
 Known gaps, all without a finding. The first four have no finding in one package either:
 
 - The function waits in a helper, or for an object in a field, and the wait ends early.
 - The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
 - The function signals only in some runs, and a different goroutine also gives the signal.
 - A timeout ends the context before the access of the starter.
+- The function uses the channel or the group for something else too, such as a send after the read, and the wait ends early.
+- The caller gives the same channel or group for two parameters, and the wait ends early.
+- The function takes a lock before the callback or the goroutine, and the starter releases a different lock after its access.
 - The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
   that the first function can wait for anything.
 
