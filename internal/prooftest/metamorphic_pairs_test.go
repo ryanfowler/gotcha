@@ -787,7 +787,10 @@ var falseFindings = []falseFinding{
 	// See nameLooksLikeLock in internal/races/held.go.
 	{"mapafterunlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"writelocked", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	// The next two programs have a false race on the field n and one on the field held.
 	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	// The new function gives the pipe of a command, and only the command closes the pipe.
 	{"earlywait", "package", report.RuleResourceLeak, report.ConfidenceLikely},

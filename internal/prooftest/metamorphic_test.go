@@ -86,7 +86,8 @@ func (l lostFinding) covers(f form) bool {
 	return f.bad && l.pair == f.pair.name && slices.Contains(strings.Fields(l.rewrites), f.rewrite)
 }
 
-// falseFinding tells for which forms of a correct program gotcha gives a wrong finding now.
+// falseFinding tells for which forms of a correct program gotcha gives a wrong finding now. It permits one finding for each of these
+// forms. If a form has two such findings, the list has two elements.
 type falseFinding struct {
 	pair     string
 	rewrites string // as in lostFinding
@@ -113,39 +114,59 @@ func level(confidence string) int {
 	return len(levels)
 }
 
-// unexpected returns the findings of a correct form that no element of known describes.
-func unexpected(known []falseFinding, f form, findings []report.Finding) []report.Finding {
-	return slices.DeleteFunc(slices.Clone(findings), func(x report.Finding) bool {
-		return slices.ContainsFunc(known, func(w falseFinding) bool { return w.covers(f) && w.permits(x) })
-	})
+// compareKnown returns the findings of a correct form that the known ones do not permit, and the known ones without a finding.
+func compareKnown(known []falseFinding, f form, findings []report.Finding) (unexpected []report.Finding, unused []falseFinding) {
+	for _, w := range known {
+		if w.covers(f) {
+			unused = append(unused, w)
+		}
+	}
+	// The highest levels come first, because the fewest elements permit them.
+	findings = slices.Clone(findings)
+	slices.SortStableFunc(findings, func(a, b report.Finding) int { return cmp.Compare(level(b.Confidence), level(a.Confidence)) })
+	for _, x := range findings {
+		if i := slices.IndexFunc(unused, func(w falseFinding) bool { return w.permits(x) }); i >= 0 {
+			unused = slices.Delete(unused, i, i+1)
+		} else {
+			unexpected = append(unexpected, x)
+		}
+	}
+	return unexpected, unused
 }
 
-// TestUnexpectedFindings checks that a known false finding hides no other one.
-func TestUnexpectedFindings(t *testing.T) {
+// TestCompareKnown checks that a known false finding hides no other one.
+func TestCompareKnown(t *testing.T) {
 	t.Parallel()
-	known := []falseFinding{{"file", "helper value", report.RuleResourceLeak, report.ConfidenceLikely}}
+	const leak, race, likely, proven = report.RuleResourceLeak, report.RuleGoroutineRace, report.ConfidenceLikely, report.ConfidenceProven
+	finding := func(rule, confidence string) report.Finding {
+		return report.Finding{Rule: rule, Impact: report.Impact{Confidence: confidence}}
+	}
+	one := []falseFinding{{"file", "helper value", leak, likely}}
+	two := []falseFinding{one[0], one[0]}
+	mixed := []falseFinding{{"file", "helper", leak, proven}, one[0]}
 	for _, tc := range []struct {
-		name, pair, rewrite, rule, confidence string
-		want                                  bool // the finding is unexpected
+		name               string
+		known              []falseFinding
+		pair, rewrite      string
+		findings           []report.Finding
+		unexpected, unused int
 	}{
-		{"the same", "file", "value", report.RuleResourceLeak, report.ConfidenceLikely, false},
-		{"lower level", "file", "helper", report.RuleResourceLeak, report.ConfidenceUnsupported, false},
-		{"higher level", "file", "helper", report.RuleResourceLeak, report.ConfidenceProven, true},
-		{"other rule", "file", "helper", report.RuleGoroutineRace, report.ConfidenceLikely, true},
-		{"other rewrite", "file", "package", report.RuleResourceLeak, report.ConfidenceLikely, true},
-		{"other pair", "body", "helper", report.RuleResourceLeak, report.ConfidenceLikely, true},
+		{"the same", one, "file", "value", []report.Finding{finding(leak, likely)}, 0, 0},
+		{"lower level", one, "file", "helper", []report.Finding{finding(leak, report.ConfidenceUnsupported)}, 0, 0},
+		{"higher level", one, "file", "helper", []report.Finding{finding(leak, proven)}, 1, 1},
+		{"other rule", one, "file", "helper", []report.Finding{finding(race, likely)}, 1, 1},
+		{"other rule too", one, "file", "helper", []report.Finding{finding(leak, likely), finding(race, likely)}, 1, 0},
+		{"other rewrite", one, "file", "package", []report.Finding{finding(leak, likely)}, 1, 0},
+		{"other pair", one, "body", "helper", []report.Finding{finding(leak, likely)}, 1, 0},
+		{"no finding", one, "file", "helper", nil, 0, 1},
+		{"two findings, one known", one, "file", "helper", []report.Finding{finding(leak, likely), finding(leak, likely)}, 1, 0},
+		{"two findings, two known", two, "file", "helper", []report.Finding{finding(leak, likely), finding(leak, likely)}, 0, 0},
+		{"one finding, two known", two, "file", "helper", []report.Finding{finding(leak, likely)}, 0, 1},
+		{"two levels", mixed, "file", "helper", []report.Finding{finding(leak, likely), finding(leak, proven)}, 0, 0},
 	} {
-		f := form{pair: defectPair{name: tc.pair}, rewrite: tc.rewrite}
-		expected := report.Finding{Rule: report.RuleResourceLeak, Impact: report.Impact{Confidence: report.ConfidenceLikely}}
-		got := unexpected(known, f, []report.Finding{{Rule: tc.rule, Impact: report.Impact{Confidence: tc.confidence}}})
-		if (len(got) > 0) != tc.want {
-			t.Errorf("%s: got the unexpected findings %v, want one: %t", tc.name, got, tc.want)
-		}
-		// An expected finding before the other one does not hide it.
-		if f.pair.name == "file" && f.rewrite == "helper" {
-			if got := unexpected(known, f, []report.Finding{expected, {Rule: tc.rule, Impact: report.Impact{Confidence: tc.confidence}}}); (len(got) > 0) != tc.want {
-				t.Errorf("%s after an expected finding: got the unexpected findings %v, want one: %t", tc.name, got, tc.want)
-			}
+		unexpected, unused := compareKnown(tc.known, form{pair: defectPair{name: tc.pair}, rewrite: tc.rewrite}, tc.findings)
+		if len(unexpected) != tc.unexpected || len(unused) != tc.unused {
+			t.Errorf("%s: got %d unexpected findings and %d unused elements, want %d and %d", tc.name, len(unexpected), len(unused), tc.unexpected, tc.unused)
 		}
 	}
 }
@@ -221,13 +242,12 @@ func checkBad(t *testing.T, f form, findings []report.Finding) {
 // checkGood checks that a form without the defect has only known false findings. These are not a requirement either.
 func checkGood(t *testing.T, f form, findings []report.Finding) {
 	t.Helper()
-	for _, x := range unexpected(falseFindings, f, findings) {
+	unexpected, unused := compareKnown(falseFindings, f, findings)
+	for _, x := range unexpected {
 		t.Errorf("%s: a finding in correct code: %s:%d: %s [%s, %s]\n%s\n%s", f.dir(), x.File, x.Line, x.Message, x.Rule, x.Confidence, f.code, f.other)
 	}
-	for _, w := range falseFindings {
-		if w.covers(f) && !slices.ContainsFunc(findings, w.permits) {
-			t.Logf("%s has no false finding of %s now, remove it from falseFindings", f.dir(), w.rule)
-		}
+	for _, w := range unused {
+		t.Logf("%s has one false finding of %s less now, remove it from falseFindings", f.dir(), w.rule)
 	}
 }
 
