@@ -98,6 +98,10 @@ func TestCallbackNeeds(t *testing.T) {
 		{"Disabled", "lib.RunConfig(&lib.Config{}, " + set, likely},
 		{"Field", "lib.RunField(lib.Config{Fn: " + strings.TrimSuffix(set, ")") + "})", proven},
 
+		{"Opens", "lib.Open(func() (int, error) { return 0, nil }, " + set, proven},
+		{"OpenFails", "lib.Open(func() (int, error) { return 0, errors.New(\"no\") }, " + set, never},
+		{"Panics", "lib.Init(func() error { panic(\"no\") }, " + set, never},
+
 		// A function between the two packages gives the argument.
 		{"Far", "far.Run(&x)", likely},
 		{"FarFalse", "far.RunFalse(&x)", never},
@@ -143,6 +147,8 @@ func Range(n int, fn func())     { for range n { go fn() } }
 
 func Check(check func() bool, fn func()) { if !check() { return }; go fn() }
 func Init(init func() error, fn func())  { if err := init(); err != nil { return }; go fn() }
+
+func Open(init func() (int, error), fn func()) { if _, err := init(); err != nil { return }; go fn() }
 
 func Both(a, b bool, fn func())   { if a && b { go fn() } }
 func Either(a, b bool, fn func()) { if a || b { go fn() } }
@@ -223,11 +229,44 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 		{"GoLarge", "go above", "func() int { return 5 }", "func() int { return 2 }", proven},
 		{"GoCount", "go above", "count", "func() int { return 5 }", likely},
 		{"Context", "after", "ctx", "context.Background()", proven},
+
+		// Functions pass the callback on.
+		{"Outer", "outer", works, fails, proven},
+		{"OuterFails", "outer", fails, works, ""},
+		{"OuterInit", "outer", "init", works, likely},
+		{"GoOuter", "go outer", works, fails, proven},
+		{"GoOuterFails", "go outer", fails, works, ""},
+		{"Outermost", "outermost", works, fails, proven},
+		{"OutermostFails", "outermost", fails, works, ""},
+		{"OutermostInit", "outermost", "init", works, likely},
+		{"Inside", "inside", works, fails, proven},
+		{"InsideFails", "inside", fails, works, ""},
+
+		{"Launches", "launches", works, fails, proven},
+		{"LaunchesFails", "launches", fails, works, ""},
+		{"LaunchesInit", "launches", "init", works, likely},
+
+		{"Generic", "generic(1, ", works, fails, proven},
+		{"GenericFails", "generic(1, ", fails, works, ""},
+		{"GenericInit", "generic(1, ", "init", works, likely},
+		{"Opens", "open", "func() (int, error) { return 0, nil }", "func() (int, error) { return 0, errors.New(\"no\") }", proven},
+		{"OpenFails", "open", "func() (int, error) { return 0, errors.New(\"no\") }", "func() (int, error) { return 0, nil }", ""},
+		{"Panics", "start", "func() error { panic(\"no\") }", works, ""},
+		{"Recovers", "start", "func() (err error) { defer func() { recover() }(); panic(\"no\") }", works, proven},
 	}
+	// An unused function that passes its callback on changes the results of the other cases.
+	passes := map[string]string{"outer": "func outer(init func() error, fn func()) { start(init, fn) }"}
+	passes["outermost"] = passes["outer"] + "\nfunc outermost(init func() error, fn func()) { outer(init, fn) }"
+	passes["inside"] = "func inside(init func() error, fn func()) { func() { start(init, fn) }() }"
+	passes["launches"] = "func launches(init func() error, fn func()) { go start(init, fn) }"
 	files := make(map[string]string)
 	var packages []string
 	for _, tc := range cases {
 		packages = append(packages, tc.name)
+		call := tc.call
+		if !strings.Contains(call, "(") {
+			call += "("
+		}
 		files[tc.name+"/a.go"] = fmt.Sprintf(`package %s
 
 import (
@@ -243,12 +282,16 @@ func run(check func() bool, fn func())   { if !check() { return }; go fn() }
 func start(init func() error, fn func()) { if err := init(); err != nil { return }; go fn() }
 func above(count func() int, fn func())  { if count() > 3 { go fn() } }
 
+%s
+func generic[T any](v T, init func() error, fn func()) { if err := init(); err != nil { return }; go fn() }
+func open(init func() (int, error), fn func())         { if _, err := init(); err != nil { return }; go fn() }
+
 func never() bool    { return false }
 func failing() error { return errors.New("no") }
 
-func Test(ctx context.Context, check func() bool, init func() error, count func() int) int { x := 0; %s(%s, func() { x = 1 }); return x }
-func Other() int { y := 0; _ = context.Background; %s(%s, func() { y = 1 }); return y }
-`, tc.name, tc.call, tc.callback, tc.call, tc.other)
+func Test(ctx context.Context, check func() bool, init func() error, count func() int) int { x := 0; %s%s, func() { x = 1 }); return x }
+func Other() int { y := 0; _ = context.Background; %s%s, func() { y = 1 }); return y }
+`, tc.name, passes[strings.TrimPrefix(tc.call, "go ")], call, tc.callback, call, tc.other)
 	}
 	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
 	got := make(map[string]string)

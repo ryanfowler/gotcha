@@ -122,6 +122,9 @@ func needOf(fn *ssa.Function, g guard) (need facts.RaceNeed, ok bool) {
 	}
 	need.Value = limit
 	x = engine.Origin(x)
+	if result, isResult := x.(*ssa.Extract); isResult {
+		x, need.Result = result.Tuple, result.Index
+	}
 	if call, isCall := x.(*ssa.Call); isCall && (!call.Call.IsInvoke() || call.Call.Method.Name() == "Err" && isContext(call.Call.Value.Type())) {
 		x, need.Called = engine.Origin(call.Call.Value), true
 	}
@@ -235,8 +238,8 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Ins
 	return asked, given
 }
 
-// fulfils tells whether v fulfils the condition need. Only a constant, a function that returns one, or a function that
-// always gives an error has a clear answer.
+// fulfils tells whether v fulfils the condition need. Only a constant, a function that returns one, or a function that always gives an error or
+// never returns has a clear answer.
 func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 	if !need.Called {
 		k, ok := v.(*ssa.Const)
@@ -249,10 +252,10 @@ func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 		return asksNot
 	}
 	fn := engine.FuncValue(engine.Origin(v))
-	if fn == nil || !c.isLocal(fn) {
+	if fn == nil || !c.isLocal(fn) || len(fn.Blocks) == 0 {
 		return asksMaybe
 	}
-	if _, isError := engine.TellsSuccess(fn.Signature.Results().At(0).Type()); isError && need.Holds == (need.Op == token.EQL) && c.outcomes.AlwaysFails(fn) {
+	if _, isError := engine.TellsSuccess(fn.Signature.Results().At(need.Result).Type()); isError && need.Result == fn.Signature.Results().Len()-1 && need.Holds == (need.Op == token.EQL) && c.outcomes.AlwaysFails(fn) {
 		return asksNot
 	}
 	result, first := asksMaybe, true
@@ -261,15 +264,15 @@ func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 		if !ok || b == fn.Recover {
 			continue
 		}
-		if len(ret.Results) != 1 {
-			return asksMaybe
-		}
 		need.Called = false
-		asked := c.fulfils(ret.Results[0], need)
+		asked := c.fulfils(ret.Results[need.Result], need)
 		if asked == asksMaybe || !first && asked != result {
 			return asksMaybe
 		}
 		result, first = asked, false
+	}
+	if first && fn.Recover == nil {
+		return asksNot // it always panics, for example
 	}
 	return result
 }
