@@ -81,7 +81,8 @@ func TestPretty(t *testing.T) {
 		// first, because the first event is there. Its lines are in the
 		// order of the file, and only a gap of more than one line has a
 		// sign. A chain of calls is below the step that it leads to.
-		"error: data race on s.n [goroutine-race]\n" +
+		"error    goroutine-race\n" +
+			"  data race on s.n\n" +
 			"  store/store.go:12:11 in Store.Peek\n" +
 			"\n" +
 			"  10 │ go run(s.fill)\n" +
@@ -101,7 +102,8 @@ func TestPretty(t *testing.T) {
 			"\n" + strings.Repeat("─", prettyDefWidth) + "\n",
 		// Without a title, the message is the headline. Without an
 		// automatic fix, the rule tells how to correct the code.
-		"warning: plain access [mixed-atomic-access]\n" +
+		"warning  mixed-atomic-access\n" +
+			"  plain access\n" +
 			"  store/store.go:3:1 in Store.fill\n" +
 			"\n" +
 			"   3 │ func (s *Store) fill() {\n" +
@@ -109,7 +111,7 @@ func TestPretty(t *testing.T) {
 			"\n" +
 			"  fix  " + strings.Join(tty.Wrap(atomic.Fix, prettyDefWidth-7), "\n       ") + "\n" +
 			// The errors come last. Two empty lines separate the findings.
-			"\n\nerror: ",
+			"\n\nerror    ",
 		strings.Repeat("─", prettyDefWidth) + "\n" +
 			"✖ 2 findings (1 error, 1 warning) in 1 file · 3 packages · 1.2s\n" +
 			"\n" +
@@ -135,8 +137,8 @@ func TestPretty(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"\x1b[1;31merror:\x1b[0m",
-		" \x1b[2m[goroutine-race]\x1b[0m\n",
+		"\x1b[1;31merror\x1b[0m    \x1b[1;36mgoroutine-race\x1b[0m\n",
+		"  \x1b[1mdata race on s.n\x1b[0m\n",
 		"\x1b[1;34mgo\x1b[0m run(s.fill)\n",             // an expression has the color of its mark
 		"return s.\x1b[1;31mn\x1b[0m\n",                 // and the other code has no color
 		"\x1b[1;34m~~ 1 goroutine starts\x1b[0m",        // context is blue with ~
@@ -212,9 +214,9 @@ func TestPrettyRepeat(t *testing.T) {
 	other := finding
 	other.Trigger = "It stops."
 	got := renderPretty(t, root, PrettyOptions{Dir: root}, finding, finding, other)
-	head := "error: m [goroutine-race]\n" +
+	head := "error    goroutine-race · likely · wrong result in library code\n" +
+		"  m\n" +
 		"  a.go:9:5\n" +
-		"  likely · wrong result in library code\n" +
 		"\n" +
 		"   3 │ var x int\n" +
 		"     │     ~ 1 first\n" +
@@ -224,7 +226,7 @@ func TestPrettyRepeat(t *testing.T) {
 		"\n"
 	info, _ := LookupRule(RuleGoroutineRace)
 	fix := "  fix  " + strings.Join(tty.Wrap(info.Fix, prettyDefWidth-7), "\n       ") + "\n"
-	const assumption, next = "  if   It can.\n", "\n\nerror: m"
+	const assumption, next = "  if   It can.\n", "\n\nerror    "
 	for _, want := range []string{
 		head + "  why  It runs.\n" + assumption + fix + next,
 		head + assumption + next,
@@ -351,7 +353,7 @@ func TestPrettyFarMark(t *testing.T) {
 	f := Finding{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: file, Line: 3, Column: 9 + 30*4}
 	got := renderPretty(t, root, PrettyOptions{Dir: root, Width: 50}, f)
 	lines := strings.Split(got, "\n")
-	code, under := []rune(lines[3]), []rune(lines[4])
+	code, under := []rune(lines[4]), []rune(lines[5])
 	at := strings.Index(string(under[7:]), "^^^^^^") + 7
 	if len(code) > 50 || len(under) > 50 || len(under) < at+6 || string(code[at:at+6]) != "target" || !strings.Contains(string(code), "│ …") {
 		t.Errorf("the mark is not visible:\n%s", got)
@@ -674,8 +676,8 @@ func TestPrettyDiffSameLine(t *testing.T) {
 // confidence is not the color of a warning.
 func TestPrettyConfidence(t *testing.T) {
 	for confidence, want := range map[string]string{
-		ConfidenceProven: "  \x1b[1mproven\x1b[0m",
-		ConfidenceLikely: "  \x1b[2mlikely\x1b[0m",
+		ConfidenceProven: "\x1b[2m · \x1b[0m\x1b[1mproven\x1b[0m\x1b[2m · ",
+		ConfidenceLikely: "\x1b[2m · \x1b[0m\x1b[2mlikely\x1b[0m\x1b[2m · ",
 	} {
 		got := renderPretty(t, "", PrettyOptions{Color: true}, Finding{
 			Rule: RuleGoroutineRace, Severity: SeverityWarning, Message: "m", File: "a.go", Line: 1, Column: 1,
@@ -683,6 +685,24 @@ func TestPrettyConfidence(t *testing.T) {
 		})
 		if !strings.Contains(got, want) {
 			t.Errorf("%s: the output does not contain %q:\n%q", confidence, want, got)
+		}
+	}
+}
+
+// The impact goes below the rule if the terminal is too narrow for it.
+func TestPrettyHeadlineWidth(t *testing.T) {
+	f := Finding{
+		Rule: RuleGoroutineRace, Severity: SeverityError, Message: "m", File: "a.go", Line: 1, Column: 1,
+		Impact: Impact{Confidence: ConfidenceLikely, Consequence: ConsequenceWrong, Exposure: ExposureLibrary},
+	}
+	for width, want := range map[int]string{
+		63: "error    goroutine-race · likely · wrong result in library code\n  m\n",
+		62: "error    goroutine-race\n         likely · wrong result in library code\n  m\n",
+		40: "error    goroutine-race\n         likely · wrong result in\n         library code\n  m\n",
+	} {
+		got := renderPretty(t, "", PrettyOptions{Width: width}, f)
+		if !strings.HasPrefix(got, want) {
+			t.Errorf("width %d: the output does not start with:\n%s\noutput:\n%s", width, want, got)
 		}
 	}
 }
@@ -770,7 +790,7 @@ func TestPrettyFarWideMark(t *testing.T) {
 			File: file, Line: 3, Column: strings.Index(line, "target") + 1,
 		})
 		lines := strings.Split(got, "\n")
-		code, under := lines[3], lines[4]
+		code, under := lines[4], lines[5]
 		before, _, found := strings.Cut(code, "target")
 		mark, _, _ := strings.Cut(under, "^^^^^^")
 		if !found || tty.Columns(before) != tty.Columns(mark) || tty.Columns(code) > 50 {

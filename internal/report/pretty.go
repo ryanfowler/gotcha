@@ -134,20 +134,15 @@ func severityStyle(severity string) tty.Style {
 	return tty.Yellow
 }
 
-// finding writes one finding: the title, the position, the impact, the
+// finding writes one finding: the headline, the title, the position, the
 // source lines of the evidence steps, and the notes.
 func (p *pretty) finding(f Finding) {
 	p.headline(f)
+	for _, line := range p.wrap(cmp.Or(f.Title, f.Message), p.width-2) {
+		p.buf.WriteString("  " + p.paint.Paint(tty.Bold, line) + "\n")
+	}
 	at := p.scopeAt(f.File, f.Line)
 	p.heading(fmt.Sprintf("%s:%d:%d", RelPath(f.File, p.opts.Dir), f.Line, f.Column), at)
-	if f.Confidence != "" {
-		style := tty.Dim
-		if f.Confidence == ConfidenceProven {
-			style = tty.Bold
-		}
-		p.buf.WriteString("  " + p.paint.Paint(style, f.Confidence) + p.paint.Paint(tty.Dim, " · "+f.effect()) + "\n")
-	}
-
 	p.buf.WriteByte('\n')
 	marks := p.marks(f)
 	digits := 2
@@ -170,24 +165,36 @@ func (p *pretty) finding(f Finding) {
 	p.notes(f)
 }
 
-// headline writes the severity, the title, and the rule of a finding.
+// headline writes the severity, the rule, and the impact of a finding. The
+// severity and the rule start in the same columns for each finding, so the
+// reader can find them quickly. Only this line starts in the first column.
 func (p *pretty) headline(f Finding) {
-	label := f.Severity + ":"
-	rule := "[" + f.Rule + "]"
-	for i, line := range p.wrap(cmp.Or(f.Title, f.Message)+" "+rule, p.width-len(label)-1) {
-		if i == 0 {
-			p.buf.WriteString(p.paint.Paint(severityStyle(f.Severity), label))
-		} else {
-			p.buf.WriteString(strings.Repeat(" ", len(label)))
-		}
-		title, last := strings.CutSuffix(line, rule)
-		if title = strings.TrimSpace(title); title != "" {
-			p.buf.WriteString(" " + p.paint.Paint(tty.Bold, title))
-		}
-		if last {
-			p.buf.WriteString(" " + p.paint.Paint(tty.Dim, rule))
-		}
+	const column = len(SeverityWarning) + 2 // the start of the rule
+	p.buf.WriteString(p.paint.Paint(severityStyle(f.Severity), f.Severity))
+	p.buf.WriteString(strings.Repeat(" ", max(column-len(f.Severity), 1)))
+	p.buf.WriteString(p.paint.Paint(tty.Cyan, f.Rule))
+	if f.Confidence == "" {
 		p.buf.WriteByte('\n')
+		return
+	}
+	style := tty.Dim
+	if f.Confidence == ConfidenceProven {
+		style = tty.Bold
+	}
+	impact := f.Confidence + " · " + f.effect()
+	if column+len(f.Rule)+3+tty.Columns(impact) <= p.lineWidth() {
+		p.buf.WriteString(p.paint.Paint(tty.Dim, " · "))
+	} else {
+		p.buf.WriteString("\n" + strings.Repeat(" ", column))
+	}
+	for i, line := range p.wrap(impact, p.width-column) {
+		if i > 0 {
+			p.buf.WriteString(strings.Repeat(" ", column))
+		} else if rest, ok := strings.CutPrefix(line, f.Confidence); ok {
+			p.buf.WriteString(p.paint.Paint(style, f.Confidence))
+			line = rest
+		}
+		p.buf.WriteString(p.paint.Paint(tty.Dim, line) + "\n")
 	}
 }
 
@@ -1155,7 +1162,7 @@ func (p *pretty) ruleTable(byRule map[string]int) {
 		style := severityStyle(severity)
 		fmt.Fprintf(&p.buf, "  %s  %s%*s  %s",
 			p.paint.Paint(style, fmt.Sprintf("%*d", countW, byRule[rule])),
-			p.paint.Paint(style, severity), len(SeverityWarning)-len(severity), "", rule)
+			p.paint.Paint(style, severity), len(SeverityWarning)-len(severity), "", p.paint.Paint(tty.Cyan, rule))
 		if ok && room >= least {
 			summary := excerptLine{text: []rune(info.Summary)}
 			summary.fit(room)
