@@ -3815,6 +3815,19 @@ only on its own object. Without this difference, a recursive function that calls
 Accepted limit: a real race has no finding if the goroutine calls the same function again without its channel, wait group, or cancel function, and the
 function itself gives this object to another call of itself. Before, this was a likely finding.
 
+## A helper that stops before it closes the channel
+
+`double-close` and `send-after-close` had wrong proofs for a helper such as `func closeIfOK(ch chan int, ok bool)`, which panics if `ok` is false, and
+then closes the channel. After `closeIfOK(ch, false)`, the channel is not closed, and a second close after the call does not run. The rules knew only
+that each return of the helper comes after the close.
+
+The rules now ask `outcome.Results.Through` for this call, as `self-deadlock` does. If the code after the call is part of the defect, the helper must
+also return: in `close(ch); if !ok { panic("not ok") }`, the channel is closed, but only a deferred close or a deferred send runs after the panic.
+If a condition is not clear, the finding is `likely`.
+
+- An old limit stays: a deferred send before a helper that can panic has no finding, also if this call closes the channel.
+- Known false proof: two helpers with opposite conditions, as in `closeIf(ch, ok); closeIfNot(ch, ok)`. The rules ask for each call alone.
+
 ## A lock that is free because the mutex is a different one
 
 Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the

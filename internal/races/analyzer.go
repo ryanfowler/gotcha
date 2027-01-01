@@ -461,25 +461,31 @@ func (c *checker) emitClaim(fn *ssa.Function, rule string, pos token.Pos, what, 
 
 // emitTogether is emit for a defect that needs several steps in one function. It reports nothing if no run does all the
 // steps, and it names the condition that possibly prevents this.
-func (c *checker) emitTogether(steps []ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) {
+func (c *checker) emitTogether(steps []ssa.Instruction, rule string, pos token.Pos, what, title, msg string, evidence []report.Evidence) *claim.Finding {
 	assumptions, possible := c.outcomes.Together(steps...)
 	if !possible {
-		return
+		return nil
 	}
 	for _, step := range steps { // Together takes it that a run gets to the first step
 		doubt, found := c.outcomes.DoubtAt(step)
 		if !found {
-			return
+			return nil
 		}
 		if doubt != "" && !slices.Contains(assumptions, doubt) {
 			assumptions = append(assumptions, doubt)
 		}
 	}
-	if f := c.emit(steps[0].Parent(), rule, pos, what, title, msg, evidence); f != nil {
+	return assume(c.emit(steps[0].Parent(), rule, pos, what, title, msg, evidence), assumptions)
+}
+
+// assume adds assumptions to f, which can be nil.
+func assume(f *claim.Finding, assumptions []string) *claim.Finding {
+	if f != nil {
 		for _, text := range assumptions {
 			f.Assume(text)
 		}
 	}
+	return f
 }
 
 // at formats a position for a message, as "store.go:42".
