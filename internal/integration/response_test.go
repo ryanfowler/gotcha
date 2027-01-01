@@ -52,9 +52,10 @@ var functions = map[string]func(string){
 	"canceledLiteral": canceledLiteral, "canceledOnPath": canceledOnPath, "neverCanceled": neverCanceled, "receivedDone": receivedDone, "inHandler": inHandler, "onlyBackground": onlyBackground,
 	"readOneOfTwo": readOneOfTwo, "readChoice": readChoice, "readInHelper": readInHelper, "readInBranch": readInBranch,
 	"endedBefore": endedBefore, "endedOnePath": endedOnePath, "endedOther": endedOther, "endedInHelper": endedInHelper, "endedInLoop": endedInLoop,
-	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead, "releasedEarlier": releasedEarlier, "releasedEachRound": releasedEachRound,
+	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead, "releasedEarlier": releasedEarlier, "releasedEarlierByHelper": releasedEarlierByHelper, "releasedEachRound": releasedEachRound,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
+	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentShifted": lentShifted, "lentEmptyByDefer": lentEmptyByDefer, "lentByClass": lentByClass, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -1396,6 +1397,16 @@ func releasedEarlier(url string) { // proven
 	}
 }
 
+func releasedEarlierByHelper(url string) { // proven
+	for i := range 2 {
+		resp, err := http.Get(url)
+		if err != nil || i == 1 {
+			return
+		}
+		defer closeResponse(resp)
+	}
+}
+
 func releasedEachRound(url string) { // none
 	for i := range 2 {
 		resp, err := http.Get(url)
@@ -1418,6 +1429,285 @@ func inSliceRead(url string) { // none
 	}
 	for _, resp := range all {
 		io.ReadAll(resp.Body)
+	}
+}
+
+// Functions that get the response or its body from the function that sent the request.
+func statusError(resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func statusErrorTwice(resp *http.Response) error { return statusError(resp) }
+
+func closeResponse(resp *http.Response) {
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+}
+
+func closeReader(body io.Closer) { body.Close() }
+
+func drain(body io.Reader) { io.Copy(io.Discard, body) }
+
+func closeIfFailed(resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return errors.New(resp.Status)
+	}
+	return nil
+}
+
+func readFirst(resp *http.Response) { resp.Body.Read(make([]byte, 1)) }
+
+var lastResponse *http.Response
+
+func keepResponse(resp *http.Response) { lastResponse = resp }
+
+func sameResponse(resp *http.Response) *http.Response { return resp }
+
+func hasNoContent(resp *http.Response) bool { return resp.StatusCode == http.StatusNoContent }
+
+func hasNoLength(resp *http.Response) bool { return resp.ContentLength == 0 }
+
+func hasNoBody(resp *http.Response) bool { return resp.Body == http.NoBody }
+
+func lentAndKept(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if err := statusError(resp); err != nil {
+		println(err.Error())
+	}
+}
+
+func lentTwice(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if statusErrorTwice(resp) != nil {
+		resp.Body.Close()
+	}
+}
+
+func lentBeforeDefer(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if err := statusError(resp); err != nil {
+		println(err.Error())
+	}
+}
+
+func lentThenClosed(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if err := statusError(resp); err != nil {
+		closeResponse(resp)
+		return
+	}
+	closeReader(resp.Body)
+}
+
+func lentThenDrained(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	_ = statusError(resp)
+	drain(resp.Body)
+}
+
+func lentAndClosedOnPath(url string) { // likely: can be false
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	if url == "" {
+		closeResponse(resp)
+	}
+}
+
+// The pair shows that the rule examines a deferred function: only closeResponse closes the body.
+func lentByDefer(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer statusError(resp)
+}
+
+func closedByDefer(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer closeResponse(resp)
+	_ = statusError(resp)
+}
+
+func lentReturned(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	sameResponse(resp).Body.Close()
+}
+
+func hasStatus(resp *http.Response, status int) bool { return resp.StatusCode == status }
+
+func lentNoContent(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoContent(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentNoLength(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoLength(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentNoBody(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasNoBody(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isBetween(resp *http.Response) bool { return resp.StatusCode > 203 && resp.StatusCode < 205 }
+
+func lentBetween(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isBetween(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isShifted(resp *http.Response) bool { return resp.StatusCode-200 == 4 }
+
+func lentShifted(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isShifted(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func setEmpty(resp *http.Response, empty *bool) {
+	if resp.StatusCode == http.StatusNoContent {
+		*empty = true
+	}
+}
+
+// A deferred function can also tell its answer.
+func isEmptyByDefer(resp *http.Response) (empty bool) {
+	defer setEmpty(resp, &empty)
+	return false
+}
+
+func lentEmptyByDefer(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isEmptyByDefer(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isOtherClass(resp *http.Response) bool { return resp.StatusCode/100 != 2 }
+
+func lentByClass(url string) { // likely: can be true
+	resp, err := http.Get(url)
+	if err != nil || isOtherClass(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+// The client gives no other status below 200 to the code, and the body of this one is the connection.
+func isInformational(resp *http.Response) bool { return resp.StatusCode < http.StatusOK }
+
+func lentSwitched(url string) { // likely: can be true
+	resp, err := http.Get(url + "/switch")
+	if err != nil || isInformational(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentGivenStatus(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || hasStatus(resp, http.StatusNoContent) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentClosedIfFailed(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil || closeIfFailed(resp) != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
+func lentKeptElsewhere(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	keepResponse(resp)
+	lastResponse.Body.Close()
+}
+
+// The function possibly reads the complete body, so the rule gives no finding.
+func lentForRead(url string) { // none
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	readFirst(resp)
+	io.ReadAll(resp.Body)
+}
+
+// checkedGet gives the response to its callers, after a function examined it.
+func checkedGet(url string) (*http.Response, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusError(resp); err != nil {
+		closeResponse(resp)
+		return nil, err
+	}
+	return resp, nil
+}
+
+func checkedKept(url string) { // proven
+	resp, err := checkedGet(url)
+	if err == nil {
+		println(resp.Status)
+	}
+}
+
+func checkedClosed(url string) { // none
+	resp, err := checkedGet(url)
+	if err == nil {
+		closeResponse(resp)
 	}
 }
 `
@@ -1591,6 +1881,11 @@ func TestConnections(t *testing.T) {
 				switch r.URL.Path {
 				case "/none":
 					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/switch":
+					w.Header().Set("Upgrade", "test")
+					w.Header().Set("Connection", "Upgrade")
+					w.WriteHeader(http.StatusSwitchingProtocols)
 					return
 				case "/short":
 					w.Header().Set("Content-Length", "1000")

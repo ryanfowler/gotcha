@@ -139,8 +139,9 @@ func localChannel(ch ssa.Value) (made *ssa.MakeChan, uses channelUses, ok bool) 
 	return made, uses, ok
 }
 
-// neverReady reports whether the case state of sel can never run: its channel is nil, or no code does the opposite operation.
-func neverReady(sel *ssa.Select, state *ssa.SelectState) bool {
+// NeverReady reports whether the case state of sel can never run: its channel is nil, no code does the opposite operation, or the context
+// of the channel never ends before sel. It returns false if the code does not show this.
+func NeverReady(sel *ssa.Select, state *ssa.SelectState) bool {
 	if engine.IsNilConst(state.Chan) || neverDone(sel, state.Chan) {
 		return true
 	}
