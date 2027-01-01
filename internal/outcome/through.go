@@ -1,7 +1,6 @@
 package outcome
 
 import (
-	"go/token"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -103,79 +102,4 @@ func (s *sources) passesStops(to ssa.Instruction) (open *Open, possible bool) {
 		}
 	}
 	return open, true
-}
-
-// storedInRun tells if the load can give such a value, for an object that is older than the run, if the run itself always stores a value in the
-// place before the load:
-//
-//	s.closed = true
-//	s.flush() // s.closed is true here, if no other goroutine changes it
-//
-// The answer is Impossible only if no store of the package gives such a value.
-func (s *sources) storedInRun(load *ssa.UnOp, want []test) source {
-	place := placeAt(load.X)
-	if place == nil || s.isCopied(place) || !s.r.prog.KnowsValues(load) {
-		return give(Unclear)
-	}
-	root, path := rootOf(load.X)
-	at, calls := ssa.Instruction(load), s.calls
-	for !s.changesBefore(place, at) {
-		if calls == nil || calls.call == nil {
-			return give(Unclear)
-		}
-		var given ssa.Value
-		switch x := root.(type) {
-		case *ssa.Global:
-			given = x
-		case *ssa.Parameter:
-			if given = x; calls.fn == x.Parent() { // and not a function literal that uses x
-				given = argumentOf(calls.call, x)
-			}
-		case *ssa.FreeVar:
-			if calls.up != nil && calls.up.fn == x.Parent().Parent() || calls.call.Parent() == x.Parent().Parent() {
-				given, _ = engine.CapturedValue(x)
-			}
-		}
-		if given == nil {
-			return give(Unclear)
-		}
-		outer, above := rootOf(given)
-		root, path = outer, append(slices.Clip(above), path...)
-		at, calls = calls.call, calls.up
-	}
-	stores := s.r.uses().stores[place]
-	last := slices.IndexFunc(stores, func(store *ssa.Store) bool {
-		if store.Parent() != at.Parent() || !engine.Dominates(store, at) {
-			return false
-		}
-		object, field := rootOf(store.Addr)
-		return object == root && slices.Equal(field, path) && !s.changesAfter(place, store, at)
-	})
-	if last < 0 {
-		return give(Unclear)
-	}
-	found := s.valueOfHeld(held{stores[last].Val, stores[last], calls}, want)
-	if found.can == Impossible && slices.ContainsFunc(stores, func(store *ssa.Store) bool {
-		return store != stores[last] && s.given(held{store.Val, store, s.startOf(store.Parent())}, want).can != Impossible
-	}) {
-		return give(Unclear) // a different goroutine can do this store at this time
-	}
-	return found
-}
-
-// rootOf returns the value from which addr selects a part, and the path of the fields to this part.
-func rootOf(addr ssa.Value) (root ssa.Value, path []int) {
-	for {
-		switch x := addr.(type) {
-		case *ssa.FieldAddr:
-			addr, path = x.X, append([]int{x.Field}, path...)
-			continue
-		case *ssa.UnOp: // a variable that has only one value, such as a parameter that a function literal uses
-			if only, ok := engine.SoleValue(x.X); ok && x.Op == token.MUL {
-				addr = only
-				continue
-			}
-		}
-		return addr, path
-	}
 }

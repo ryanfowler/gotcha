@@ -3265,6 +3265,31 @@ other sends, the list had one line for each channel, and only the doubtful ones 
 - All other sends: 394 hits. A second call blocks for ever only if the caller calls a method such as `Stop` two times, and nothing shows such a caller. Most
   channels are a semaphore, or have the answer to one request.
 
+## A call that stops before the second lock
+
+`self-deadlock` had wrong proofs for a helper that checks its caller first:
+
+```go
+func (s *store) flush(locked bool) {
+	if locked {
+		panic("the lock is held")
+	}
+	s.mu.Lock()
+```
+
+After `s.mu.Lock()`, the call `s.flush(true)` panics, and it never waits. The rule called the lock unconditional, because each run that returns takes it.
+It did not look at the runs that stop. `sync.Once.Do` had the same error.
+
+`outcome.Results.Through` now follows the calls from the first lock to the second one. It uses the arguments of these calls. If the run always stops first, there is no finding. If a condition is not clear, the finding is only `likely`. If
+the values of the first function are right for only some of its callers, one such caller is sufficient for a proof.
+
+- The other searches let a run pass a check that stops the program, because a function that always stops has no use. This is right for a function, but
+  not for one call of it. Only `Through` asks the question again.
+- Accepted limit: if the run stores a value in the field of the check before the call, as in `s.closed = true; s.flush()`, the finding is `likely` for
+  each value. Rejected: a search for this store (about 80 lines). It changed no finding in consul and 40 small projects.
+- The users of `dominatesReturns` in `fieldreport.go` and `turn.go` stay. They ask about a call that returned, or about a send that possibly is missing.
+- Accepted limit: a check of an error that a function of the package gives also makes the finding `likely`.
+
 ## Functions with only a pointer result
 
 `nil-result-use` knows a function that gives `nil, nil`, and the caller examines only the error. A trial version also accepted a function whose only
@@ -3493,30 +3518,3 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
-
-## A call that stops before the second lock
-
-`self-deadlock` had wrong proofs for a helper that checks its caller first:
-
-```go
-func (s *store) flush(locked bool) {
-	if locked {
-		panic("the lock is held")
-	}
-	s.mu.Lock()
-```
-
-After `s.mu.Lock()`, the call `s.flush(true)` panics, and it never waits. The rule called the lock unconditional, because each run that returns takes it.
-It did not look at the runs that stop. `sync.Once.Do` had the same error.
-
-`outcome.Results.Through` now follows the calls from the first lock to the second one. It uses the arguments of these calls, and the values that the
-run stores in a field before them. If the run always stops first, there is no finding. If a condition is not clear, the finding is only `likely`. If
-the values of the first function are right for only some of its callers, one such caller is sufficient for a proof.
-
-- The other searches let a run pass a check that stops the program, because a function that always stops has no use. This is right for a function, but
-  not for one call of it. Only `Through` asks the question again.
-- A field that the run sets to a stopping value hides the finding only if no other store of the package gives a different value. Another goroutine can
-  do this store, so the finding is then `likely`.
-- The users of `dominatesReturns` in `fieldreport.go` and `turn.go` stay. They ask about a call that returned, or about a send that possibly is missing.
-- Accepted limit: if a second parameter can be the same object, a store to its field makes the finding `likely`.
-- Accepted limit: a check of an error that a function of the package gives also makes the finding `likely`.

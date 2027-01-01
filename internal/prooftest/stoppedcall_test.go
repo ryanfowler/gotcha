@@ -319,8 +319,8 @@ func hold(s *store, name string) {
 	s.flush(name)
 }
 `},
-	// The state of the object stops the function.
-	{name: "stopfield", code: flushOpen + `
+	// A field decides. The search does not know the value that the run stored before, so each result has an assumption.
+	{name: "stopfield", rule: report.RuleSelfDeadlock, code: flushOpen + `
 func demo() { try(func() { new(store).save() }) }
 
 func (s *store) save() {
@@ -330,7 +330,7 @@ func (s *store) save() {
 	s.flush()
 }
 `},
-	{name: "stopfieldopen", rule: report.RuleSelfDeadlock, shows: "deadlock", code: flushOpen + `
+	{name: "stopfieldopen", unproven: true, rule: report.RuleSelfDeadlock, shows: "deadlock", code: flushOpen + `
 func demo() { new(store).save() }
 
 func (s *store) save() {
@@ -340,32 +340,7 @@ func (s *store) save() {
 	s.flush()
 }
 `},
-	// The two objects can be the same one.
-	{name: "stopfieldother", unproven: true, rule: report.RuleSelfDeadlock, shows: "deadlock", code: flushOpen + `
-func demo() { save(new(store), new(store)) }
-
-func save(s, old *store) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = false
-	old.closed = true
-	s.flush()
-}
-`},
-	// A different goroutine can open the store again at this time.
-	{name: "stopfieldchanged", rule: report.RuleSelfDeadlock, code: flushOpen + `
-func demo() { try(func() { new(store).save() }) }
-
-func (s *store) save() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	s.flush()
-}
-
-func (s *store) Open() { s.closed = false }
-`},
-	{name: "stoponce", code: fill + `
+	{name: "stoponce", rule: report.RuleSelfDeadlock, code: fill + `
 func demo() { try(func() { new(store).start() }) }
 
 func (s *store) start() {
@@ -373,7 +348,7 @@ func (s *store) start() {
 	s.once.Do(s.fill)
 }
 `},
-	{name: "stoponceopen", rule: report.RuleSelfDeadlock, shows: "deadlock", code: fill + `
+	{name: "stoponceopen", unproven: true, rule: report.RuleSelfDeadlock, shows: "deadlock", code: fill + `
 func demo() { new(store).start() }
 
 func (s *store) start() {
@@ -381,23 +356,24 @@ func (s *store) start() {
 	s.once.Do(s.fill)
 }
 `},
-	{name: "stoponceliteral", code: fill + `
-func demo() { try(func() { new(store).start() }) }
+	// No code closes the store before this.
+	{name: "stoponceunset", rule: report.RuleSelfDeadlock, shows: "deadlock", code: fill + `
+func demo() { new(store).start() }
 
-func (s *store) start() {
-	s.closed = true
-	s.once.Do(func() { s.fill() })
-}
+func (s *store) start() { s.once.Do(s.fill) }
+
+func (s *store) Close() { s.closed = true }
 `},
-	{name: "stoponcechanged", rule: report.RuleSelfDeadlock, code: fill + `
-func demo() { try(func() { new(store).start() }) }
+	{name: "stopfieldunset", rule: report.RuleSelfDeadlock, shows: "deadlock", code: flushOpen + `
+func demo() { new(store).save() }
 
-func (s *store) start() {
-	s.closed = true
-	s.once.Do(s.fill)
+func (s *store) save() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush()
 }
 
-func (s *store) Open() { s.closed = false }
+func (s *store) Close() { s.closed = true }
 `},
 	{name: "stoponcelocal", code: `
 func demo() { try(func() { start(true) }) }
