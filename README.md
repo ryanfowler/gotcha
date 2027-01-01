@@ -136,7 +136,8 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
     one of them is false for your program, the code is safe.
   - `unsupported` — hidden by default; lacks whole-program evidence, only a
     name in your code (such as `pauseSeconds`) suggests the defect, no code
-    calls the function, or the rule is marked `(if proven)` in the list of
+    calls the function, the code is a check for a failure that often cannot occur,
+    or the rule is marked `(if proven)` in the list of
     rules and the finding has no proof. Use `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.

@@ -3329,6 +3329,23 @@ real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { 
 
 The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
 
+## A value after a failed type assertion
+
+After `t, ok := x.(*T)`, the branch `if !ok` must not use `t`, because it is nil. The same is true for a map lookup that gives a nil pointer. `use-after-error`
+now finds such a use, but only `--confidence=unsupported` shows it. In 459 projects (45 of them loaded only in part), it has 17 findings in 7 projects.
+All were read with their callers:
+
+- 3 are real crashes in 2 projects: an AWS error that is not directly an `APIError` (ops, 2 findings), and a Java file that the program cannot read or parse
+  (spanner-migration-tool).
+- 1 is a real bug with a different effect: monet has the check in the wrong direction, so each upload gets an error.
+- 1 is not clear (CouloyDB).
+- In 12, the failure cannot occur in the usual program, 10 of them in metering-operator. The branch is only a check for safety.
+
+gotcha gives no finding if all the callers in the package give a value of the correct type. In the 12 findings above, it cannot see this.
+The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
+
+Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
+
 ## Data that has a value before the first request
 
 `lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests

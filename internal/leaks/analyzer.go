@@ -304,6 +304,7 @@ var checks = []checkEntry{
 	{report.RuleHTTPBodyLeak, resource.CheckHTTPBodyLeaks},
 	{report.RuleResourceLeak, resource.CheckResources},
 	{report.RuleUseAfterError, errcheck.CheckUsesAfterError},
+	{report.RuleUseAfterError, errcheck.CheckUsesAfterNotOK},
 	{report.RuleEarlyUse, errcheck.CheckEarlyUses},
 	{report.RuleAfterCancel, resource.CheckAfterCancel},
 	{report.RuleAfterCancel, httpserver.CheckCanceledGoroutines},
