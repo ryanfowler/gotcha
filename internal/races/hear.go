@@ -93,6 +93,9 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h.named != nil {
 		return h.named.unrelated(h.named.ops.At(instr), instr, instr.Pos())
 	}
+	if send, ok := instr.(*ssa.Send); ok && h.c.neverWaits(send.Chan) {
+		return true
+	}
 	if h.afterInstr != nil {
 		return h.deafAfterStarter(instr)
 	}
@@ -100,9 +103,6 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 		return h.deafRecv(instr)
 	}
 	if h.unheard(instr) {
-		return true
-	}
-	if send, ok := instr.(*ssa.Send); ok && h.c.alwaysHasRoom(channelObject(send.Chan)) {
 		return true
 	}
 	objects, ok := waitsOn(instr)
@@ -131,13 +131,16 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	if h.named != nil {
 		return h.named.unrelated(h.named.ops.Case(st), nil, st.Pos)
 	}
+	if st.Dir == types.SendOnly && h.c.neverWaits(st.Chan) {
+		return true
+	}
 	if h.afterInstr != nil {
 		return h.deafCaseAfterStarter(st)
 	}
 	if h.recvOnly {
 		return st.Dir == types.RecvOnly && (h.deafObject(channelObject(st.Chan)) || h.deafFieldChan(channelFieldKey(st.Chan)))
 	}
-	if h.unheardCase(st) || st.Dir == types.SendOnly && h.c.alwaysHasRoom(channelObject(st.Chan)) {
+	if h.unheardCase(st) {
 		return true
 	}
 	if obj := channelObject(st.Chan); obj != nil {
