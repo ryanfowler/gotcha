@@ -351,6 +351,16 @@ func doubtHeld(held *heldLocks, shared *bool, id lockID) bool {
 	return true
 }
 
+// releaseHeld removes a lock, also if it is only possible that the function holds it. It keeps the unknown lock, which can be a different one.
+func releaseHeld(held *heldLocks, shared *bool, id lockID) bool {
+	if id == unknownLock {
+		return false
+	}
+	sure := deleteHeld(held, shared, id)
+	id.possible = true
+	return deleteHeld(held, shared, id) || sure
+}
+
 func deleteHeld(held *heldLocks, shared *bool, id lockID) bool {
 	if _, ok := (*held)[id]; !ok {
 		return false
@@ -380,7 +390,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 				return setHeld(held, shared, id, true)
 			case "Unlock":
 				if id != unknownLock {
-					return deleteHeld(held, shared, id)
+					return releaseHeld(held, shared, id)
 				}
 			}
 			return false
@@ -404,7 +414,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 				}
 			}
 			if !op.Acquire {
-				return id != unknownLock && deleteHeld(held, shared, id)
+				return releaseHeld(held, shared, id)
 			}
 			// An unnamed lock can be held in a stronger mode.
 			exclusive := !op.Shared || (*held)[id] || id == unknownLock

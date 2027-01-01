@@ -70,9 +70,7 @@ func (c *checker) applyForeign(call *ssa.Call, held *heldLocks, shared *bool) (c
 		id := c.foreignLock(e.Lock, f)
 		switch {
 		case e.Bits&facts.MayIfFree != 0:
-			// A lock that the user can disable has a method such as Lock. The caller then knows that it needs no lock.
-			optional := nameLooksLikeLock(f.callee.Name()) && !tellsSuccess(f.callee)
-			surely = surely || e.Bits&facts.MustIfFree != 0 || optional
+			surely = surely || e.Bits&facts.MustIfFree != 0 || f.isLockMethod()
 			exclusive := e.Mode != facts.LockShared || (*held)[id] || id == unknownLock
 			id.possible = !surely
 			changed = setHeld(held, shared, id, exclusive) || changed
@@ -98,13 +96,21 @@ func (c *checker) applyForeign(call *ssa.Call, held *heldLocks, shared *bool) (c
 	return changed, known
 }
 
+// isLockMethod reports whether the function is a method Lock or RLock with the signature of sync.Locker. The user can disable the lock of such
+// a type, and then needs no lock. Thus a condition of the method is no doubt about the lock.
+func (f foreignCall) isLockMethod() bool {
+	m, ok := f.callee.Object().(*types.Func)
+	if !ok || m.Signature().Recv() == nil {
+		return false
+	}
+	op, ok := engine.LockOpOf(m)
+	return ok && op.Acquire && !op.Try
+}
+
 // releaseForeign removes a lock that a function surely releases. If the function that takes it gave it no name, it is possibly the unknown
 // lock.
 func releaseForeign(held *heldLocks, shared *bool, id lockID) bool {
-	possible := id
-	possible.possible = true
-	sure, maybe := id != unknownLock && deleteHeld(held, shared, id), id != unknownLock && deleteHeld(held, shared, possible)
-	return sure || maybe || doubtHeld(held, shared, unknownLock)
+	return releaseHeld(held, shared, id) || doubtHeld(held, shared, unknownLock)
 }
 
 // hasLockPointers reports whether v is a list or a map of pointers to locks. A function that releases one of them possibly releases a lock
@@ -127,7 +133,7 @@ func hasLockPointers(v ssa.Value) bool {
 }
 
 // heldOnEdge returns the locks that can be held on the edge from b to its successor i. A possible lock is sure there if the edge tells that
-// the function which takes it was successful, as in if guard.Attempt(&s.mu).
+// the function which takes it was successful, as in if guard.Attempt(&s.mu), and if no code can release it before the edge.
 func (c *checker) heldOnEdge(b *ssa.BasicBlock, i int, held heldLocks) heldLocks {
 	if !held.hasPossible() {
 		return held
@@ -153,12 +159,46 @@ func (c *checker) heldOnEdge(b *ssa.BasicBlock, i int, held heldLocks) heldLocks
 		id := c.foreignLock(e.Lock, f)
 		possible := id
 		possible.possible = true
-		if exclusive, ok := held[possible]; ok { // no other call released it
+		if exclusive, ok := held[possible]; ok && c.keepsLock(call, branch, id) {
 			deleteHeld(&held, &shared, possible)
 			setHeld(&held, &shared, id, exclusive || held[id])
 		}
 	}
 	return held
+}
+
+// keepsLock reports whether no code between call and branch possibly releases the lock that the call takes. The branch tests a result of the
+// call, so each path to it goes through the call, and the last run of the call gives the result.
+func (c *checker) keepsLock(call *ssa.Call, branch *ssa.If, id lockID) bool {
+	again := func(instr ssa.Instruction) bool { return instr == call }
+	return !engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		other, ok := instr.(*ssa.Call)
+		return ok && other != call && engine.Reaches(other, branch, again, nil) && c.possiblyReleases(other, id)
+	})
+}
+
+// possiblyReleases reports whether a call can release the lock id.
+func (c *checker) possiblyReleases(call *ssa.Call, id lockID) bool {
+	if _, ok := call.Call.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	if lock, op, ok := lockOperation(&call.Call); ok {
+		if op.Acquire {
+			return false
+		}
+		l, ok := c.locator().Locate(lock)
+		return !ok || newLockID(l).matches(id)
+	}
+	held, shared := heldLocks{id: true}, true
+	c.applyForeign(call, &held, &shared)
+	if _, sure := held[id]; !sure {
+		return true
+	}
+	return slices.ContainsFunc(c.prog.Callees(call), func(callee *ssa.Function) bool {
+		local := c.locks[callee]
+		return local != nil && (local.Summary.Opaque || local.Summary.UnknownReleased ||
+			slices.ContainsFunc(local.Summary.Effects(), func(e facts.LockEffect) bool { return e.Bits&facts.MustIfHeld == 0 }))
+	})
 }
 
 // asking tells whether the arguments of a call ask for a change that depends on boolean parameters.
@@ -188,16 +228,6 @@ func asks(args []ssa.Value, params uint64) asking {
 		}
 	}
 	return result
-}
-
-// tellsSuccess reports whether a result of fn can tell that it took a lock.
-func tellsSuccess(fn *ssa.Function) bool {
-	for result := range fn.Signature.Results().Variables() {
-		if isBool, isError := engine.TellsSuccess(result.Type()); isBool || isError {
-			return true
-		}
-	}
-	return false
 }
 
 // foreignLock returns the name that the caller has for a lock k in the summary of the function, or unknownLock.

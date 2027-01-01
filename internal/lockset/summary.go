@@ -92,17 +92,15 @@ func (fa *funcAnalysis) successHolds(k engine.LockKey, i int, isBool bool) bool 
 		}
 		v := engine.ReturnedValue(ret, i)
 		bits := fa.outs[b.Index].status(k).netBits()
-		held := bits&facts.MustIfFree != 0
-		if bits&facts.MustIfHeld != 0 { // no path to ret releases the lock, so it has the lock if it took it
-			engine.Conditions(ret, func(branch *ssa.If, holds bool) {
-				result, success := engine.SuccessTest(branch.Cond, holds)
-				held = held || success && fa.tellsOfLock(result, k)
-			})
-		}
+		held := bits&facts.MustIfFree != 0 || fa.tellsOfLock(v, k, ret)
+		engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+			result, success := engine.SuccessTest(branch.Cond, holds)
+			held = held || success && fa.tellsOfLock(result, k, ret)
+		})
 		switch {
-		case held || fa.tellsOfLock(v, k):
+		case held:
 			succeeds = true
-		case isBool && isFalse(v) || !isBool && isFailure(v, ret):
+		case isBool && isFalse(v) || !isBool && fa.isFailure(v, ret):
 		default:
 			return false
 		}
@@ -110,17 +108,43 @@ func (fa *funcAnalysis) successHolds(k engine.LockKey, i int, isBool bool) bool 
 	return succeeds
 }
 
-// tellsOfLock reports whether v is the result of a call that tells that the call took the lock k.
-func (fa *funcAnalysis) tellsOfLock(v ssa.Value, k engine.LockKey) bool {
+// tellsOfLock reports whether v is the result of a call that tells that the function took the lock k, and still holds it at ret.
+func (fa *funcAnalysis) tellsOfLock(v ssa.Value, k engine.LockKey, ret *ssa.Return) bool {
 	call, i := engine.ResultOf(v)
 	if call == nil {
 		return false
 	}
+	tells := false
 	if op, ok := classifyLockOp(&call.Call); ok {
 		key, named := engine.ResolveLockKey(op.recv, fa.fn)
-		return op.try && named && key == k
+		tells = op.try && named && key == k
+	} else {
+		tells = slices.ContainsFunc(fa.calleeEffect(call).Locks, func(le facts.LockEffect) bool { return le.Lock == k && le.Result == i+1 })
 	}
-	return slices.ContainsFunc(fa.calleeEffect(call).Locks, func(le facts.LockEffect) bool { return le.Lock == k && le.Result == i+1 })
+	return tells && !fa.releasedAfter(call, k, ret)
+}
+
+// releasedAfter reports whether the function possibly releases the lock k between the last run of call and ret. The bits of the lock do not
+// tell this: after a TryLock they show the lock as held if the caller held it before, also if the function then releases it.
+func (fa *funcAnalysis) releasedAfter(call *ssa.Call, k engine.LockKey, ret *ssa.Return) bool {
+	again := func(instr ssa.Instruction) bool { return instr == call }
+	return engine.AnyInstr(fa.fn, func(instr ssa.Instruction) bool {
+		other, ok := instr.(ssa.CallInstruction)
+		if !ok || instr == call {
+			return false
+		}
+		var effect Effect
+		if op, isLockOp := classifyLockOp(other.Common()); isLockOp {
+			effect = fa.lockEffect(op)
+		} else {
+			effect = fa.calleeEffect(other)
+		}
+		if !effect.UnknownReleased && !slices.ContainsFunc(effect.Locks, func(le facts.LockEffect) bool { return le.Lock == k && le.Bits&facts.MustIfHeld == 0 }) {
+			return false
+		}
+		_, atEnd := instr.(*ssa.Defer)
+		return atEnd || engine.Reaches(instr, ret, again, nil)
+	})
 }
 
 func isFalse(v ssa.Value) bool {
@@ -129,13 +153,13 @@ func isFalse(v ssa.Value) bool {
 }
 
 // isFailure reports whether the error v is surely not nil at ret.
-func isFailure(v ssa.Value, ret *ssa.Return) bool {
+func (fa *funcAnalysis) isFailure(v ssa.Value, ret *ssa.Return) bool {
 	switch x := v.(type) {
 	case *ssa.MakeInterface:
 		return true
 	case *ssa.UnOp:
-		if _, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
-			return true // var ErrBusy = errors.New("busy")
+		if g, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
+			return fa.pkg.neverNil(g)
 		}
 	}
 	failed := engine.NeverNil(v, ret)
@@ -145,6 +169,31 @@ func isFailure(v ssa.Value, ret *ssa.Return) bool {
 		}
 	})
 	return failed
+}
+
+// neverNil reports whether the initialization of the package gives the variable g a value that is not nil, and no other code of the package can
+// change it, as for var ErrBusy = errors.New("busy").
+func (a *pkgAnalysis) neverNil(g *ssa.Global) bool {
+	if g.Pkg != a.prog.SSA.Pkg {
+		return false
+	}
+	start := g.Pkg.Func("init")
+	set := false
+	changes := func(fn *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if load, ok := instr.(*ssa.UnOp); ok && load.X == g {
+				return false
+			}
+			if store, ok := instr.(*ssa.Store); ok && store.Addr == g && store.Val != g && fn == start {
+				_, made := store.Val.(*ssa.MakeInterface)
+				again := set
+				set = made || engine.NeverNil(store.Val, store)
+				return again || !set
+			}
+			return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == g })
+		})
+	}
+	return start != nil && !changes(start) && set && !slices.ContainsFunc(a.prog.Funcs, func(fn *ssa.Function) bool { return fn != start && changes(fn) })
 }
 
 // isDirect reports whether k is a lock in a package variable, with no pointer between them; see facts.LockSummary.

@@ -3424,7 +3424,8 @@ lock, and `Enter` was not. Now the lock summary of the function tells which lock
 - It is not always sure that a function takes or keeps a lock: a condition can be hidden, or the caller can ignore the result of an attempt. Such a lock
   does not hide the race, but it is no proof either: the finding is `likely`, with an assumption.
 - A constant argument decides a condition, as in `guard.EnterIf(&s.mu, true)`, if the function has no other one. A result decides an attempt, as in
-  `if guard.Attempt(&s.mu)`, if the source of the function shows that this result means success.
+  `if guard.Attempt(&s.mu)`, if the source of the function shows that this result means success,
+  and if no code can release the lock between the attempt and the test of the result.
 - The name `Lock` counts only if the facts do not tell all that the function does, as for a lock with a compare-and-swap. It also counts for a method
   `Lock` with a hidden condition: the user can disable such a lock.
 - Two mutexes in two package variables are two locks, also if the caller does not know the variables. A variable with a pointer can have the mutex of a

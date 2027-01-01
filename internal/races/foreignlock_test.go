@@ -91,6 +91,21 @@ func LeaveSurely(mu *sync.Mutex) { LeaveIf(mu, true) }
 
 var ErrBusy = errors.New("busy")
 
+// These do not show that the lock is not held: ErrNone is nil, and ErrLater is nil at the start.
+var ErrNone, ErrLater error
+
+func Prepare() { ErrLater = errors.New("busy") }
+
+func AttemptNone(mu *sync.Mutex) error { if !mu.TryLock() { return ErrNone }; return nil }
+func AttemptNever(mu *sync.Mutex) error { if !mu.TryLock() { return ErrLater }; return nil }
+
+// The result is not that of the lock at the return.
+func AttemptLost(mu *sync.Mutex) bool { ok := mu.TryLock(); if on { mu.Unlock() }; return ok }
+func AttemptLostEarly(mu *sync.Mutex) bool { if !mu.TryLock() { return false }; if on { mu.Unlock() }; return true }
+func AttemptLostLate(mu *sync.Mutex) bool { ok := mu.TryLock(); if on { defer mu.Unlock() }; return ok }
+func AttemptLostInside(mu *sync.Mutex) bool { ok := Attempt(mu); PerhapsLeave(mu); return ok }
+func AttemptKept(mu *sync.Mutex) bool { ok := mu.TryLock(); if !ok { println("busy") }; return ok }
+
 func AttemptErr(mu *sync.Mutex) error { if !mu.TryLock() { return ErrBusy }; return nil }
 func AttemptValue(mu *sync.Mutex) (int, error) {
 	if !Attempt(mu) { return 0, errors.New("busy") }
@@ -109,6 +124,8 @@ func LockNothing(mu *sync.Mutex)  {}
 func LockBrief(mu *sync.Mutex)    { mu.Lock(); mu.Unlock() }
 func Lock(mu *sync.Mutex)         { mu.Lock() }
 func Unlock(mu *sync.Mutex)       { mu.Unlock() }
+func LockIf(mu *sync.Mutex, really bool) { if really { mu.Lock() } }
+func MaybeLock(mu *sync.Mutex) { if on { mu.Lock() } }
 func TryLock(mu *sync.Mutex) bool { return mu.TryLock() }
 func RLock(mu *sync.RWMutex)      { mu.RLock() }
 func RUnlock(mu *sync.RWMutex)    { mu.RUnlock() }
@@ -128,6 +145,7 @@ type Optional struct {
 func NewOptional(off bool) *Optional { return &Optional{off: off} }
 
 func (o *Optional) Lock()   { if !o.off { o.mu.Lock() } }
+func (o *Optional) LockNow() { if !o.off { o.mu.Lock() } }
 func (o *Optional) Unlock() { if !o.off { o.mu.Unlock() } }
 
 type Handle struct{ mu *sync.Mutex }
@@ -247,6 +265,30 @@ func TestForeignLockHelpers(t *testing.T) {
 		{"handleafter", report.ConfidenceProven, "s.handle.Enter(); s.handle.Leave(); s.n++", ""},
 		{"localhandle", "", "h := guard.NewHandle(&s.mu); h.Enter(); s.n++; h.Leave()", ""},
 		{"localhandleafter", report.ConfidenceProven, "h := guard.NewHandle(&s.mu); h.Enter(); h.Leave(); s.n++", ""},
+		{"attemptperhaps", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); guard.PerhapsLeave(&s.mu); if ok { s.n++ }"},
+		{"attemptindexed", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); guard.LeaveIndexed(s.locks, s.i); if ok { s.n++ }"},
+		{"attemptjoin", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); if s.set { guard.Leave(&s.mu) }; if ok { s.n++ }"},
+		// The other lock is necessary: without it, the wait at s.mu is possibly the order of the accesses, as for a plain mutex.
+		{"attemptdirect", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); ok := guard.Attempt(&s.mu); s.mu.Unlock(); if ok { s.n++ }"},
+		{"attemptdirectjoin", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); if s.set { s.mu.Unlock() }; if ok { s.n++ }"},
+		{"attemptlocal", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); s.leave(); if ok { s.n++ }"},
+		{"attemptloop", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); for range 2 { if ok { s.n++; s.mu.Unlock() } }"},
+		{"attemptinloop", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "for range 2 { if guard.Attempt(&s.mu) { s.n++; guard.Leave(&s.mu) } }"},
+		{"attemptwait", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "for !guard.Attempt(&s.mu) { }; s.n++; guard.Leave(&s.mu)"},
+		{"attemptother", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.other); mine := guard.Attempt(&s.mu); println(mine); if ok { s.n++ }"},
+		{"attemptboth", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); mine := guard.Attempt(&s.other); if ok { s.n++; s.mu.Unlock() }; if mine { s.other.Unlock() }"},
+		{"attemptagain", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); if ok { guard.Leave(&s.mu) }; again := guard.Attempt(&s.mu); println(again); if ok { s.n++ }"},
+		{"attemptotherreleased", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); s.other.Lock(); s.other.Unlock(); if ok { s.n++; s.mu.Unlock() }"},
+		{"attemptnone", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if err := guard.AttemptNone(&s.mu); err == nil { s.n++ }"},
+		{"attemptnever", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if err := guard.AttemptNever(&s.mu); err == nil { s.n++ }"},
+		{"attemptlost", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); if guard.AttemptLost(&s.mu) { s.n++ }"},
+		{"attemptlostearly", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); if guard.AttemptLostEarly(&s.mu) { s.n++ }"},
+		{"attemptlostlate", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); if guard.AttemptLostLate(&s.mu) { s.n++ }"},
+		{"attemptlostinside", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); if guard.AttemptLostInside(&s.mu) { s.n++ }"},
+		{"attemptkept", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.other.Lock(); if guard.AttemptKept(&s.mu) { s.n++; s.mu.Unlock() }"},
+		{"lockif", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "guard.LockIf(&s.mu, s.set); s.n++"},
+		{"maybelock", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "guard.MaybeLock(&s.mu); s.n++"},
+		{"optionalnow", report.ConfidenceLikely, "s.opt.LockNow(); s.n++; s.opt.Unlock()", ""},
 	}
 	// The program calls one of the functions: a caller that the analysis does not see, or an earlier function, can leave a lock held.
 	var code, calls strings.Builder
@@ -275,6 +317,8 @@ type store struct {
 	i, n      int
 	set       bool
 }
+
+func (s *store) leave() { s.mu.Unlock() }
 
 func newStore() *store { return &store{ptr: new(guard.Gate), shared: guard.NewShared(), opt: guard.NewOptional(false), handle: guard.NewHandle(new(sync.Mutex))} }
 `)
