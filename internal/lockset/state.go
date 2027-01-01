@@ -758,6 +758,12 @@ func (h Held) MustLocal(k engine.LockKey) bool {
 	return ok && st.bits&facts.MustIfFree != 0
 }
 
+// MayLocal reports whether h itself acquired k on some path within the
+// function. An acquire after the release of a lock held on entry does not count.
+func (h Held) MayLocal(k engine.LockKey) bool {
+	return h.status(k).netBits()&facts.MayIfFree != 0
+}
+
 // StrictLocal reports whether h itself acquired k on every path within the
 // function and no unknown release invalidated local lock tracking.
 func (h Held) StrictLocal(k engine.LockKey) bool {

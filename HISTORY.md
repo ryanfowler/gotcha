@@ -3839,6 +3839,39 @@ only on its own object. Without this difference, a recursive function that calls
 Accepted limit: a real race has no finding if the goroutine calls the same function again without its channel, wait group, or cancel function, and the
 function itself gives this object to another call of itself. Before, this was a likely finding.
 
+## A helper that stops before it closes the channel
+
+`double-close` and `send-after-close` had wrong proofs for a helper such as `func closeIfOK(ch chan int, ok bool)`, which panics if `ok` is false, and
+then closes the channel. After `closeIfOK(ch, false)`, the channel is not closed, and a second close after the call does not run. The rules knew only
+that each return of the helper comes after the close.
+
+The rules now ask `outcome.Results.Through` for this call, as `self-deadlock` does. If the code after the call is part of the defect, the helper must
+also return: in `close(ch); if !ok { panic("not ok") }`, the channel is closed, but only a deferred close or a deferred send runs after the panic.
+If a condition is not clear, the finding is `likely`.
+
+- An old limit stays: a deferred send before a helper that can panic has no finding, also if this call closes the channel.
+- Known false proof: two helpers with opposite conditions, as in `closeIf(ch, ok); closeIfNot(ch, ok)`. The rules ask for each call alone.
+
+## A goroutine that releases the lock of its starter
+
+A helper that releases the lock of its caller, such as `worker(held bool)`, is no handoff of the lock. But `mu.Lock(); go worker(true); mu.Lock()` is
+correct: the goroutine releases the lock of its starter. `self-deadlock` had a wrong proof there.
+
+Such a helper is now a handoff again if it can run in a goroutine that did not take the lock itself. The search goes from the helper to its callers,
+and stops at a call for which the caller took the lock. So `go work()` with `mu.Lock(); worker(true)` in `work` hides no deadlock. A function that
+the package gives to other code, as in `time.AfterFunc(d, func() { worker(true) })`, possibly runs in a different goroutine.
+
+- One use of a function value in other code is sufficient, also if a local function calls the same value. The search follows the value through the
+  parameters and the local variables of the package. A value in a field, a list, or a package variable counts as given to other code.
+- A function that releases the lock for a short time, as in `mu.Unlock(); <-done; mu.Lock()`, has no effect in its summary. So its starter also had a
+  wrong proof. Such a release now counts under the same condition, if the function cannot have taken the lock itself before it.
+- A function literal in `sync.Once.Do` runs in the goroutine of its function, so it alone is no handoff.
+- A helper that always takes the lock first is no handoff, although a call of unknown code can make its summary doubtful. Without this rule, moby lost
+  its real deadlock in `SafePath.Close`, because a test gives a function literal that calls `Close` to `t.Run`.
+- Accepted limit: a library that calls such a function in the same goroutine, as `slices.SortFunc` does, also makes the helper a handoff. Then the
+  deadlock rules ignore this lock in the package, as before.
+- Accepted limit: a goroutine in a different package has no effect, for example `go pkg.Worker(&mu, true)`.
+
 ## A lock that is free because the mutex is a different one
 
 Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the

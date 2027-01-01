@@ -22,6 +22,7 @@ type chanClose struct {
 	instr          ssa.Instruction
 	ch             ssa.Value
 	pos            token.Pos
+	inHelper       ssa.Instruction // the close in the function that instr calls, or nil
 	maySkipOnPanic bool
 }
 
@@ -54,7 +55,7 @@ func (c *checker) checkChannelClose() {
 						hasRecover = true
 					} else {
 						for _, cc := range c.unconditionalHelperClosedChans(&x.Call) {
-							directCloses = append(directCloses, chanClose{instr: x, ch: cc.ch, pos: x.Pos(), maySkipOnPanic: cc.maySkipOnPanic})
+							directCloses = append(directCloses, chanClose{instr: x, ch: cc.ch, pos: x.Pos(), inHelper: cc.at, maySkipOnPanic: cc.maySkipOnPanic})
 						}
 					}
 				case *ssa.Defer:
@@ -117,15 +118,19 @@ func (c *checker) checkChannelClose() {
 					if !ok || c.prog.AfterNoReturn(s.instr) {
 						continue
 					}
+					open, closes := c.closesAt(c1, true)
+					if !closes {
+						break // the send does not run
+					}
 					evidence := []report.Evidence{
 						{Pos: c1.pos, Label: fmt.Sprintf("%s closed here", loc), Kind: report.StepConflict},
 						{Pos: s.pos, Label: fmt.Sprintf("send on closed %s here", loc), Kind: report.StepConflict},
 					}
-					c.emitTogether([]ssa.Instruction{c1.instr, s.instr}, report.RuleSendAfterClose, s.pos, loc.String(),
+					assume(c.emitTogether([]ssa.Instruction{c1.instr, s.instr}, report.RuleSendAfterClose, s.pos, loc.String(),
 						fmt.Sprintf("send on channel %s after it was closed", loc),
 						fmt.Sprintf("channel %s is sent on here after already being closed at %s; sending on a closed channel panics",
 							loc, c.at(c1.pos)),
-						evidence)
+						evidence), open)
 					break
 				}
 			}
@@ -243,15 +248,20 @@ func (c *checker) checkChannelClose() {
 				if !ok || c.prog.AfterNoReturn(c2.instr) {
 					continue
 				}
+				open, closes := c.closesAt(c1, true)
+				again, closesAgain := c.closesAt(c2, false)
+				if !closes || !closesAgain {
+					break // the second close does not run
+				}
 				evidence := []report.Evidence{
 					{Pos: c1.pos, Label: fmt.Sprintf("%s already closed here", loc), Kind: report.StepConflict},
 					{Pos: c2.pos, Label: fmt.Sprintf("%s closed again here", loc), Kind: report.StepConflict},
 				}
-				c.emitTogether([]ssa.Instruction{c1.instr, c2.instr}, report.RuleDoubleClose, c2.pos, loc.String(),
+				assume(c.emitTogether([]ssa.Instruction{c1.instr, c2.instr}, report.RuleDoubleClose, c2.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed again here after already being closed at %s; closing a closed channel panics",
 						loc, c.at(c1.pos)),
-					evidence)
+					evidence), append(open, again...))
 				break
 			}
 		}
@@ -310,6 +320,10 @@ func (c *checker) checkChannelClose() {
 				if !hit {
 					continue
 				}
+				open, closes := c.closesAt(c1, engine.Dominates(c1.instr, d.instr))
+				if !closes {
+					continue
+				}
 				evidence := []report.Evidence{
 					{Pos: d.pos, Label: fmt.Sprintf("deferred close of %s registered here", loc)},
 					{Pos: c1.pos, Label: fmt.Sprintf("%s explicitly closed here", loc), Kind: report.StepConflict},
@@ -321,20 +335,46 @@ func (c *checker) checkChannelClose() {
 						Kind:  report.StepConflict,
 					})
 				}
-				c.emitTogether([]ssa.Instruction{d.instr, c1.instr}, report.RuleDoubleClose, c1.pos, loc.String(),
+				assume(c.emitTogether([]ssa.Instruction{d.instr, c1.instr}, report.RuleDoubleClose, c1.pos, loc.String(),
 					fmt.Sprintf("channel %s is closed more than once", loc),
 					fmt.Sprintf("channel %s is closed here and again by deferred close at %s; closing a closed channel panics",
 						loc, c.at(d.pos)),
-					evidence)
+					evidence), open)
 				break
 			}
 		}
 	}
 }
 
-// unconditionalHelperClosedChans returns any channel arguments passed to a
+// closesAt tells if a run that does cc closes the channel. A helper can stop before its close, as in if !ok { panic("not ok") }. If returns is
+// true, the helper must also return, because code after the call is part of the defect. The results are the same as for outcome.Results.Through.
+func (c *checker) closesAt(cc chanClose, returns bool) (assumptions []string, possible bool) {
+	if cc.inHelper == nil {
+		return nil, true
+	}
+	if !returns {
+		return c.outcomes.Through(cc.instr, cc.inHelper)
+	}
+	for _, b := range cc.inHelper.Parent().Blocks { // the close is before each return
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || engine.Excluded(b) {
+			continue
+		}
+		open, found := c.outcomes.Through(cc.instr, ret)
+		if found && len(open) == 0 {
+			return nil, true
+		}
+		if found && !possible {
+			assumptions, possible = open, true
+		}
+	}
+	return assumptions, possible
+}
+
+// helperChanClose is a close of the channel ch, or a send on it, at the instruction at of a helper.
 type helperChanClose struct {
 	ch             ssa.Value
+	at             ssa.Instruction
 	maySkipOnPanic bool
 }
 
@@ -488,7 +528,7 @@ func (c *checker) findChansIn(key helperKey) []helperChanClose {
 	var out []helperChanClose
 	for _, op := range ops {
 		if maySkipOnPanic := !engine.DominatesAll(op.instr, panicExits); engine.DominatesAll(op.instr, rets) && !(key.deferred && maySkipOnPanic) {
-			out = append(out, helperChanClose{ch: unwrapCloseChan(op.ch), maySkipOnPanic: maySkipOnPanic})
+			out = append(out, helperChanClose{ch: unwrapCloseChan(op.ch), at: op.instr, maySkipOnPanic: maySkipOnPanic})
 		}
 	}
 	return out
@@ -526,7 +566,7 @@ func (c *checker) unconditionalChansInCallee(key helperKey, bindings, args []ssa
 			}
 		}
 		if outer != nil {
-			out = append(out, helperChanClose{ch: outer, maySkipOnPanic: op.maySkipOnPanic})
+			out = append(out, helperChanClose{ch: outer, at: op.at, maySkipOnPanic: op.maySkipOnPanic})
 		}
 	}
 	return out
