@@ -273,10 +273,11 @@ func stepOf(change *ssa.BinOp) int64 {
 }
 
 // capturedCounter is like Counter, for a loop variable that a function literal captures. Each
-// iteration then has its own variable, and the last statement of the iteration copies it.
+// iteration then has its own variable, and the last statement of the iteration copies it. The body
+// of the loop must not change the variable, as in if retry { i-- }.
 func capturedCounter(v ssa.Value, hdr *ssa.BasicBlock, body map[*ssa.BasicBlock]bool) (first, step int64, ok bool) {
 	phi, isPhi := v.(*ssa.Phi)
-	if !isPhi || phi.Block() != hdr {
+	if !isPhi || phi.Block() != hdr || !isOnlyRead(phi) {
 		return 0, 0, false
 	}
 	var hasFirst, hasStep bool

@@ -3396,6 +3396,18 @@ findings, and no real or minor one:
 2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
 gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
 
+## Three wrong answers of the engine
+
+A scan found three functions of the engine with a wrong answer. Many rules use them.
+
+- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
+  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
+  the literal, or the address of the variable makes the number of iterations unknown.
+- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
+  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
+- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
+  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
+
 ## The opt-in security rules on new projects
 
 The 28 security rules that are off by default ran on two samples, without a change of a rule. "Real" means that a person can do something that the program

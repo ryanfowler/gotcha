@@ -4726,6 +4726,49 @@ func (s *store) remove(names []string) {
 	}
 }
 `},
+	// The body changes the counter, and a literal captures it.
+	{name: "capturedcounter", rule: report.RuleGoroutineRace, shows: "race", unproven: true, says: "several goroutines that the loop starts", code: `
+func demo() {
+	first := true
+	retry(func() bool {
+		again := first
+		first = false
+		return again
+	})
+}
+
+func retry(again func() bool) int {
+	var wg sync.WaitGroup
+	var total int
+	for i := 0; i < 1; i++ {
+		if again() {
+			i--
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			total += i
+		}()
+	}
+	wg.Wait()
+	return total
+}
+`},
+	{name: "capturedcounteronce", code: `
+func demo() {
+	var wg sync.WaitGroup
+	var total int
+	for i := 0; i < 1; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			total += i
+		}()
+	}
+	wg.Wait()
+	println(total)
+}
+`},
 	{name: "lockunderflow", rule: "", code: `
 type store struct {
 	mu   sync.Mutex
