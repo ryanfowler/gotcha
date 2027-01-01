@@ -3218,6 +3218,29 @@ section is in gotcha.
     request. Also, a command that is only an example for a library does not show how other programs use the library.
   - The conditions were chosen on these findings, so new projects would probably give a worse result. No new project was read.
 
+## Errors in the rules for the texts of a request
+
+A scan found five errors, and each now has a test.
+
+- A crash. `token-for-wrong-host` asked for the name of a function in a variable. A search of all packages found two more crashes of this kind, for a
+  number or a result of a function literal: `request-sized-memory`, and `nil-result-use`, which runs by default. The value of a method, as in
+  `find := s.Find`, also stopped `nil-result-use`.
+- False findings. `request-in-sql` and `request-in-url` did not see that a method replaces a field of a field, or that a second function stores the
+  value. They now search a run of the method in which the text of the client stays. Without such a run, the field counts as replaced. A store on one
+  branch, and a default for an empty text, hide no finding of a field of a field.
+- Missed findings. In `request-token-in-log`, each comparison with a constant text counted as a check of the token, such as
+  `r.URL.Path == "/health"`. The text must now depend on the login in the request.
+- Missed flows. The rules now follow a text through `strings.CutPrefix` and `strings.CutSuffix`. The second result limits the host as `HasPrefix` does.
+- Time. Five searches needed a time that doubles with each line such as `s = append(s, s...)`. They now keep their results.
+
+Accepted limits:
+
+- A direct store to a field of the struct still hides the finding if it is on only one branch.
+- The search does not follow a pointer in the struct, as in `r.Filter.Sort = "id"` with a field `Filter *Filter`, and not a struct that a function
+  returns as a pointer. The finding stays there.
+- A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
+- The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
+
 ## Numbers from outside and checks of addresses
 
 Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
@@ -3494,25 +3517,16 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## Errors in the rules for the texts of a request
+## Goroutines of other packages in one mode of a program
 
-A scan found five errors, and each now has a test.
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-- A crash. `token-for-wrong-host` asked for the name of a function in a variable. A search of all packages found two more crashes of this kind, for a
-  number or a result of a function literal: `request-sized-memory`, and `nil-result-use`, which runs by default. The value of a method, as in
-  `find := s.Find`, also stopped `nil-result-use`.
-- False findings. `request-in-sql` and `request-in-url` did not see that a method replaces a field of a field, or that a second function stores the
-  value. They now search a run of the method in which the text of the client stays. Without such a run, the field counts as replaced. A store on one
-  branch, and a default for an empty text, hide no finding of a field of a field.
-- Missed findings. In `request-token-in-log`, each comparison with a constant text counted as a check of the token, such as
-  `r.URL.Path == "/health"`. The text must now depend on the login in the request.
-- Missed flows. The rules now follow a text through `strings.CutPrefix` and `strings.CutSuffix`. The second result limits the host as `HasPrefix` does.
-- Time. Five searches needed a time that doubles with each line such as `s = append(s, s...)`. They now keep their results.
-
-Accepted limits:
-
-- A direct store to a field of the struct still hides the finding if it is on only one branch.
-- The search does not follow a pointer in the struct, as in `r.Filter.Sort = "id"` with a field `Filter *Filter`, and not a struct that a function
-  returns as a pointer. The finding stays there.
-- A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
-- The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
