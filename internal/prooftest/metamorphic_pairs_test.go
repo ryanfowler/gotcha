@@ -783,7 +783,7 @@ var lostFindings = []lostFinding{
 // falseFindings has the findings in correct code that gotcha gives now.
 var falseFindings = []falseFinding{
 	// The races module does not see a lock that a function of a different package takes, if the name of this function does not look like
-	// the name of a lock. Most of these races are proven.
+	// the name of a lock. The findings are proven.
 	// See nameLooksLikeLock in internal/races/held.go.
 	{"mapafterunlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	{"writelocked", "package", report.RuleGoroutineRace, report.ConfidenceProven},
