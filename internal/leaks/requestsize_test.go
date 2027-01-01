@@ -268,3 +268,22 @@ func check(n int) error {
 }
 `)
 }
+
+func TestRequestSizedMemoryFromLiteral(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestSizedMemory, `package p
+
+import (
+	"net/http"
+	"strconv"
+)
+
+func Handle(w http.ResponseWriter, r *http.Request) {
+	limit := func(r *http.Request) int {
+		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		return n
+	}
+	_ = make([]int, 0, limit(r)) // want "the number that the function literal gives is the size of new memory"
+}
+`)
+}

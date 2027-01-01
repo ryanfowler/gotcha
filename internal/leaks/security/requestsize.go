@@ -279,7 +279,7 @@ func numberCall(number ssa.Value) ssa.Value {
 // numberName returns the words for number in a message.
 func numberName(number ssa.Value) string {
 	if call, ok := numberCall(number).(*ssa.Call); ok {
-		return "the number that " + engine.CalleeOf(&call.Call).Name() + " gives"
+		return "the number that " + inspect.ShortName(call) + " gives"
 	}
 	return "the field " + loadedField(number).Name() + " of the request"
 }
