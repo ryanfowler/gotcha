@@ -3450,9 +3450,12 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Only a sure release hides the finding. After a release, a call that possibly takes the lock again is a possible start of the deadlock: a helper
   with a condition, or `TryLock`. If a branch examines the result of `TryLock`, the lock is taken only on its side.
 - A type with its own `Unlock` hides the method of the mutex that it embeds. The search looks at the method that the code really calls.
-- The search keeps its result for each function and lock. A program with 15 calls in each of 8 levels of helpers needs about 15 % more time.
+- The search keeps its result for each function and lock. An artificial program with 12 calls in each of 8 levels of helpers and 100 lock steps in one
+  function needs about 36 % more processor time (3.4 s to 4.7 s).
 - Accepted limits: a new mutex through a parameter of a function literal, a struct, a list, or a goroutine, or one that two branches store in a copy
   of the owner. The finding is still `likely` there.
 - Accepted limit: a helper that waits for its own lock through an interface has no finding in the helper itself. The finding is at a later lock of the
   caller, if there is one. A helper that the search is too deep to examine can also hide such a wait.
+- Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
+  at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
