@@ -3190,6 +3190,28 @@ section is in gotcha.
     findings go away, and also 1 real one. The real one has the same form as a wrong one: a function changes a field, and then calls the function that
     starts the goroutine. In the real one, a client can call it again while the goroutine runs. In the wrong one, a different field prevents this. The
     wait alone removes 2 wrong findings of one project, which is too few.
+- One general analysis for crashes in place of a rule for each pattern. The trial version (about 3,900 lines, a separate program) runs each function with
+  unknown values and follows calls, closures, nil values, lengths, and numbers. The limits were fixed before: at least 15 % of a set of corrected crashes,
+  at most 10 % wrong findings, and no wrong `proven` finding. On development data it does not reach them, so the closed test data stays closed.
+  - Recall: 180 of 201 corrected crashes load. For at most 25 of them (14 %), a finding goes away with the correction. Part of this is fitted: the first 60
+    bugs were read to improve the trial version. In the last 81 bugs, which nobody read before the run, it is 5 of 68 (7 %).
+  - Precision: of 64 findings in the projects of these bugs, 28 are real, 28 are wrong, and 8 are not clear. 8 of the 28 real ones are the known bugs.
+    3 of the 7 `proven` findings are wrong.
+  - No selection helps. With only `proven` findings, 3 of 7 are wrong and 3 bugs stay (2 %). Without conditions on parameters, 8 of 24 are wrong and 14 bugs
+    stay (8 %). With at most 2 open conditions, 7 of 20 are wrong and 11 bugs stay (6 %).
+  - The usual reason for a wrong finding is a rule that only the project knows: a field that is always set, a list that is never empty, or a caller that
+    examined the value before. Better calculation does not find such a rule.
+  - In 173 projects it has 178 findings, and gotcha with all rules has a finding on the same line for only 14. 66 of the 178 are type assertions on decoded
+    data. So the crashes are there, but a general analysis without knowledge of the project cannot separate them from the wrong ones.
+- A lower level for a leak that has little effect, because it does not occur again and again in a process that keeps running. The limits were fixed before:
+  at least 50 % of the minor leaks get the lower level, and at most 5 % of the real ones. The data are 315 judged findings of `resource-leak`,
+  `http-body-leak`, and `goroutine-leak`: 176 minor, 112 real, 27 wrong.
+  - The question was: does a command lead to the function, and does no loop, request, or goroutine do so? In a program that loads completely, this gives the
+    lower level to 71 minor leaks (40 %) and 6 real ones (5.4 %). With a perfect check for the time limit of an HTTP client, it would be 90 minor leaks (51 %).
+  - Strict conditions, which also refuse function values and calls through interfaces, give 32 minor leaks (18 %) and no real one.
+  - The missing information is how other code uses a function value: a command-line library calls it one time, but a server library calls it for each
+    request. Also, a command that is only an example for a library does not show how other programs use the library.
+  - The conditions were chosen on these findings, so new projects would probably give a worse result. No new project was read.
 
 ## Numbers from outside and checks of addresses
 
@@ -3306,6 +3328,23 @@ A stricter form accepts a hit only if each way after the nil branch comes to the
 real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
 
 The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
+
+## A value after a failed type assertion
+
+After `t, ok := x.(*T)`, the branch `if !ok` must not use `t`, because it is nil. The same is true for a map lookup that gives a nil pointer. `use-after-error`
+now finds such a use, but only `--confidence=unsupported` shows it. In 459 projects (45 of them loaded only in part), it has 17 findings in 7 projects.
+All were read with their callers:
+
+- 3 are real crashes in 2 projects: an AWS error that is not directly an `APIError` (ops, 2 findings), and a Java file that the program cannot read or parse
+  (spanner-migration-tool).
+- 1 is a real bug with a different effect: monet has the check in the wrong direction, so each upload gets an error.
+- 1 is not clear (CouloyDB).
+- In 12, the failure cannot occur in the usual program, 10 of them in metering-operator. The branch is only a check for safety.
+
+gotcha gives no finding if all the callers in the package give a value of the correct type. In the 12 findings above, it cannot see this.
+The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
+
+Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
 
 ## Data that has a value before the first request
 
