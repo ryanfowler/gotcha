@@ -3250,6 +3250,45 @@ functions. Only 3 or 4 of them protect an outgoing request. The others select a 
 The scheme of a request that a server gets, `r.URL.Scheme`, is empty, except in a request to a proxy: rejected after a search in the text of the 288
 projects. Only 1 function of a server that is not a proxy compares it, and `r.TLS != nil` stands next to it, so the result is correct.
 
+## A deferred literal that first examines the error
+
+`use-before-error-check` and `use-after-error` gave a false proof for `defer func() { must(err); resp.Body.Close() }()`. They looked only for the first
+use in the literal, and not at the calls before it. Here `must` ends the program if the request failed, so the code never gets to the use.
+
+Now the literal has no finding if a call before the use possibly ends the run. A call that only logs the error changes nothing. A deferred use in the
+literal runs last, so there a later call also counts. The same near form is a call after the `defer` statement in the function itself, as in
+`defer rows.Close()` and then `must(err)`. If it possibly ends the process, the finding stays, but it has an assumption. A panic or the end of the
+goroutine runs the deferred calls, so the finding then stays `proven`.
+
+- Accepted limit: the rules do not examine which error the call in the literal gets. A use after `must(other)`, or after a function that ends the
+  program only in a strict mode, has no finding.
+- Rejected: a search for the error in the arguments of the call, and for each way through the called function. It kept these findings, but it needed
+  about 130 more lines, and consul, moby, and prometheus have no example.
+
+## An error that only the return statement sets
+
+`deferred-nil-error` was silent for `defer finish(err)` if the function gives its error with `return e`. If `err` is the named result, the return
+statement sets it before the deferred call runs, but the call kept the nil value from the `defer` statement. Now such a return statement counts as an
+assignment. `return nil` and `return err` do not count, and neither does a result without a name or a different result. If the function also has an
+assignment, the finding still names the assignment, so the earlier findings stay the same.
+
+## More errors that are always new
+
+`wrapped-error-test` now also knows `errors.Join`, which never gives one of its arguments. It also follows a variable that has more than one possible
+value, or that a deferred function literal captures. This is true for the error of the test, and for the error that the called function returns, as in
+`all = errors.Join(all, err)` in a loop. Each possible value must be nil or a new error, or the rule stays silent. The search examines a value only one
+time, and it does not look into the arguments of a call, so a variable that gets its own value does not give a search without an end. The rule also stays silent
+if a function that is not deferred can change the variable, such as the body of a loop over a function.
+
+## Findings that changed between two runs
+
+`mixed-time-units` examined the arguments of a call in the order of a map. Only the first finding at a position counts, so for
+`time.Unix(now.UnixMilli(), now.Unix())` the message changed between runs. Now the order is that of the arguments.
+
+A search for the other loops over maps in `internal/leaks` found one more: `weak-redirect-check`. If a helper keeps an address in two cookies with one
+call, both had the same position, and the rule selected the redirect of one of them by chance. Now the name of the cookie decides. The other loops only
+fill a map, export one fact for each function, look for any match, or sort their result. This search did not include `internal/leaks/inspect`.
+
 ## Channels in private fields
 
 The leak rules know only a channel in a local variable. A trial version followed each channel in an unexported field through the package, on the same 288
@@ -3494,44 +3533,6 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## A deferred literal that first examines the error
-
-`use-before-error-check` and `use-after-error` gave a false proof for `defer func() { must(err); resp.Body.Close() }()`. They looked only for the first
-use in the literal, and not at the calls before it. Here `must` ends the program if the request failed, so the code never gets to the use.
-
-Now a call before the use counts if it possibly ends the run:
-
-- The literal has no finding if the call gets the error or the value, and each way through it after a failure has such an end. This is also true for a
-  copy of the error, an error that contains it, a helper that calls `must`, and a function of a different package.
-- The finding has an assumption if the end is not sure, for example for a function that reads a package variable.
-- The finding stays `proven` if the call only logs the error, if it examines a different error, or if it comes after the use.
-- A deferred use in the literal runs last, so a later call of the literal also counts. A panic does not prevent it.
-- Known gap: a call in the function after the `defer` statement, such as `defer rows.Close()` and then `must(err)`, still gives a false proof. This needs to
-  know if the helper ends the process or only the goroutine, because the end of a goroutine runs the deferred calls.
-
-## An error that only the return statement sets
-
-`deferred-nil-error` was silent for `defer finish(err)` if the function gives its error with `return e`. If `err` is the named result, the return
-statement sets it before the deferred call runs, but the call kept the nil value from the `defer` statement. Now such a return statement counts as an
-assignment. `return nil` and `return err` do not count, and neither does a result without a name or a different result. If the function also has an
-assignment, the finding still names the assignment, so the earlier findings stay the same.
-
-## More errors that are always new
-
-`wrapped-error-test` now also knows `errors.Join`, which never gives one of its arguments. It also follows a variable that has more than one possible
-value, or that a deferred function literal captures. This is true for the error of the test, and for the error that the called function returns, as in
-`all = errors.Join(all, err)` in a loop. Each possible value must be nil or a new error, or the rule stays silent. The search examines a value only one
-time, and it does not look into the arguments of a call, so a variable that gets its own value does not give a search without an end. The rule also stays silent
-if a function that is not deferred can change the variable, such as the body of a loop over a function.
-
-## Findings that changed between two runs
-
-`mixed-time-units` examined the arguments of a call in the order of a map. Only the first finding at a position counts, so for
-`time.Unix(now.UnixMilli(), now.Unix())` the message changed between runs. Now the order is that of the arguments.
-
-A search for the other loops over maps in `internal/leaks` found one more: `weak-redirect-check`. If a helper keeps an address in two cookies with one
-call, both had the same position, and the rule selected the redirect of one of them by chance. Now the name of the cookie decides. The other loops only
-fill a map, export one fact for each function, look for any match, or sort their result. This search did not include `internal/leaks/inspect`.
 ## Goroutines of other packages in one mode of a program
 
 A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`

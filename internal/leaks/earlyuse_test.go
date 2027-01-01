@@ -207,11 +207,12 @@ func BadLogInLiteral(url string) error {
 	return nil
 }
 
-func BadOtherInLiteral(url string, other error) error {
+// Accepted limit: gotcha does not examine which error the function gets.
+func MissedOtherInLiteral(url string, other error) error {
 	resp, err := http.Get(url)
 	defer func() {
 		must(other)
-		resp.Body.Close() // want "this call then panics when the function returns"
+		resp.Body.Close()
 	}()
 	if err != nil {
 		return err

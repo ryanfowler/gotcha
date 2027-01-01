@@ -72,35 +72,34 @@ func work() error { return os.Chdir(".") }
 	for _, tc := range []struct {
 		name, before, body, after string
 		shows                     string
-		likely                    bool // the finding has an assumption
+		missed                    bool // accepted limit: there is no finding
 	}{
 		{name: "must", body: "must(err); f.close()"},
 		{name: "mustvalue", body: "mustFile(f); f.close()"},
 		{name: "mustwrapped", body: `must(fmt.Errorf("open: %w", err)); f.close()`},
 		{name: "mustinside", body: "checked(err); f.close()"},
 		{name: "mustliteral", before: "check := func() { if err != nil { os.Exit(0) } }", body: "check(); f.close()"},
-		{name: "notestrict", body: "noteStrict(err); f.close()", shows: "panic", likely: true},
+		{name: "notestrict", body: "noteStrict(err); f.close()", shows: "panic", missed: true},
 		{name: "mustcopy", before: "other := err", body: "must(other); f.close()"},
 		{name: "mustclosure", before: "check := func() { must(err) }", body: "check(); f.close()"},
 		{name: "mustnested", body: "defer func() { f.close() }(); must(err)"},
 		{name: "mustlaterdefer", body: "defer f.close(); defer must(err)"},
 		{name: "exit", body: "os.Exit(0); f.close()"},
-		{name: "mustglobal", before: "last = err", body: "mustLast(); f.close()", likely: true},
+		{name: "mustglobal", before: "last = err", body: "mustLast(); f.close()"},
 		{name: "note", body: "note(err); f.close()", shows: "panic"},
 		{name: "print", body: "println(f, err != nil); f.close()", shows: "panic"},
 		{name: "mustafter", body: "f.close(); must(err)", shows: "panic"},
-		{name: "mustother", before: "other := work()", body: "must(other); f.close()", shows: "panic"},
+		{name: "mustother", before: "other := work()", body: "must(other); f.close()", shows: "panic", missed: true},
 		{name: "panicnested", body: "defer f.close(); mustPanic(err)", shows: "panic"},
 		{name: "notenested", body: "defer f.close(); note(err)", shows: "panic"},
 	} {
 		literal := tc.before + "\n\tdefer func() { " + tc.body + " }()\n"
 		rule := ""
-		if tc.shows != "" || tc.likely {
+		if tc.shows != "" && !tc.missed {
 			rule = report.RuleEarlyUse
 		}
-		isUnproven := tc.shows != "" && tc.likely
 		cases = append(cases,
-			pathCase{name: "early" + tc.name, rule: rule, shows: tc.shows, unproven: isUnproven, code: start + `
+			pathCase{name: "early" + tc.name, rule: rule, shows: tc.shows, code: start + `
 func demo() { use("/no/such/file") }
 
 func use(name string) error {
@@ -111,7 +110,7 @@ func use(name string) error {
 	return nil
 }
 `},
-			pathCase{name: "after" + tc.name, rule: strings.ReplaceAll(rule, report.RuleEarlyUse, report.RuleUseAfterError), shows: tc.shows, unproven: isUnproven, code: start + `
+			pathCase{name: "after" + tc.name, rule: strings.ReplaceAll(rule, report.RuleEarlyUse, report.RuleUseAfterError), shows: tc.shows, code: start + `
 func demo() { use("/no/such/file") }
 
 func use(name string) {
@@ -122,19 +121,30 @@ func use(name string) {
 	` + literal + `}
 `})
 	}
-	// The variable of the error has a different value when the literal runs. gotcha does not show that the new value is nil in some run.
-	return append(cases, unproven(pathCase{name: "aftermustreplaced", rule: report.RuleUseAfterError, shows: "panic", code: start + `
+	// A call after the defer statement ends the process, or it does not prevent the deferred call.
+	for _, tc := range []struct{ name, after, shows string }{
+		{"must", "must(err)", ""},
+		{"mustdeferred", "defer must(err)", ""},
+		{"note", "note(err)", "panic"},
+		{"panic", "mustPanic(err)", "panic"},
+		{"goexit", "if err != nil { done := make(chan bool); go func() { done <- true }(); <-done; runtime.Goexit() }", "panic"},
+	} {
+		for form, statement := range map[string]string{"direct": "defer f.close()", "literal": "defer func() { f.close() }()"} {
+			cases = append(cases, pathCase{name: "later" + tc.name + form, rule: report.RuleUseAfterError, shows: tc.shows, code: start + `
 func demo() { use("/no/such/file") }
 
-func use(name string) (err error) {
+func use(name string) {
 	f, err := open(name)
 	if err != nil {
 		println(err.Error())
 	}
-	defer func() { must(err); f.close() }()
-	return work()
+	` + statement + `
+	` + tc.after + `
 }
-`}), pathCase{name: "earlymustresult", code: start + `
+`})
+		}
+	}
+	return append(cases, pathCase{name: "earlymustresult", code: start + `
 func demo() { use("/no/such/file") }
 
 func use(name string) (err error) {

@@ -157,7 +157,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		if !ignored && usesValue(instr, a.Err) {
 			return
 		}
-		use := failedUse(c.Outcomes(), instr, &a, succeeds)
+		use := failedUse(c.Outcomes(), instr, a.Value)
 		if use.pos.IsValid() && what == plainValue && !use.shown {
 			continue
 		}
@@ -188,7 +188,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 			switch {
 			case !c.Outcomes().CouldFail(call):
 				f.Confirm(assumesFailure)
-			case use.mayStop || c.Outcomes().CanStop(call, use.instr):
+			case c.Outcomes().CanStop(call, use.instr) || use.deferred && c.Outcomes().MayExitAfter(use.instr, succeeds):
 				f.Confirm(assumesReturn)
 			default:
 				f.Confirm()
@@ -250,8 +250,6 @@ type nilUse struct {
 	deferred bool // the code is a deferred call that panics at the end of the function
 	// shown is false if the panic depends on the code of a method that is not known: a method can work for nil.
 	shown bool
-	// mayStop tells that a call in a deferred literal possibly ends the run before the panic.
-	mayStop bool
 }
 
 // panicsOnNil returns the code of instr that panics if v is nil when instr runs. It does not look into a function literal; see failedUse.
