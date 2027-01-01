@@ -49,24 +49,48 @@ func (l Location) Same(o Location) bool { return l.Root == o.Root && l.Path == o
 // Overlaps reports whether l and o share memory: they are equal, or one
 // is a struct or array and the other is a field or constant element inside it.
 // For container elements, "[*]" (full range) overlaps "[*]" and "[?]"
-// (lookup/index), whereas "[?]" does not overlap "[?]".
+// (lookup/index), whereas "[?]" overlaps "[?]" only if one instruction
+// selected both elements.
 func (l Location) Overlaps(o Location) bool {
 	if l.Root != o.Root {
 		return false
 	}
+	sameElement := l.sameElement(o)
 	if l.Path == o.Path {
-		return !strings.Contains(l.Path, "[?]")
+		return sameElement || !strings.Contains(l.Path, "[?]")
 	}
-	return pathsOverlap(l.Path, o.Path)
+	return pathsOverlap(l.Path, o.Path, sameElement)
 }
 
-func pathsOverlap(a, b string) bool {
+// sameElement reports whether one instruction selected the "[?]" element of l
+// and of o, as in
+//
+//	s := m[key]
+//	go s.update()
+//	return s.value()
+//
+// The birth is the instruction of the last element that the function selects.
+// If the path has one more element step, its "[?]" can come from another
+// instruction, for example in a called function. Then the answer is false.
+func (l Location) sameElement(o Location) bool {
+	return l.birth != nil && l.birth == o.birth && l.hasOneElement() && o.hasOneElement()
+}
+
+// hasOneElement reports whether "[?]" is the only step of the path that selects
+// an element with an index or a key that is not constant.
+func (l Location) hasOneElement() bool {
+	return strings.Count(l.Path, "[?]") == 1 && !strings.Contains(l.Path, "[*]") && !strings.Contains(l.Path, "[0..]")
+}
+
+// pathsOverlap compares two different paths from one root. sameElement tells
+// that "[?]" is the same element in both.
+func pathsOverlap(a, b string, sameElement bool) bool {
 	for len(a) > 0 && len(b) > 0 {
 		var pa, pb string
 		pa, a = nextPathStep(a)
 		pb, b = nextPathStep(b)
 		if pa == pb {
-			if pa == "[?]" {
+			if pa == "[?]" && !sameElement {
 				return false
 			}
 			continue
@@ -129,6 +153,15 @@ func (l Location) Birth() ssa.Instruction {
 	}
 	birth, _ := l.Root.(ssa.Instruction)
 	return birth
+}
+
+// Left returns l from the view of a caller of fn. Each call of fn can select
+// another element, so an element that fn selected has no identity there.
+func (l Location) Left(fn *ssa.Function) Location {
+	if l.birth != nil && l.birth.Parent() == fn {
+		l.birth = nil
+	}
+	return l
 }
 
 // WithRootName changes the display name without changing memory identity.
