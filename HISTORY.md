@@ -4092,3 +4092,12 @@ a goroutine from the `go` statement, and this copy did not have the conditions a
   The finding stays proven if the code shows a second run: two calls, a loop, or a request handler.
 - If each of two function values starts one of the two runs, the program possibly selects one of them, as it selects a command. The finding is then
   `likely` too. This does not apply to two methods of interfaces, because a program usually starts all its services.
+
+## Uses of a field near its lock
+
+A scan of `internal/locks` found wrong and missing findings for a function that uses a field with the lock and also without it.
+
+- `unlocked-field-access` reported a read before the lock, although only a goroutine that starts after the read writes the field. The rule now ignores
+  such a write. It uses the same test as the proof of a finding (`startsLater`). The finding stays if a different function also writes the field, if
+  the package can run the function two times, or if the function is an HTTP handler.
+- Accepted limit: code outside of the package can call an exported function such as `Start` many times. The rule assumes one run, as it does elsewhere.
