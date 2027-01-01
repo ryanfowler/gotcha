@@ -912,3 +912,66 @@ func BadRecovers(db *sql.DB) int {
 `,
 	}, "p")
 }
+
+// TestNilResultOfUnnamedFunction has calls of a function literal and of the value of a method.
+func TestNilResultOfUnnamedFunction(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleNilResultUse, map[string]string{
+		"store/store.go": `package store
+
+import "errors"
+
+type User struct{ Name string }
+
+type Store struct{ Users []*User }
+
+func (s *Store) Find(name string) (*User, error) {
+	if s.Users == nil {
+		return nil, errors.New("no users")
+	}
+	for _, u := range s.Users {
+		if u.Name == name {
+			return u, nil
+		}
+	}
+	return nil, nil
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"errors"
+
+	"store"
+)
+
+func Literal(users []*store.User, name string) (string, error) {
+	find := func(name string) (*store.User, error) {
+		if users == nil {
+			return nil, errors.New("no users")
+		}
+		for _, u := range users {
+			if u.Name == name {
+				return u, nil
+			}
+		}
+		return nil, nil
+	}
+	u, err := find(name)
+	if err != nil {
+		return "", err
+	}
+	return u.Name, nil // want "the function literal can give nil and no error"
+}
+
+func MethodValue(s *store.Store, name string) (string, error) {
+	find := s.Find
+	u, err := find(name)
+	if err != nil {
+		return "", err
+	}
+	return u.Name, nil // want "Find can give nil and no error"
+}
+`,
+	}, "store", "p")
+}

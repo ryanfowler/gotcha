@@ -196,16 +196,23 @@ func (r *randomTexts) usesSeed() bool {
 
 // canGuess reports whether an attacker can guess all the values, because they are constants, or come from the time or from
 // the ID of the process.
-func canGuess(values []ssa.Value) bool {
+func canGuess(values []ssa.Value) bool { return canGuessSeen(values, make(map[ssa.Value]bool)) }
+
+// canGuessSeen is canGuess. seen has the values that the search already examined. The first value that is not known ends the search.
+func canGuessSeen(values []ssa.Value, seen map[ssa.Value]bool) bool {
 	for _, v := range values {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
 		switch x := engine.Origin(v).(type) {
 		case *ssa.Const:
 		case *ssa.Convert:
-			if !canGuess([]ssa.Value{x.X}) {
+			if !canGuessSeen([]ssa.Value{x.X}, seen) {
 				return false
 			}
 		case *ssa.BinOp:
-			if !canGuess([]ssa.Value{x.X, x.Y}) {
+			if !canGuessSeen([]ssa.Value{x.X, x.Y}, seen) {
 				return false
 			}
 		case *ssa.Call:

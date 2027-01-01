@@ -163,7 +163,7 @@ func takesQuantity(signature *types.Signature) bool {
 func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 	return func(yield func(memoryUse) bool) {
 		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			use := memoryUse{at: instr, place: inspect.ShortPosition(m.pass.Fset.Position(instr.Pos()))}
+			use := memoryUse{at: instr}
 			switch x := instr.(type) {
 			case *ssa.MakeSlice:
 				use.value = x.Cap
@@ -190,7 +190,11 @@ func (m *memoryUses) in(fn *ssa.Function) iter.Seq[memoryUse] {
 					use.kind, use.value = facts.MemoryDecompress, expandsData(x)
 				}
 			}
-			return use.value != nil && !m.examinesSize(use) && !yield(use)
+			if use.value == nil || m.examinesSize(use) {
+				return false
+			}
+			use.place = inspect.ShortPosition(m.pass.Fset.Position(instr.Pos())) // only here, because few instructions get memory
+			return !yield(use)
 		})
 	}
 }

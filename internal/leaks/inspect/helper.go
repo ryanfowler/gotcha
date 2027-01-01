@@ -69,7 +69,7 @@ const (
 func (h *helper) fact() *facts.Helper {
 	fact := &facts.Helper{Found: h.found, Nothing: h.nothing, Context: h.context}
 	if h.resource != nil {
-		fact.Resource = h.resource.Name
+		fact.Resource = h.resource.ID
 	}
 	return fact
 }
@@ -87,7 +87,7 @@ func (c *Checker) HelperOf(fn *ssa.Function) *helper {
 	} else if obj.Pkg() == c.Pass.Pkg {
 		h = c.findHelper(fn)
 	} else if fact := new(facts.Helper); c.Pass.ImportObjectFact(obj.Origin(), fact) {
-		if r, ok := resourceNamed[fact.Resource]; ok {
+		if r, ok := resourceWithID[fact.Resource]; ok {
 			h = &helper{resource: r, found: fact.Found, nothing: fact.Nothing, context: fact.Context}
 		}
 	}
@@ -95,14 +95,14 @@ func (c *Checker) HelperOf(fn *ssa.Function) *helper {
 	return h
 }
 
-// resourceNamed maps the name of each kind of resource to it, and "" to nil for an HTTP
+// resourceWithID maps the ID of each kind of resource to it, and "" to nil for an HTTP
 // response.
-var resourceNamed = func() map[string]*Resource {
-	named := map[string]*Resource{"": nil, OpenReader.Name: OpenReader}
+var resourceWithID = func() map[string]*Resource {
+	all := map[string]*Resource{"": nil, OpenReader.ID: OpenReader}
 	for r := range Acquirers.Values() {
-		named[r.Name] = r
+		all[r.ID] = r
 	}
-	return named
+	return all
 }()
 
 func (c *Checker) findHelper(fn *ssa.Function) *helper {

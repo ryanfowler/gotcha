@@ -1,6 +1,7 @@
 package leaks_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -131,6 +132,29 @@ func GoodLength(token *jwt.Token, key []byte) (string, error) {
 	log.Println(len(text), err)
 	log.Printf("%T", text)
 	return text, err
+}
+`,
+	}, "p")
+}
+
+// TestTokenInLogWithLongText has a text that contains the token 2^28 times. Each line uses the text before it two times.
+func TestTokenInLogWithLongText(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleTokenInLog, map[string]string{
+		"github.com/golang-jwt/jwt/v5/jwt.go": fakeJWT,
+		"p/p.go": `package p
+
+import (
+	"log"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+func Log(token *jwt.Token, key []byte) {
+	text, _ := token.SignedString(key)
+	long := text
+	` + strings.Repeat("long += long\n", 28) + `
+	log.Println(text, len(long))
 }
 `,
 	}, "p")

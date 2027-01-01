@@ -1170,3 +1170,280 @@ func name(r *http.Request) string {
 func Bad(w http.ResponseWriter, r *http.Request) { db.Query("SELECT " + name(r)) } // want "that name reads at p.go:12"
 `)
 }
+
+// TestReplacedFieldInSQL has functions that store a value in a field of the struct with the request, also in a field of a field, and through a
+// different function.
+func TestReplacedFieldInSQL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"regexp"
+)
+
+var db *sql.DB
+var word = regexp.MustCompile("^[a-z]+$")
+
+type filter struct{ Sort, Dir string }
+type req struct {
+	Name, Raw string
+	Debug     bool
+	Filter    filter
+}
+
+func (q *req) setNested()         { q.Filter.Sort = "created_at" }
+func (q *req) setStruct()         { q.Filter = filter{Sort: "created_at", Dir: q.Filter.Dir} }
+func (q *req) setAll()            { *q = req{Name: q.Name} }
+func (q *req) setName()           { q.Name = "safe" }
+func (q *req) setByHelper()       { q.setName() }
+func (q *req) setByTwoHelpers()   { q.setByHelper() }
+func (q *req) setTo(sort string)  { q.Filter.Sort = sort }
+func (f *filter) set()            { f.Sort = "created_at" }
+func (q *req) setByField()        { q.Filter.set() }
+func (q *req) setInBranches(n int) {
+	if n > 0 {
+		q.Filter.Sort = "id"
+	} else {
+		q.setNested()
+	}
+}
+func (q *req) setIfWrong() {
+	if !word.MatchString(q.Filter.Sort) {
+		q.Filter.Sort = "id"
+	}
+}
+func (q *req) setAgain(n int) {
+	if n > 0 {
+		q.setAgain(n - 1)
+	}
+	q.Filter.Sort = "id"
+}
+func (q *req) setKnown() {
+	switch q.Filter.Sort {
+	case "id", "name":
+	default:
+		q.Filter.Sort = "id"
+	}
+}
+
+func (q *req) setOther()    { q.Filter.Dir = "asc" }
+func (q *req) setRaw()      { q.Filter.Sort = q.Raw }
+func (q *req) setForm(r *http.Request) { q.Filter.Sort = r.FormValue("sort") }
+func (q *req) setDefault() {
+	if q.Filter.Sort == "" {
+		q.Filter.Sort = "id"
+	}
+}
+func (q *req) setOneBranch() {
+	if q.Debug {
+		q.Filter.Sort = "id"
+	}
+}
+func (q *req) nameOneBranch() {
+	if q.Debug {
+		q.Name = "safe"
+	}
+}
+func (q *req) nameOneBranchByHelper() { q.nameOneBranch() }
+func (q *req) setOnlyOnce(n int) {
+	if n > 0 {
+		q.setOnlyOnce(n - 1)
+	}
+}
+func (q *req) setInTurns(n int) {
+	if n > 0 {
+		q.otherTurn(n - 1)
+	}
+	q.Filter.Sort = "id"
+}
+func (q *req) otherTurn(n int) { q.setInTurns(n) }
+func nameSecond(_, b *req)     { b.Name = "safe" }
+func nameTwoTimes(q *req)      { nameSecond(q, q) }
+func copyOf(q *req) { c := *q; c.Filter.Sort = "id" }
+func setSecond(_, b *req) { b.Filter.Sort = "id" }
+
+func Good(w http.ResponseWriter, r *http.Request, n int) {
+	var a req
+	json.NewDecoder(r.Body).Decode(&a)
+	a.setNested()
+	db.Query("SELECT " + a.Filter.Sort)
+	var b req
+	json.NewDecoder(r.Body).Decode(&b)
+	b.setStruct()
+	db.Query("SELECT " + b.Filter.Sort)
+	var c req
+	json.NewDecoder(r.Body).Decode(&c)
+	c.setAll()
+	db.Query("SELECT " + c.Filter.Sort)
+	var d req
+	json.NewDecoder(r.Body).Decode(&d)
+	d.setByHelper()
+	db.Query("SELECT " + d.Name)
+	var e req
+	json.NewDecoder(r.Body).Decode(&e)
+	e.setByTwoHelpers()
+	db.Query("SELECT " + e.Name)
+	var f req
+	json.NewDecoder(r.Body).Decode(&f)
+	f.setTo("created_at")
+	db.Query("SELECT " + f.Filter.Sort)
+	var g req
+	json.NewDecoder(r.Body).Decode(&g)
+	g.setByField()
+	db.Query("SELECT " + g.Filter.Sort)
+	var h req
+	json.NewDecoder(r.Body).Decode(&h)
+	h.setInBranches(n)
+	db.Query("SELECT " + h.Filter.Sort)
+	var i req
+	json.NewDecoder(r.Body).Decode(&i)
+	i.setIfWrong()
+	db.Query("SELECT " + i.Filter.Sort)
+	var j req
+	json.NewDecoder(r.Body).Decode(&j)
+	j.setAgain(n)
+	db.Query("SELECT " + j.Filter.Sort)
+	var k req
+	json.NewDecoder(r.Body).Decode(&k)
+	k.setKnown()
+	db.Query("SELECT " + k.Filter.Sort)
+	var l req
+	json.NewDecoder(r.Body).Decode(&l)
+	setSecond(&req{}, &l)
+	db.Query("SELECT " + l.Filter.Sort)
+	var m req
+	json.NewDecoder(r.Body).Decode(&m)
+	m.setInTurns(n)
+	db.Query("SELECT " + m.Filter.Sort)
+	var o req
+	json.NewDecoder(r.Body).Decode(&o)
+	o.otherTurn(n)
+	db.Query("SELECT " + o.Filter.Sort)
+	var p req
+	json.NewDecoder(r.Body).Decode(&p)
+	nameTwoTimes(&p)
+	db.Query("SELECT " + p.Name)
+}
+
+func Bad(w http.ResponseWriter, r *http.Request, n int) {
+	var a req
+	json.NewDecoder(r.Body).Decode(&a)
+	a.setOther()
+	db.Query("SELECT " + a.Filter.Sort) // want "the statement contains"
+	var b req
+	json.NewDecoder(r.Body).Decode(&b)
+	b.setRaw()
+	db.Query("SELECT " + b.Filter.Sort) // want "the statement contains"
+	var c req
+	json.NewDecoder(r.Body).Decode(&c)
+	c.setForm(r)
+	db.Query("SELECT " + c.Filter.Sort) // want "the statement contains"
+	var d req
+	json.NewDecoder(r.Body).Decode(&d)
+	d.setDefault()
+	db.Query("SELECT " + d.Filter.Sort) // want "the statement contains"
+	var e req
+	json.NewDecoder(r.Body).Decode(&e)
+	e.setOneBranch()
+	db.Query("SELECT " + e.Filter.Sort) // want "the statement contains"
+	var f req
+	json.NewDecoder(r.Body).Decode(&f)
+	f.nameOneBranchByHelper()
+	db.Query("SELECT " + f.Name) // want "the statement contains"
+	var g req
+	json.NewDecoder(r.Body).Decode(&g)
+	g.setOnlyOnce(n)
+	db.Query("SELECT " + g.Filter.Sort) // want "the statement contains"
+	var h req
+	json.NewDecoder(r.Body).Decode(&h)
+	copyOf(&h)
+	db.Query("SELECT " + h.Filter.Sort) // want "the statement contains"
+	var i req
+	json.NewDecoder(r.Body).Decode(&i)
+	setSecond(&i, &req{})
+	db.Query("SELECT " + i.Filter.Sort) // want "the statement contains"
+	var j req
+	json.NewDecoder(r.Body).Decode(&j)
+	j.setTo(r.FormValue("sort"))
+	db.Query("SELECT " + j.Filter.Sort) // want "the statement contains"
+	var k req
+	json.NewDecoder(r.Body).Decode(&k)
+	if n > 0 {
+		k.setNested()
+	}
+	db.Query("SELECT " + k.Filter.Sort) // want "the statement contains"
+	var l req
+	json.NewDecoder(r.Body).Decode(&l)
+	db.Query("SELECT " + l.Filter.Sort) // want "the statement contains"
+	l.setNested()
+}
+`)
+}
+
+// TestCutTextInSQL has the functions that cut a constant part from a text. The result contains the other part of the text.
+func TestCutTextInSQL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"database/sql"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+var db *sql.DB
+var word = regexp.MustCompile("^[a-z]+$")
+
+func BadPrefix(w http.ResponseWriter, r *http.Request) {
+	if name, ok := strings.CutPrefix(r.FormValue("name"), "user:"); ok {
+		db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+	}
+}
+func BadSuffix(w http.ResponseWriter, r *http.Request) {
+	name, _ := strings.CutSuffix(r.FormValue("name"), ".json")
+	db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+}
+func BadFullText(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	if _, ok := strings.CutPrefix(name, "user:"); !ok {
+		return
+	}
+	db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+}
+func cut(s string) string { s, _ = strings.CutPrefix(s, "user:"); return s }
+func BadHelper(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT '" + cut(r.FormValue("name")) + "'") // want "the statement contains the text that FormValue gives"
+}
+
+func GoodChecked(w http.ResponseWriter, r *http.Request) {
+	name, ok := strings.CutPrefix(r.FormValue("name"), "user:")
+	if !ok || !word.MatchString(name) {
+		return
+	}
+	db.Query("SELECT '" + name + "'")
+}
+func GoodKnown(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	if rest, _ := strings.CutPrefix(name, "-"); rest != "id" {
+		return
+	}
+	db.Query("SELECT " + name)
+}
+func GoodBool(w http.ResponseWriter, r *http.Request) {
+	_, ok := strings.CutPrefix(r.FormValue("sort"), "-")
+	order := "ASC"
+	if ok {
+		order = "DESC"
+	}
+	db.Query("SELECT * FROM a ORDER BY id " + order)
+}
+func GoodConstant(w http.ResponseWriter, r *http.Request) {
+	name, _ := strings.CutPrefix("user:a", r.FormValue("name"))
+	db.Query("SELECT '" + name + "'")
+}
+`)
+}

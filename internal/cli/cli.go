@@ -229,19 +229,20 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	findings := all.Findings
 	if baseline != nil {
 		findings = baseline.Filter(findings)
-		pretty.Accepted = len(all.Findings) - len(findings)
+		pretty.Accepted = hiddenBy(all.Findings, findings)
 	}
 	if changedSet != nil {
 		shown := filterChangedFiles(findings, changedSet)
-		pretty.Filtered = len(findings) - len(shown)
+		pretty.Filtered = hiddenBy(findings, shown)
 		findings = shown
 	}
 	findings = report.Group(findings)
 	if output.confidence == report.ConfidenceProven {
 		shown := slices.DeleteFunc(slices.Clone(findings), func(f report.Finding) bool { return f.Confidence != report.ConfidenceProven })
-		pretty.Unsure = len(findings) - len(shown)
+		pretty.Unsure = hiddenBy(findings, shown)
 		findings = shown
 	}
+	findings = visible(findings)
 	if *fix {
 		fixed, err := report.ApplyFixes(dropOtherFixes(findings, changedSet))
 		if err != nil {
@@ -275,7 +276,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		}
 		con.infof("wrote %s to the baseline %s", report.Plural(len(all.Findings), "finding"), *writeBaseline)
 		findings = nil // all of them are accepted now
-		pretty.Accepted, pretty.Filtered, pretty.Unsure = len(all.Findings), 0, 0
+		pretty.Accepted, pretty.Filtered, pretty.Unsure = hiddenBy(all.Findings, nil), 0, 0
 		rep = all.With(nil, nil)
 	}
 
@@ -324,6 +325,16 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		return ExitFindings
 	}
 	return ExitClean
+}
+
+// visible returns the findings that the user sees if no other step hides one of them.
+func visible(findings []report.Finding) []report.Finding {
+	return report.OneAtPlace(report.Group(findings))
+}
+
+// hiddenBy returns how many more findings the user would see without a step that leaves only the findings after of the findings before.
+func hiddenBy(before, after []report.Finding) int {
+	return len(visible(before)) - len(visible(after))
 }
 
 // writeFile creates a file and fills it with write.

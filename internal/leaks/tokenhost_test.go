@@ -294,3 +294,41 @@ func kindOnly(url string) (*http.Response, error) {
 }
 `)
 }
+
+// TestTokenForWrongHostWithFunctionValue has requests from functions without a name. The rule does not know if they give a copy.
+func TestTokenForWrongHostWithFunctionValue(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleTokenForWrongHost, `package p
+
+import (
+	"net/http"
+	"strings"
+)
+
+type client struct{ change func(*http.Request) *http.Request }
+
+func Value(change func(*http.Request) *http.Request, base *http.Request, url, token string) {
+	req := change(base)
+	if strings.Contains(url, "github.com") {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
+func (c *client) Field(base *http.Request, url, token string) {
+	req := c.change(base)
+	if strings.Contains(url, "github.com") {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+
+func cloneRequest(req *http.Request) *http.Request { return req }
+
+func Named(url, token string) {
+	base, _ := http.NewRequest("GET", url, nil)
+	req := cloneRequest(base)
+	if strings.Contains(url, "github.com") { // want "accepts the address https://github.com.evil.example/"
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+}
+`)
+}

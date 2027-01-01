@@ -17,6 +17,9 @@ import (
 // maxCommandLines limits the number of command lines for one call. Code that adds arguments only sometimes can have many.
 const maxCommandLines = 32
 
+// maxArguments limits the length of a command line. Code that adds a list to itself can have a very long one.
+const maxArguments = 1000
+
 // A commandLine is a program and its arguments. A value with the type []string stands for arguments that are not known.
 type commandLine []ssa.Value
 
@@ -88,17 +91,21 @@ func listsOf(v ssa.Value, search *inspect.LoopSearch[[]commandLine]) []commandLi
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "append" {
 			return unknown
 		}
-		starts, ends := listsOf(x.Call.Args[0], search), listsOf(x.Call.Args[1], search)
-		if len(starts)*len(ends) > maxCommandLines {
-			return unknown
-		}
-		var lists []commandLine
-		for _, start := range starts {
-			for _, end := range ends {
-				lists = append(lists, slices.Concat(start, end))
+		return search.Of(x, unknown, func() (lists []commandLine) { // args = append(args, args...) uses args two times
+			starts, ends := listsOf(x.Call.Args[0], search), listsOf(x.Call.Args[1], search)
+			if len(starts)*len(ends) > maxCommandLines {
+				return unknown
 			}
-		}
-		return lists
+			for _, start := range starts {
+				for _, end := range ends {
+					if len(start)+len(end) > maxArguments {
+						return unknown
+					}
+					lists = append(lists, slices.Concat(start, end))
+				}
+			}
+			return lists
+		})
 	}
 	return unknown
 }

@@ -51,10 +51,10 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 				return r.Addr != variable || !neverNil(r.Val, at, depth+1)
 			case *ssa.MakeClosure:
 				i := slices.Index(r.Bindings, ssa.Value(variable))
-				return !ReadOnlyFreeVar(r.Fn.(*ssa.Function).FreeVars[i])
+				return !isOnlyRead(r.Fn.(*ssa.Function).FreeVars[i])
 			}
 			return true
-		}) && assigned
+		}) && assigned && storedBefore(variable, x)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		if SSAFuncIs(callee, "errors.New", "fmt.Errorf") {
@@ -79,6 +79,17 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		return succeeded
 	}
 	return false
+}
+
+// storedBefore reports whether each run stores a value in variable before load reads it. Only the function of load stores values there.
+func storedBefore(variable *ssa.Alloc, load *ssa.UnOp) bool {
+	if fn := load.Parent(); load.Block() == fn.Recover {
+		return !Recovers(fn) // a panic can come before each store
+	}
+	return !Reaches(variable, load, func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		return ok && store.Addr == variable
+	}, nil)
 }
 
 // NeverNilOnEdge reports whether the value i of phi is not nil when the function takes the path that
@@ -110,13 +121,13 @@ func showsSuccess(branch *ssa.If, holds bool, result *ssa.Extract) bool {
 	return ok && isConst && null.IsNil() && err.Tuple == result.Tuple && err != result
 }
 
-// ReadOnlyFreeVar reports whether a function literal only reads the variable fv,
-// including through nested closures.
-func ReadOnlyFreeVar(fv *ssa.FreeVar) bool {
-	if fv.Referrers() == nil {
+// isOnlyRead reports whether the code only reads the variable at addr through this address. addr can be the variable of a function
+// literal. The literals that capture it count too.
+func isOnlyRead(addr ssa.Value) bool {
+	if addr.Referrers() == nil {
 		return true
 	}
-	for _, ref := range *fv.Referrers() {
+	for _, ref := range *addr.Referrers() {
 		switch r := ref.(type) {
 		case *ssa.DebugRef:
 		case *ssa.UnOp:
@@ -129,7 +140,7 @@ func ReadOnlyFreeVar(fv *ssa.FreeVar) bool {
 				return false
 			}
 			for i, b := range r.Bindings {
-				if b == fv && (i >= len(cl.FreeVars) || !ReadOnlyFreeVar(cl.FreeVars[i])) {
+				if b == addr && (i >= len(cl.FreeVars) || !isOnlyRead(cl.FreeVars[i])) {
 					return false
 				}
 			}
@@ -170,7 +181,7 @@ func LocalStore(addr ssa.Value) (*ssa.Store, bool) {
 				if b != alloc {
 					continue
 				}
-				if i >= len(cl.FreeVars) || !ReadOnlyFreeVar(cl.FreeVars[i]) {
+				if i >= len(cl.FreeVars) || !isOnlyRead(cl.FreeVars[i]) {
 					return nil, false
 				}
 			}

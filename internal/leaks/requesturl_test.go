@@ -431,3 +431,62 @@ func TestEndOfHost(t *testing.T) {
 		}
 	}
 }
+
+// TestCutURL has the functions that cut a constant part from a URL. They limit the host as HasPrefix and TrimPrefix do.
+func TestCutURL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInURL, `package p
+
+import (
+	"net/http"
+	"strings"
+)
+
+func Good(w http.ResponseWriter, r *http.Request) {
+	target := r.FormValue("url")
+	rest, ok := strings.CutPrefix(target, "https://example.com/")
+	if !ok {
+		return
+	}
+	http.Get(target)
+	http.Get("https://example.com/" + rest)
+}
+
+func GoodName(w http.ResponseWriter, r *http.Request) {
+	host, _ := strings.CutPrefix(r.FormValue("url"), "https://")
+	if host != "example.com" {
+		return
+	}
+	http.Get("https://" + host)
+}
+
+func BadOpenHost(w http.ResponseWriter, r *http.Request) {
+	target := r.FormValue("url")
+	if _, ok := strings.CutPrefix(target, "https://example.com"); !ok {
+		return
+	}
+	http.Get(target) // want "the address contains the text that FormValue gives"
+}
+
+func BadScheme(w http.ResponseWriter, r *http.Request) {
+	host, ok := strings.CutPrefix(r.FormValue("url"), "https://")
+	if !ok {
+		return
+	}
+	http.Get("https://" + host) // want "the address contains the text that FormValue gives"
+}
+
+func BadSuffix(w http.ResponseWriter, r *http.Request) {
+	target, _ := strings.CutSuffix(r.FormValue("url"), "/")
+	http.Get(target + "/status") // want "the address contains the text that FormValue gives"
+}
+
+func BadOtherPrefix(w http.ResponseWriter, r *http.Request) {
+	target := r.FormValue("url")
+	if _, ok := strings.CutPrefix(target, "https://example.com/"); ok {
+		return
+	}
+	http.Get(target) // want "the address contains the text that FormValue gives"
+}
+`)
+}

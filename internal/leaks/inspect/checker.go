@@ -45,7 +45,7 @@ type Checker struct {
 	Cfg      Config
 	Prog     *engine.Program
 	Findings []claim.Finding
-	reported map[token.Pos]bool
+	reported map[reportKey]bool
 	Helpers  Helpers
 	// HelpersFound is true if Helpers has each function that the package calls.
 	HelpersFound  bool
@@ -57,13 +57,19 @@ type Checker struct {
 	diags         []analysis.Diagnostic     // buffered diagnostics on Fork()
 }
 
+// reportKey identifies a finding of a Checker. Two rules can have a finding at one position; see report.OneAtPlace.
+type reportKey struct {
+	rule string
+	pos  token.Pos
+}
+
 // NewChecker returns a Checker without findings for the package of pass.
 func NewChecker(pass *analysis.Pass, cfg Config) *Checker {
 	return &Checker{
 		Pass:      pass,
 		Cfg:       cfg,
 		Prog:      pass.ResultOf[engine.Analyzer].(*engine.Program),
-		reported:  make(map[token.Pos]bool),
+		reported:  make(map[reportKey]bool),
 		Helpers:   make(Helpers),
 		fullNames: make(map[*types.Func]string),
 		memos:     make(map[reflect.Type]any),
@@ -89,7 +95,7 @@ func (c *Checker) Fork() *Checker {
 	w := &Checker{
 		Cfg:          c.Cfg,
 		Prog:         c.Prog,
-		reported:     make(map[token.Pos]bool),
+		reported:     make(map[reportKey]bool),
 		Helpers:      helpers,
 		HelpersFound: c.HelpersFound,
 		fullNames:    make(map[*types.Func]string),
@@ -154,8 +160,8 @@ func (c *Checker) TraceAt(pos token.Pos, format string, args ...any) {
 	c.Cfg.Trace(c.Prog.Position(pos), fmt.Sprintf(format, args...))
 }
 
-// Emit reports a finding in fn. It returns nil if the run does not report the rule or the code, or if the position
-// already has a finding. The caller can change the result.
+// Emit reports a finding in fn. It returns nil if the run does not report the rule or the code, or if the rule already
+// has a finding at the position. The caller can change the result.
 func (c *Checker) Emit(fn *ssa.Function, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence) *claim.Finding {
 	return c.EmitWithFixes(fn, rule, pos, symbol, title, msg, evidence, nil)
 }
@@ -167,10 +173,10 @@ func (c *Checker) EmitWithFixes(fn *ssa.Function, rule string, pos token.Pos, sy
 
 // EmitIn is like EmitWithFixes, for a finding that is in the declaration with the name owner.
 func (c *Checker) EmitIn(owner, rule string, pos token.Pos, symbol, title, msg string, evidence []report.Evidence, fixes []analysis.SuggestedFix) *claim.Finding {
-	if !c.Cfg.Enabled(rule) || !pos.IsValid() || c.Skip(pos) || c.reported[pos] {
+	if !c.Cfg.Enabled(rule) || !pos.IsValid() || c.Skip(pos) || c.reported[reportKey{rule, pos}] {
 		return nil
 	}
-	c.reported[pos] = true
+	c.reported[reportKey{rule, pos}] = true
 	f := report.EmitWithFixes(c.Pass, rule, pos, symbol, msg, evidence, fixes)
 	f.Title = title
 	f.Struct = owner

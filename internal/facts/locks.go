@@ -110,6 +110,9 @@ type LockEffect struct {
 	// Result is the number of the result, from 1, that tells that the function took the lock: it is true, or an error that is nil. It is 0
 	// if no result tells this.
 	Result int
+	// Takes is true if the function releases the lock of its caller on some paths, and takes the lock itself on others, as in
+	// func (s *S) step(held bool). A caller without the lock can also call it.
+	Takes bool
 }
 
 func (e LockEffect) String() string { return e.Lock.String() }
@@ -149,7 +152,7 @@ type ReturnAlias struct {
 type LockSummary struct {
 	Acquires     []LockTransition // locks held on return in every case
 	Releases     []LockTransition // locks not held on return in any case
-	Uncertain    []LockEffect     // locks whose state on return depends on the path
+	Uncertain    []LockEffect     // locks whose state on return depends on the path or on the caller
 	FieldTouches []FieldTouch
 
 	// Direct lists the locks of the effects that are in a package variable, with no pointer between the variable and the lock. Two of them
