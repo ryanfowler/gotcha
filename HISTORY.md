@@ -3502,5 +3502,8 @@ a goroutine from the `go` statement, and this copy did not have the conditions a
 
 - One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
 - If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
 - Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
   time. gotcha then does not use its branches, and gives a proof.

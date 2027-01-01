@@ -272,7 +272,7 @@ func (s *summarizer) decideDoubts(asked map[string]bool) bool {
 func (s *summarizer) enter(e entry) {
 	e.OneByOne = s.inTurn && !e.Loop && !e.Event
 	if i := slices.IndexFunc(s.entered[e.Func], func(o entry) bool {
-		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
+		return o.In == e.In && o.Sides == e.Sides && o.Loop == e.Loop && o.Event == e.Event && o.Again == e.Again && o.InTurn == e.InTurn && o.Locked == e.Locked && o.Tests.Equal(e.Tests) && slices.Equal(o.Through, e.Through) && slices.Equal(o.Within, e.Within) && slices.Equal(o.Frame, e.Frame)
 	}); i >= 0 {
 		known := &s.Entries[s.entered[e.Func][i].index]
 		if len(known.at) > 0 {
