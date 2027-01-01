@@ -3776,6 +3776,7 @@ On packages of Kubernetes, moby, consul, and syncthing, with their tests, no fin
 Known gaps:
 
 - A race is likely, and not silent, if a helper before the callback always fails, or if the code around the call already excludes the argument.
+- A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
 - A function of the same package that gets a callback such as `func() bool { return false }` still has a wrong proof.
 
 ## The order around a callback of a different package

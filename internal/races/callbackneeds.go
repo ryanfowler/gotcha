@@ -39,7 +39,7 @@ func (c *checker) callbackNeeds(fn *ssa.Function, isCallback func(ssa.Value) boo
 				if !slices.Contains(needs, need) {
 					needs = append(needs, need)
 				}
-			} else if !g.loop && !c.needsSuccess(g) {
+			} else if !g.loop && !g.isSelect() && !c.needsSuccess(g) {
 				conditional = true
 			}
 		})
@@ -49,7 +49,7 @@ func (c *checker) callbackNeeds(fn *ssa.Function, isCallback func(ssa.Value) boo
 
 // visitDeciding calls visit for each condition that can keep a run from instr. always is false if a run can also get to instr without the
 // condition, as for the two parts of a || b. The condition of a loop around instr does not count if it does not compare a number: as
-// elsewhere, a container has elements. The flow knows when a case of a select statement runs.
+// elsewhere, a container has elements.
 func visitDeciding(instr ssa.Instruction, visit func(g guard, always bool)) {
 	to := instr.Block()
 	if to.Index == 0 {
@@ -58,7 +58,7 @@ func visitDeciding(instr ssa.Instruction, visit func(g guard, always bool)) {
 	seen := make(map[*ssa.If]bool)
 	visitGuards(instr, func(g guard) bool {
 		seen[g.branch] = true
-		if !g.isSelect() && !g.after && (!g.loop || g.counts()) {
+		if !g.after && (!g.loop || g.counts() && endsLoop(g)) {
 			visit(g, true)
 		}
 		return true
@@ -85,28 +85,44 @@ func visitDeciding(instr ssa.Instruction, visit func(g guard, always bool)) {
 			continue
 		}
 		g := guard{branch: branch}
-		if g.cond, g.holds = engine.PeelNot(branch.Cond, leads[b.Succs[0].Index]); !g.isSelect() {
-			visit(g, b.Dominates(to))
-		}
+		g.cond, g.holds = engine.PeelNot(branch.Cond, leads[b.Succs[0].Index])
+		visit(g, b.Dominates(to))
 	}
+}
+
+// endsLoop reports whether the loop ends if the condition g at its start has the other result. If not, a later round can still fulfil it.
+func endsLoop(g guard) bool {
+	start := g.branch.Block()
+	isStart := func(instr ssa.Instruction) bool { return instr.Block() == start }
+	return !slices.ContainsFunc(start.Preds, func(last *ssa.BasicBlock) bool {
+		return start.Dominates(last) && engine.Reaches(g.branch, last.Instrs[len(last.Instrs)-1], isStart, func(from, to *ssa.BasicBlock) bool {
+			return from == start && (from.Succs[0] == to) == g.taken
+		})
+	})
 }
 
 // needOf returns the condition g as one about a parameter of fn.
 func needOf(fn *ssa.Function, g guard) (need facts.RaceNeed, ok bool) {
 	x, limit := g.cond, int64(1)
 	need.Op, need.Holds = token.EQL, g.holds
-	if test, isTest := g.cond.(*ssa.BinOp); isTest {
-		x, need.Op = test.X, test.Op
-		if limit, ok = numberAtFirst(test.Y); !ok {
-			if limit, ok = numberAtFirst(test.X); !ok {
+	if ctx := contextOfSelect(g); ctx != nil {
+		x, limit, need.Called, need.Holds = ctx, 0, true, true
+	} else if test, isTest := g.cond.(*ssa.BinOp); isTest {
+		left, right := test.X, test.Y
+		if g.loop {
+			left, right = atFirst(left), atFirst(right)
+		}
+		x, need.Op = left, test.Op
+		if limit, ok = numberOf(right); !ok {
+			if limit, ok = numberOf(left); !ok {
 				return need, false
 			}
-			x, need.Op = test.Y, engine.FlipComparison(test.Op)
+			x, need.Op = right, engine.FlipComparison(test.Op)
 		}
 	}
 	need.Value = limit
 	x = engine.Origin(x)
-	if call, isCall := x.(*ssa.Call); isCall && !call.Call.IsInvoke() {
+	if call, isCall := x.(*ssa.Call); isCall && (!call.Call.IsInvoke() || call.Call.Method.Name() == "Err" && isContext(call.Call.Value.Type())) {
 		x, need.Called = engine.Origin(call.Call.Value), true
 	}
 	p, ok := x.(*ssa.Parameter)
@@ -117,24 +133,41 @@ func needOf(fn *ssa.Function, g guard) (need facts.RaceNeed, ok bool) {
 	return need, need.Param >= 0
 }
 
-// numberAtFirst returns the value of a constant as the facts have it, see facts.RaceNeed. For the counter of a loop, it is the first one.
-func numberAtFirst(v ssa.Value) (int64, bool) {
-	if counter, ok := v.(*ssa.Phi); ok {
-		first := -1
-		for i, pred := range counter.Block().Preds {
-			if counter.Block().Dominates(pred) {
-				continue
-			}
-			if first >= 0 {
-				return 0, false
-			}
-			first = i
-		}
-		if first < 0 || len(counter.Edges) == 1 {
-			return 0, false
-		}
-		v = counter.Edges[first]
+// contextOfSelect returns the context that must not be canceled for g, the condition of a select statement with only the case <-ctx.Done()
+// and a default case, or nil.
+func contextOfSelect(g guard) ssa.Value {
+	if !g.isSelect() {
+		return nil
 	}
+	test := g.cond.(*ssa.BinOp)
+	sel := test.X.(*ssa.Extract).Tuple.(*ssa.Select)
+	if sel.Blocking || len(sel.States) != 1 || !isContextDone(sel.States[0].Chan) || g.holds == (test.Op == token.EQL) {
+		return nil
+	}
+	return sel.States[0].Chan.(*ssa.Call).Call.Value
+}
+
+// atFirst returns the value of v in the first round of a loop that changes v, or v.
+func atFirst(v ssa.Value) ssa.Value {
+	counter, ok := v.(*ssa.Phi)
+	if !ok {
+		return v
+	}
+	var first ssa.Value
+	for i, pred := range counter.Block().Preds {
+		if counter.Block().Dominates(pred) {
+			continue
+		}
+		if first != nil {
+			return v
+		}
+		first = counter.Edges[i]
+	}
+	return first
+}
+
+// numberOf returns the value of a constant as the facts have it, see facts.RaceNeed.
+func numberOf(v ssa.Value) (int64, bool) {
 	k, ok := v.(*ssa.Const)
 	switch {
 	case !ok:
@@ -170,8 +203,9 @@ func (c *checker) needsSuccess(g guard) bool {
 }
 
 // asksFor tells whether the arguments of a call fulfil the conditions of a callback. The values in given must not be nil: a caller usually
-// gives a value, but only a search tells if it is possible. See accessStep.
-func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value) (asked asking, given []ssa.Value) {
+// gives a value, but only a search tells if it is possible. See accessStep. A context has no doubt: a caller usually gives one that is not
+// canceled.
+func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Instruction) (asked asking, given []ssa.Value) {
 	asked = asksSurely
 	for _, need := range needs {
 		if need.Param >= len(args) {
@@ -179,12 +213,20 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value) (asked askin
 			continue
 		}
 		v := args[need.Param]
+		if need.Called && isContext(v.Type()) {
+			if need.Holds != (need.Op == token.EQL) {
+				asked = asksMaybe
+			} else if isCanceledBefore(v, call) {
+				return asksNot, nil
+			}
+			continue
+		}
 		switch c.fulfils(v, need) {
 		case asksNot:
 			return asksNot, nil
 		case asksMaybe:
-			if _, isBasic := v.Type().Underlying().(*types.Basic); !isBasic && !need.Called && need.Holds == (need.Op == token.NEQ) {
-				given = append(given, v)
+			if !need.Called && constantFor(v.Type(), 0) == nil && need.Holds == (need.Op == token.NEQ) {
+				given = append(given, pointerBehind(v))
 			} else {
 				asked = asksMaybe
 			}
@@ -232,10 +274,54 @@ func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 func constantFor(t types.Type, n int64) constant.Value {
 	basic, ok := t.Underlying().(*types.Basic)
 	switch {
-	case !ok:
+	case !ok, basic.Kind() == types.UnsafePointer:
 		return nil
 	case basic.Info()&types.IsBoolean != 0:
 		return constant.MakeBool(n == 1)
 	}
 	return constant.MakeInt64(n)
+}
+
+// pointerBehind returns the pointer that the code converts to the unsafe.Pointer v, or v.
+func pointerBehind(v ssa.Value) ssa.Value {
+	if x, ok := v.(*ssa.Convert); ok {
+		if _, isPointer := x.X.Type().Underlying().(*types.Pointer); isPointer {
+			return x.X
+		}
+	}
+	return v
+}
+
+func isContext(t types.Type) bool { return engine.IsNamed(t, "context", "Context") }
+
+// isCanceledBefore reports whether each run to the instruction at cancels the context ctx, or one from which the code makes it, in the function
+// of at.
+func isCanceledBefore(ctx ssa.Value, at ssa.Instruction) bool {
+	for range engine.MaxSteps {
+		made, ok := engine.Origin(ctx).(*ssa.Extract)
+		if !ok {
+			call, isCall := engine.Origin(ctx).(*ssa.Call)
+			if !isCall {
+				return false
+			}
+			if ctx, ok = isWithValueCall(call); !ok {
+				return false
+			}
+			continue
+		}
+		if engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			call, ok := instr.(*ssa.Call)
+			if !ok || !engine.Dominates(call, at) {
+				return false
+			}
+			cancel, ok := engine.Origin(call.Call.Value).(*ssa.Extract)
+			return ok && cancel.Tuple == made.Tuple && cancel.Index == 1
+		}) {
+			return true
+		}
+		if ctx, ok = contextParent(made, 0); !ok {
+			return false
+		}
+	}
+	return false
 }

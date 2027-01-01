@@ -11,7 +11,7 @@ import (
 )
 
 // TestCallbackNeeds checks the conditions around a callback in a function of a different package. Each case is a call in a function with the
-// variable x, which the function then reads, and the parameters on, n, and p. An empty confidence stands for no finding.
+// variable x, which the function then reads, and the parameters ctx, on, n, and p. An empty confidence stands for no finding.
 func TestCallbackNeeds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -20,6 +20,7 @@ func TestCallbackNeeds(t *testing.T) {
 		proven = report.ConfidenceProven
 	)
 	const set = "func() { x = 1 })"
+	const cancel = "c, stop := context.WithCancel(ctx); _ = stop; "
 	cases := []struct {
 		name string
 		code string
@@ -45,6 +46,28 @@ func TestCallbackNeeds(t *testing.T) {
 		{"Times", "lib.Times(2, " + set, proven},
 		{"Range", "lib.Range(0, " + set, never},
 		{"RangeTimes", "lib.Range(2, " + set, proven},
+
+		{"DownZero", "lib.Down(0, " + set, never},
+		{"Down", "lib.Down(2, " + set, proven},
+		{"DownNested", "lib.DownNested(0, " + set, never},
+		{"Later", "lib.Later(2, " + set, proven}, // the third round fulfils the condition
+		{"LaterTest", "lib.LaterTest(2, " + set, likely},
+		{"UnsafeNil", "lib.Unsafe(nil, " + set, never},
+		{"Unsafe", "lib.Unsafe(unsafe.Pointer(&n), " + set, proven},
+		{"UnsafeOnlyNil", "lib.OnlyNil(nil, " + set, proven},
+		{"UnsafeOnlyNilGiven", "lib.OnlyNil(unsafe.Pointer(&n), " + set, likely},
+		{"Handle", "lib.Handles(nil, " + set, never},
+
+		// A context that is not canceled.
+		{"Context", "lib.Context(ctx, " + set, proven},
+		{"ContextNew", "lib.Context(context.Background(), " + set, proven},
+		{"ContextCanceled", cancel + "stop(); lib.Context(c, " + set, never},
+		{"ContextChild", cancel + "d := context.WithValue(c, 1, 2); stop(); lib.Context(d, " + set, never},
+		{"ContextPossiblyCanceled", cancel + "if on { stop() }; lib.Context(c, " + set, proven},
+		{"ContextCanceledLater", cancel + "defer stop(); lib.Context(c, " + set, proven},
+		{"ContextEnded", "lib.Ended(ctx, " + set, likely},
+		{"Select", "lib.Select(ctx, " + set, proven},
+		{"SelectCanceled", cancel + "stop(); lib.Select(c, " + set, never},
 
 		// The result of a different callback.
 		{"Refused", "lib.Check(func() bool { return false }, " + set, never},
@@ -79,17 +102,34 @@ func TestCallbackNeeds(t *testing.T) {
 		{"FarFalse", "far.RunFalse(&x)", never},
 	}
 	var app strings.Builder
-	app.WriteString("package app\n\nimport (\n\t\"errors\"\n\t\"far\"\n\t\"lib\"\n)\n\nvar _ = errors.New\n\n")
+	app.WriteString("package app\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"far\"\n\t\"lib\"\n\t\"unsafe\"\n)\n\nvar _, _ = errors.New, context.Background\nvar _ unsafe.Pointer\n\n")
 	for _, tc := range cases {
-		fmt.Fprintf(&app, "func %s(on bool, n int, p *int) int {\n\tx := 0\n\t%s\n\treturn x\n}\n\n", tc.name, tc.code)
+		fmt.Fprintf(&app, "func %s(ctx context.Context, on bool, n int, p *int) int {\n\tx := 0\n\t%s\n\treturn x\n}\n\n", tc.name, tc.code)
 	}
 	dir := analyzertest.WriteFiles(t, map[string]string{
 		"lib/lib.go": `package lib
 
 import (
+	"context"
 	"errors"
 	"os"
+	"unsafe"
 )
+
+func Down(n int, fn func())       { for i := n; i > 0; i-- { go fn() } }
+func DownNested(n int, fn func()) { for range 3 { for i := n; i > 0; i-- { go fn() } } }
+func Later(n int, fn func())      { for i := n; ; i++ { if i > 3 { go fn(); return } } }
+func LaterTest(n int, fn func())  { for i := n; i < 9; i++ { if i > 3 { go fn() } } }
+
+type Handle unsafe.Pointer
+
+func Unsafe(p unsafe.Pointer, fn func())  { if p == nil { return }; go fn() }
+func OnlyNil(p unsafe.Pointer, fn func()) { if p == nil { go fn() } }
+func Handles(p Handle, fn func())         { if p == nil { return }; go fn() }
+
+func Context(ctx context.Context, fn func()) { if err := ctx.Err(); err != nil { return }; go fn() }
+func Ended(ctx context.Context, fn func())   { if ctx.Err() != nil { go fn() } }
+func Select(ctx context.Context, fn func())  { select { case <-ctx.Done(): return; default: }; go fn() }
 
 func Run(on bool, fn func())     { if !on { return }; go fn() }
 func Unless(off bool, fn func()) { if !off { go fn() } }

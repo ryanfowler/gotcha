@@ -942,7 +942,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
 				continue
 			}
-			asked, given := c.asksFor(rcb.Needs, args)
+			asked, given := c.asksFor(rcb.Needs, args, call)
 			if asked == asksNot {
 				continue
 			}

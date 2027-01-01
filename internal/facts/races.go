@@ -142,7 +142,7 @@ type RaceCallback struct {
 }
 
 // RaceNeed compares a parameter with a constant: an integer, a bool with the value 0 or 1, or nil with the value 0. If Called is true, the
-// condition is about the result of the function in the parameter. Holds is the necessary result of the comparison.
+// condition is about the result of the function in the parameter, or of the method Err of the context in it. Holds is the necessary result of the comparison.
 type RaceNeed struct {
 	Param  int
 	Called bool
