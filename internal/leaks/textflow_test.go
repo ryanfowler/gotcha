@@ -1253,6 +1253,15 @@ func (q *req) setOnlyOnce(n int) {
 		q.setOnlyOnce(n - 1)
 	}
 }
+func (q *req) setInTurns(n int) {
+	if n > 0 {
+		q.otherTurn(n - 1)
+	}
+	q.Filter.Sort = "id"
+}
+func (q *req) otherTurn(n int) { q.setInTurns(n) }
+func nameSecond(_, b *req)     { b.Name = "safe" }
+func nameTwoTimes(q *req)      { nameSecond(q, q) }
 func copyOf(q *req) { c := *q; c.Filter.Sort = "id" }
 func setSecond(_, b *req) { b.Filter.Sort = "id" }
 
@@ -1305,6 +1314,18 @@ func Good(w http.ResponseWriter, r *http.Request, n int) {
 	json.NewDecoder(r.Body).Decode(&l)
 	setSecond(&req{}, &l)
 	db.Query("SELECT " + l.Filter.Sort)
+	var m req
+	json.NewDecoder(r.Body).Decode(&m)
+	m.setInTurns(n)
+	db.Query("SELECT " + m.Filter.Sort)
+	var o req
+	json.NewDecoder(r.Body).Decode(&o)
+	o.otherTurn(n)
+	db.Query("SELECT " + o.Filter.Sort)
+	var p req
+	json.NewDecoder(r.Body).Decode(&p)
+	nameTwoTimes(&p)
+	db.Query("SELECT " + p.Name)
 }
 
 func Bad(w http.ResponseWriter, r *http.Request, n int) {

@@ -33,7 +33,7 @@ var Analyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.TextFlow), new(facts.FieldUses)},
 	ResultType: reflect.TypeFor[*Flow](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), fields: make(map[*types.Func]*facts.FieldUses), decisions: make(map[*ssa.BasicBlock][]decision), replaced: make(map[paramPart][]replacement)}
+		f := &Flow{pass: pass, known: make(map[*types.Func]*facts.TextFlow), fields: make(map[*types.Func]*facts.FieldUses), decisions: make(map[*ssa.BasicBlock][]decision), replaced: make(map[Path]*inspect.LoopSearch[[]replacement])}
 		if engine.IsStdlibPkg(pass.Pkg.Path()) || f.isLibrary() && !slices.ContainsFunc(pass.Pkg.Imports(), func(pkg *types.Package) bool { return pkg.Path() == "net/http" }) {
 			return f, nil
 		}
@@ -60,12 +60,12 @@ type Flow struct {
 	known     map[*types.Func]*facts.TextFlow  // the functions of this package
 	fields    map[*types.Func]*facts.FieldUses // the functions of this package that get a struct
 	decisions map[*ssa.BasicBlock][]decision
-	replaced  map[paramPart][]replacement // the results of replacementsOf
+	replaced  map[Path]*inspect.LoopSearch[[]replacement] // the results of replacementsOf for the parameters
 }
 
 // Fork returns a flow with the same facts for a different goroutine.
 func (f *Flow) Fork() *Flow {
-	return &Flow{f.pass, f.known, f.fields, make(map[*ssa.BasicBlock][]decision), make(map[paramPart][]replacement)}
+	return &Flow{f.pass, f.known, f.fields, make(map[*ssa.BasicBlock][]decision), make(map[Path]*inspect.LoopSearch[[]replacement])}
 }
 
 // of returns the fact for fn, or nil.

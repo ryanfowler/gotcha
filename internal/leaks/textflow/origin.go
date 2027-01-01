@@ -674,6 +674,7 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth in
 	if !slices.Contains(call.Call.Args, arg) {
 		return []write{{instr: call, other: true}} // arg is the receiver of a method of an interface
 	}
+	var guess []write
 	for i, other := range call.Call.Args { // more than one parameter can get arg
 		switch {
 		case other != arg:
@@ -682,13 +683,13 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth in
 				return writes
 			}
 			if path == "" && len(f.writesTo(fn.Params[i], "", depth+1)) > 0 || path != "" && storesInField(fn, path) {
-				return []write{{instr: call, other: true, guess: true}}
+				guess = []write{{instr: call, other: true, guess: true}} // a different parameter can show the change
 			}
 		case slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) }):
 			return []write{{instr: call, other: true}}
 		}
 	}
-	return nil
+	return guess
 }
 
 // writesIn returns the changes of the text at path in the argument of call with the index i, if fn, the function that call runs, replaces
@@ -710,21 +711,19 @@ type replacement struct {
 	path  Path
 }
 
-// A paramPart is a part of a parameter of a function.
-type paramPart struct {
-	fn    *ssa.Function
-	param int
-	path  Path
-}
-
 // replacementsOf returns the texts that fn stores at path in the parameter with the index i in place of the old text. It returns nil if the
 // old text can stay there.
-func (f *Flow) replacementsOf(fn *ssa.Function, i int, path Path) (all []replacement) {
-	at := paramPart{fn, i, path}
-	if known, ok := f.replaced[at]; ok {
-		return known
+func (f *Flow) replacementsOf(fn *ssa.Function, i int, path Path) []replacement {
+	search := f.replaced[path]
+	if search == nil {
+		search = new(inspect.LoopSearch[[]replacement])
+		f.replaced[path] = search
 	}
-	f.replaced[at] = nil // for a function that calls itself
+	return search.Of(fn.Params[i], nil, func() []replacement { return f.findReplacements(fn, i, path) })
+}
+
+// findReplacements is replacementsOf without the results that are known.
+func (f *Flow) findReplacements(fn *ssa.Function, i int, path Path) (all []replacement) {
 	param := fn.Params[i]
 	changes := slices.ContainsFunc(f.writesTo(param, path, 0), func(w write) bool { return !w.guess })
 	if !changes {
@@ -753,7 +752,6 @@ func (f *Flow) replacementsOf(fn *ssa.Function, i int, path Path) (all []replace
 	if all == nil {
 		all = []replacement{{param: -1}}
 	}
-	f.replaced[at] = all
 	return all
 }
 
