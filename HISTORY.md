@@ -3459,6 +3459,29 @@ one of them, or a value that is not a constant. A status below 200 is no such ca
 A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
 still counts as one that tells nothing about the body.
 
+## The order around a callback of a different package
+
+Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
+callback:
+
+- A signal after the callback, as in `defer wg.Done(); fn()`.
+- A wait before the callback, if a `go` statement calls the function: `go lib.AfterWait(ch, fn)`.
+- A wait for a context or a lock, in a goroutine that the function starts.
+
+The fact now has the same two masks for a callback that it has for an access: what the goroutine can avoid before the callback, and what it can signal
+after it. The masks do not tell the object. So the fact also names the parameters for which the function waits. With them, a race stays proven if the
+wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
+The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
+
+Known gaps, all without a finding. The first four have no finding in one package either:
+
+- The function waits in a helper, or for an object in a field, and the wait ends early.
+- The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
+- The function signals only in some runs, and a different goroutine also gives the signal.
+- A timeout ends the context before the access of the starter.
+- The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
+  that the first function can wait for anything.
+
 ## A deferred release of an earlier round
 
 `resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,
@@ -3494,25 +3517,16 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## The order around a callback of a different package
+## Goroutines of other packages in one mode of a program
 
-Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
-callback:
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-- A signal after the callback, as in `defer wg.Done(); fn()`.
-- A wait before the callback, if a `go` statement calls the function: `go lib.AfterWait(ch, fn)`.
-- A wait for a context or a lock, in a goroutine that the function starts.
-
-The fact now has the same two masks for a callback that it has for an access: what the goroutine can avoid before the callback, and what it can signal
-after it. The masks do not tell the object. So the fact also names the parameters for which the function waits. With them, a race stays proven if the
-wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
-The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
-
-Known gaps, all without a finding. The first four have no finding in one package either:
-
-- The function waits in a helper, or for an object in a field, and the wait ends early.
-- The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
-- The function signals only in some runs, and a different goroutine also gives the signal.
-- A timeout ends the context before the access of the starter.
-- The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
-  that the first function can wait for anything.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.

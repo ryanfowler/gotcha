@@ -37,6 +37,7 @@ func Work()  { go loop() }
 	const functions = `
 func Get(http.ResponseWriter, *http.Request) { Default.get() }
 func Loop()                                   { for range ticks { Default.set() } }
+func Set()                                    { Default.set() }
 `
 	const again = "func start(serve bool) { if serve { lib.Serve() } else { lib.Work() } }"
 	const elsewhere = "func serve() { http.HandleFunc(\"/get\", lib.Get) }\nfunc work() { go lib.Loop() }"
@@ -59,7 +60,15 @@ func Loop()                                   { for range ticks { Default.set() 
 		{name: "a handler of a different package", first: "serve(); work()", more: elsewhere, meet: true},
 		{name: "a selection of a handler of a different package", first: "if local { serve() } else { work() }", more: elsewhere},
 		{name: "two selections of a handler of a different package", first: "if local { serve() }; if !local { work() }", more: elsewhere, meet: true, doubt: true},
+		{name: "a selection of a goroutine of a different package", first: "if local { go lib.Loop() } else { serve() }", more: elsewhere},
+		{name: "a goroutine of a different package with a return", first: "if local { go lib.Loop(); select {} }; serve()", more: elsewhere},
+		{name: "a goroutine of a different package in a switch", first: `switch mode { case "a": go lib.Loop(); case "b": println(); default: serve() }`, more: elsewhere},
+		{name: "a goroutine of a different package in both branches", first: "if local { go lib.Loop() } else { go lib.Loop(); serve() }", more: elsewhere, meet: true},
+		{name: "a goroutine of a different package before a selection", first: "go lib.Loop(); if local { serve() }", more: elsewhere, meet: true},
+		{name: "two selections of a goroutine of a different package", first: "if local { go lib.Loop() }; if !local { serve() }", more: elsewhere, meet: true, doubt: true},
 		{name: "a selection in a loop", first: "for range 2 { if local { lib.Serve() } else { lib.Work() } }", meet: true},
+		{name: "a goroutine of a different package in both branches in a loop", first: `for range 2 { if local { go lib.Loop(); local = false } else { go lib.Loop(); http.HandleFunc("/get", lib.Get) } }`, meet: true},
+		{name: "a goroutine in both branches in a loop", first: `for range 2 { if local { go loop(); local = false } else { go loop(); http.HandleFunc("/get", lib.Get) } }`, more: "var events chan bool\nfunc loop() { for range events { lib.Set() } }", meet: true},
 		{name: "a selection in a function", first: "start(local)", more: again},
 		{name: "a selection in a function with two calls", first: "start(true); start(false)", more: again, meet: true},
 		{name: "a second registration", first: "if local { lib.Serve() } else { lib.Work(); lib.Serve() }", meet: true},
