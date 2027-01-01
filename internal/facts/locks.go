@@ -104,6 +104,9 @@ type LockEffect struct {
 	// If has a bit for each boolean parameter that is true when the function changes the lock, as in
 	// func (db *DB) Txn(write bool). Bit 0 is the receiver, if there is one.
 	If uint64
+	// Takes is true if the function releases the lock of its caller on some paths, and takes the lock itself on others, as in
+	// func (s *S) step(held bool). A caller without the lock can also call it.
+	Takes bool
 }
 
 func (e LockEffect) String() string { return e.Lock.String() }
@@ -143,7 +146,7 @@ type ReturnAlias struct {
 type LockSummary struct {
 	Acquires     []LockTransition // locks held on return in every case
 	Releases     []LockTransition // locks not held on return in any case
-	Uncertain    []LockEffect     // locks whose state on return depends on the path
+	Uncertain    []LockEffect     // locks whose state on return depends on the path or on the caller
 	FieldTouches []FieldTouch
 
 	// UnknownAcquired is true if the function may return while it holds

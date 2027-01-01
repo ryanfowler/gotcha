@@ -97,7 +97,7 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 				}
 			}
 			for _, unc := range fi.Summary.Uncertain {
-				if unc.Bits&facts.MustIfHeld == 0 {
+				if unc.Bits&facts.MustIfHeld == 0 && !unc.Takes {
 					if id, _, ok := engine.CanonicalLockID(fi.Fn, unc.Lock); ok {
 						ds.handoffLocks[id] = true
 					}

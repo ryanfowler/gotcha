@@ -3447,3 +3447,20 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## A helper that releases the lock of its caller
+
+`func (s *S) step(held bool)` releases the lock if the caller holds it, and takes and releases it for other callers. gotcha thought that the caller
+still has the lock after `step(true)`. This gave false findings of `missing-unlock` and `self-deadlock`, and it hid a write without the lock.
+
+The cause was the join of two paths. A path that takes the lock again never continues if the caller holds it, but it still counted for such a caller.
+The lock state now tells which paths occur if the caller holds the lock, and a join uses only those.
+
+- A path with a second `RLock` can continue. It thus still counts, and the lock of the caller is then only possibly held.
+- It is not enough to change `||` to `&&` for the old flag. In `if !held { mu.Lock() }; ...; if !held { mu.Unlock() }`, the release would then read as a
+  release of the lock of the caller, and real deadlocks go away. If only some paths took the lock, its release is now doubtful, and the other paths
+  tell what happens to the lock of the caller. If all paths release it, the caller possibly still has it, and there is no finding.
+- An early visit of the code after a loop does not know yet that the loop takes the lock. The dataflow now calculates the states of such a function
+  again from the last states only. It does this only if some paths of the function hold its lock and others do not.
+- Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
+- Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.

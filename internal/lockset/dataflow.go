@@ -380,7 +380,55 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 			}
 		}
 	}
+	if slices.ContainsFunc(in, (*State).sometimesTaken) {
+		in = fa.settle(order, in)
+	}
 	return in, true
+}
+
+// maxSettleRounds bounds the rounds of settle. A change passes through one back edge in each round.
+const maxSettleRounds = 4
+
+// settle removes what early visits left in the result of fixpoint. An early visit of a block in or after a loop knows only a part of
+// the paths. There, a release reads as one of the caller's lock, until a later visit shows that the function can hold a lock of its
+// own. The worklist only adds to a state, so the first result stays in it. settle calculates each state again, from the last states
+// of the predecessors alone. If this does not end, the states with the additions stay.
+func (fa *funcAnalysis) settle(order []*ssa.BasicBlock, in []*State) []*State {
+	order = slices.DeleteFunc(order, func(b *ssa.BasicBlock) bool { return in[b.Index] == nil }) // unreachable
+	settled := slices.Clone(in)
+	outs := make([]*State, len(in))
+	for _, b := range order {
+		outs[b.Index] = fa.transfer(b, in[b.Index])
+	}
+	for range maxSettleRounds {
+		changed := false
+		for _, b := range order[1:] {
+			var state *State
+			for _, pred := range b.Preds {
+				if outs[pred.Index] == nil {
+					continue
+				}
+				for i, succ := range pred.Succs {
+					if succ != b || engine.NeverTaken(pred, i) {
+						continue
+					}
+					if next := fa.edge(pred, i, outs[pred.Index]); state == nil {
+						state = next
+					} else if next != state {
+						state = Join(state, next)
+					}
+				}
+			}
+			if !state.Equal(settled[b.Index]) {
+				changed = true
+				settled[b.Index], outs[b.Index] = state, fa.transfer(b, state)
+			}
+		}
+		if !changed {
+			return settled
+		}
+	}
+	return in
 }
 
 // reversePostorder returns the blocks that the first block leads to in reverse

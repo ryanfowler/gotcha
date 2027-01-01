@@ -41,6 +41,8 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	for _, k := range slices.SortedFunc(maps.Keys(exit.locks), facts.CompareLockKeys) {
 		st := exit.locks[k]
 		switch bits := st.netBits(); {
+		case st.took && bits&facts.MustIfHeld == 0:
+			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: fa.changesIf(k), Takes: true})
 		case bits&facts.MustIfFree != 0:
 			sum.Acquires = append(sum.Acquires, facts.LockTransition{Lock: k, Mode: st.mode})
 		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
@@ -198,7 +200,7 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 }
 
 // inFrame returns the effect in a different frame. translate gives the key of a lock there. An effect on a lock without a key becomes an
-// effect on an unnamed lock.
+// effect on an unnamed lock. If the function also takes the lock itself, the release is not known to be one of the caller's lock.
 func (e Effect) inFrame(translate func(engine.LockKey) (engine.LockKey, bool)) Effect {
 	locks := e.Locks
 	e.Locks = nil
@@ -212,7 +214,7 @@ func (e Effect) inFrame(translate func(engine.LockKey) (engine.LockKey, bool)) E
 			e.UnknownAcquired = true
 			e.UnknownPossible = e.UnknownPossible && le.Bits&facts.MustIfFree == 0
 		}
-		if le.Bits&facts.MustIfHeld == 0 {
+		if le.Bits&facts.MustIfHeld == 0 && !le.Takes {
 			e.UnknownReleased = true
 		}
 	}
