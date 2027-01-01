@@ -3857,11 +3857,29 @@ as a value. If the code does not show the answer, there is no finding.
   is not `s.tempDirMu` if `parent` is a local variable. Without this, the second defect below stayed hidden.
 - Different declarations show different mutexes only if both contain the mutex itself. After `var p = &mu`, `p.Unlock()` releases `mu`. If one side is a
   pointer or a `sync.Locker`, the literal stops the finding. The first version compared only the names, and had wrong findings here, also proven ones.
-- Known gap: without a literal, `p.Unlock()` in the function itself does not count as a release of `mu`, and gives a wrong proof.
 - We compared all lock rules on 13 projects (among them consul, moby, nats-server, and prometheus), the standard library, and x/exp. There are
   2 new findings, both real, and no other change: `Write` in x/exp, and `makeTempDir` in `testing`, which returns with `tempDirMu` locked if `os.Stat`
   fails. The prototype also examined `missing-unlock` in the packages of 741 modules that these and other projects use. It found nothing more.
 - minio and etcd are not in the comparison, because they did not load without downloads.
+
+Without a literal, the same pointer gave wrong proofs too: after `mu.Lock(); p.Unlock()`, `missing-unlock`, `self-deadlock`, `mismatched-unlock`, and
+`double-unlock` thought that `mu` was still held, or still free. `lock-order-inversion` and `wait-with-lock` had wrong `likely` findings.
+The correction is in the lock state, so all rules get it. If a function releases a lock that it did not take under this name, it possibly does not hold
+a lock with a different name any more, if one of the two is a pointer or a `sync.Locker`. The same applies to a lock that the caller holds.
+
+- If the function took the lock of the pointer itself, as in `p.Lock(); p.Unlock()`, this is a different mutex, and the findings stay.
+- A `sync.Mutex` is never a `sync.RWMutex`, and two variables that contain the mutex are never the same.
+- A caller often does not know the variable of another package, because it is not exported or the import is indirect. The first version then thought
+  that the release could be one of any lock, and lost proven deadlocks around each helper that releases its own lock. Now the summary of the
+  helper lists the locks that it gets through a pointer. Each other unknown variable contains its mutex.
+- A release through a pointer does not change what an earlier `Lock` of the same function tells: if the caller holds the lock, that `Lock` waits
+  forever. Without this, a helper with `mu.Lock(); mu.Unlock(); p.Unlock()` made its caller look like a function that releases a lock for others, and
+  the rules then ignored this lock in the complete package.
+- Known gap: `lock-order-inversion` compares the released locks by name if the second lock is in a called function. A helper with
+  `p.Unlock(); other.Lock()` can thus give a wrong `likely` finding.
+- Accepted limit: after `mu.Lock(); p.Unlock(); p.Lock()`, the function surely holds `mu`, but gotcha does not know it. The data behind `mu` then
+  gets no finding from this function.
+- The lock rules have the same findings as before on std, consul, moby, and nats-server. So this corrects small programs, and no finding in real code.
 
 We also looked for functions that take a lock only if a parameter or a local variable says so, and that have a return without a release on that path.
 In 13,858 files we found 2 real bugs, both in Dominator (`deleteObject`, `makeFileSystem`), so `missing-unlock` still examines only a lock that is surely

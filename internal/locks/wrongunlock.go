@@ -108,7 +108,7 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 					break
 				}
 			}
-			if prev == nil || ds.hasInterveningLockTouch(fi, acq.Instr, rel.At) {
+			if prev == nil || takenByPointer(fi, prev, rel) || ds.hasInterveningLockTouch(fi, acq.Instr, rel.At) {
 				continue
 			}
 			name := lockDisplayName(fi.Fn, rel.Key)
@@ -153,6 +153,19 @@ func (ds *deadlockState) checkDoubleUnlocks() {
 				msg, evidence)
 		}
 	}
+}
+
+// takenByPointer reports whether the function possibly takes the lock again between the two releases, under a different name:
+//
+//	p := &mu
+//	mu.Unlock()
+//	p.Lock()
+//	mu.Unlock()
+func takenByPointer(fi *lockset.FuncInfo, first, second *lockset.LockRelease) bool {
+	return slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool {
+		return second.HeldState().HoldsByPointer(acq.Key, second.Key) &&
+			engine.MayPrecede(first.At, acq.Instr, nil) && engine.MayPrecede(acq.Instr, second.At, nil)
+	})
 }
 
 // readsAgain reports whether the function takes the read lock of acq again before

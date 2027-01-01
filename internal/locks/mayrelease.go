@@ -223,11 +223,9 @@ type namedLock struct {
 
 // lockNamed returns the lock that the function fn knows as key.
 func (r *runner) lockNamed(fn *ssa.Function, key engine.LockKey) namedLock {
-	name, place, _ := lockset.LockClassName(fn, key, r.pass.Pkg, (*types.Named).Obj)
-	if key.IsGlobal() && key.FieldPath == "" && key.PkgPath == r.pass.Pkg.Path() {
-		place, _ = r.pass.Pkg.Scope().Lookup(key.Symbol).(*types.Var)
-	}
-	if place == nil || !isStoredMutex(place.Type()) {
+	name, _, _ := lockset.LockClassName(fn, key, r.pass.Pkg, (*types.Named).Obj)
+	place := lockset.LockPlace(fn, key, r.pass.Pkg)
+	if place == nil || !lockset.StoresMutex(place.Type()) {
 		return namedLock{name: name}
 	}
 	return namedLock{name: name, place: place.Origin()}
@@ -243,7 +241,7 @@ func (lock namedLock) isOther(v ssa.Value) bool {
 	if box, ok := v.(*ssa.MakeInterface); ok {
 		v = box.X
 	}
-	if lock.place == nil || !isStoredMutex(engine.Deref(v.Type())) {
+	if lock.place == nil || !lockset.StoresMutex(engine.Deref(v.Type())) {
 		return false
 	}
 	switch x := v.(type) {
@@ -256,12 +254,6 @@ func (lock namedLock) isOther(v ssa.Value) bool {
 		return field != nil && field.Origin() != lock.place
 	}
 	return false
-}
-
-// isStoredMutex reports whether a place of type t contains a mutex itself, and not a pointer to one.
-func isStoredMutex(t types.Type) bool {
-	_, isPointer := t.Underlying().(*types.Pointer)
-	return !isPointer && engine.IsMutex(t)
 }
 
 // isLockMethod reports whether fn is a method of a lock or of sync.Cond.

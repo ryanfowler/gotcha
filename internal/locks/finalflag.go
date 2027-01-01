@@ -177,15 +177,13 @@ func (r *runner) keepsLock(lock guardID, a, b *access) bool {
 	between := func(at ssa.Instruction) bool {
 		return engine.MayPrecede(from, at, nil) && engine.MayPrecede(at, to, from)
 	}
-	held := r.lockAt(lock, a.touch)
 	if slices.ContainsFunc(r.releases[a.touch.Fn], func(rel *lockset.LockRelease) bool {
 		id, ok := guardOf(b.touch, rel.Key)
-		// A pointer with a different name can lead to the lock. But if the function took that mutex itself, it is a different one.
-		isPossible := !ok || id == lock || !held.isOther(rel.Recv) && !rel.HeldState().StrictLocal(rel.Key)
-		return isPossible && between(rel.At)
+		return (!ok || id == lock) && between(rel.At)
 	}) {
 		return false
 	}
+	held := r.lockAt(lock, a.touch)
 	search := r.searchRelease(held)
 	if givesLock(a.touch.Fn, held) {
 		return false

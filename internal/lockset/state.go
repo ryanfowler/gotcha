@@ -345,6 +345,8 @@ type State struct {
 	// Each defer statement appears at most once, in first-execution
 	// order; RunDefers applies the stack in reverse.
 	DeferStack []DeferOp
+	// frame is the function of the keys. It is nil in the state of a function without lock operations.
+	frame *frame
 }
 
 func newState() *State {
@@ -439,6 +441,7 @@ func (s *State) Clone() *State {
 		unknown:     s.unknown,
 		surely:      s.surely,
 		DeferStack:  slices.Clone(s.DeferStack),
+		frame:       s.frame,
 	}
 }
 
@@ -446,6 +449,7 @@ func (s *State) Clone() *State {
 // only some paths: the result is the join of the states with and without
 // the effect.
 func (s *State) Apply(e Effect, maybe bool) {
+	s.releaseByPointer(e)
 	for _, le := range e.Locks {
 		cur := s.status(le.Lock)
 		next := cur.then(status{bits: le.Bits, mode: le.Mode, took: le.Takes})
@@ -471,6 +475,25 @@ func (s *State) Apply(e Effect, maybe bool) {
 		}
 		for i := range s.DeferStack {
 			s.DeferStack[i].Since = min(s.DeferStack[i].Since+1, maxUnknown)
+		}
+	}
+}
+
+// releaseByPointer handles the release of a lock that the function did not take under this name. The lock is that of the caller, or one that the
+// function took under a different name; see frame.sameByPointer. The function then possibly does not hold that one any more.
+func (s *State) releaseByPointer(e Effect) {
+	for _, le := range e.Locks {
+		if le.Bits&(facts.MustIfHeld|facts.MayIfFree) != 0 || s.status(le.Lock).bits&facts.MayIfFree != 0 {
+			continue
+		}
+		for k, st := range s.locks {
+			if st.bits&facts.MustIfFree != 0 && s.frame.sameByPointer(k, le.Lock) {
+				st.bits &^= facts.MustIfFree
+				if st.ifHeld == heldOccurs {
+					st.bits &^= facts.MustIfHeld // otherwise, the lock of the caller is a second one, or the path does not occur
+				}
+				s.set(k, st)
+			}
 		}
 	}
 }
@@ -564,6 +587,7 @@ func (s *State) settleConditional(e Effect) {
 //     that only one path registered becomes a Maybe entry.
 func Join(a, b *State) *State {
 	out := &State{
+		frame:   a.frame,
 		weak:    a.weak || b.weak,
 		unknown: max(a.unknown, b.unknown),
 		surely:  min(a.surely, b.surely),
@@ -613,6 +637,7 @@ type Held struct {
 	locks   map[engine.LockKey]status
 	weak    bool
 	unknown bool
+	frame   *frame // see State
 }
 
 // Snapshot returns an immutable view of the lock part of the state, sharing
@@ -620,10 +645,10 @@ type Held struct {
 // (emptyLockState is shared globally).
 func (s *State) Snapshot() Held {
 	if len(s.locks) == 0 {
-		return Held{weak: s.weak, unknown: s.unknown > 0}
+		return Held{weak: s.weak, unknown: s.unknown > 0, frame: s.frame}
 	}
 	s.locksShared = true
-	return Held{locks: s.locks, weak: s.weak, unknown: s.unknown > 0}
+	return Held{locks: s.locks, weak: s.weak, unknown: s.unknown > 0, frame: s.frame}
 }
 
 func (h Held) status(k engine.LockKey) status {
@@ -638,6 +663,7 @@ func (h Held) join(o Held) Held {
 	out := Held{
 		weak:    h.weak || o.weak,
 		unknown: h.unknown || o.unknown,
+		frame:   h.frame,
 	}
 	if len(h.locks) == 0 && len(o.locks) == 0 {
 		return out
@@ -736,8 +762,8 @@ func (h Held) KeepsHeld(k engine.LockKey) bool {
 	if h.weak {
 		return false
 	}
-	st, ok := h.locks[k]
-	return !ok || st.bits&facts.MustIfHeld != 0
+	st := h.status(k)
+	return st.bits&facts.MustIfHeld != 0 && (st.bits&facts.MustIfFree != 0 || !h.releasedByPointer(k, Entry{}))
 }
 
 // MayRelease returns the locks with a name that h does not keep on every path
@@ -809,6 +835,21 @@ func (h Held) DefinitelyNotLocal(k engine.LockKey) bool {
 	return h.status(k).bits&facts.MayIfFree == 0
 }
 
+// releasedByPointer reports whether h released a lock that the entry e does not have, and that is possibly the lock k of a caller.
+func (h Held) releasedByPointer(k engine.LockKey, e Entry) bool {
+	for other, st := range h.locks {
+		if _, held := e.Locks[other]; !held && !e.Maybe[other] && st.bits&(facts.MustIfHeld|facts.MayIfFree) == 0 && h.frame.sameByPointer(other, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// HoldsByPointer reports whether the function possibly holds the lock held, and this is possibly the lock k under a different name.
+func (h Held) HoldsByPointer(held, k engine.LockKey) bool {
+	return h.status(held).bits&facts.MayIfFree != 0 && h.frame.sameByPointer(held, k)
+}
+
 // extend returns the lock state at a point with local state h in a
 // function that started with entry e: the locks held for certain, the
 // locks that are possibly held, and whether unnamed locks may be held.
@@ -831,6 +872,9 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 			may = st.bits&(facts.MayIfFree|facts.MayIfHeld) != 0
 		default:
 			must, may = st.bits&facts.MustIfFree != 0, st.bits&facts.MayIfFree != 0
+		}
+		if must && st.bits&facts.MustIfFree == 0 && h.releasedByPointer(k, e) {
+			must = false
 		}
 		switch {
 		case must && st.bits&facts.MustIfFree != 0:

@@ -54,6 +54,9 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		if bits != facts.EffectIdentity && fa.pkg.isDirect(k) {
 			sum.Direct = append(sum.Direct, k)
 		}
+		if k.IsGlobal() && exit.frame.isPointer(k, LockPlace(fa.fn, k, fa.pkg.pass.Pkg)) {
+			sum.Pointers = append(sum.Pointers, k)
+		}
 	}
 	sum.UnknownAcquired = exit.unknown > 0
 	sum.UnknownSurely = exit.surely > 0
