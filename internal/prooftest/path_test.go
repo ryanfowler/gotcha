@@ -4082,7 +4082,7 @@ func (s *store) remove(mode string) {
 }
 `},
 	// The helper releases the lock of its caller.
-	{name: "lockreleased", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleased", code: `
 type store struct {
 	mu sync.Mutex
 	n  int
@@ -4107,7 +4107,7 @@ func (s *store) remove(name string) {
 	s.mu.Unlock()
 }
 `},
-	{name: "lockreleasedearly", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleasedearly", code: `
 type store struct {
 	mu sync.Mutex
 	n  int

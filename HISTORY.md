@@ -3457,6 +3457,7 @@ The lock state now tells which paths occur if the caller holds the lock, and a j
 - Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
 - The facts tell this about a helper of another package too. `goroutine-race` uses them: after `step(&mu, true)` the lock is free, and after a helper that
   takes the lock for some callers and releases it for others, a lock that the caller held is only possible.
+- Two programs of the path tests, `lockreleased` and `lockreleasedearly`, had such a wrong finding of `self-deadlock`. They now need no finding.
 - Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
 
 ## Functions that examine a response
