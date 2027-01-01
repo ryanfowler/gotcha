@@ -7,10 +7,11 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
 	"github.com/ryanfowler/gotcha/internal/leaks"
+	"github.com/ryanfowler/gotcha/internal/report"
 )
 
-// TestFirstRuleWins runs all rules on code where two rules find a defect at one position. The rule that comes first in
-// the table of the checks reports it. Without the first rule, the second one does.
+// TestFirstRuleWins runs all rules on code where two rules find a defect at one position. The report shows the finding of the
+// rule that comes first in report.Rules. Without the first rule, it shows that of the second one.
 func TestFirstRuleWins(t *testing.T) {
 	t.Parallel()
 	// The comment "first < second" names the two rules of a line.
@@ -92,7 +93,11 @@ func trim(text string) {
 			t.Fatalf("got %d results, want 1", len(results))
 		}
 		got := make(map[int]string)
+		var findings []report.Finding
 		for _, f := range results[0].Result.(*leaks.Result).Findings {
+			findings = append(findings, f.Finding)
+		}
+		for _, f := range report.OneAtPlace(report.Prepare(findings)) {
 			if other := got[f.Line]; other != "" {
 				t.Errorf("%s and %s both report line %d", other, f.Rule, f.Line)
 			}

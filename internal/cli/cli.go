@@ -242,6 +242,7 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 		pretty.Unsure = len(findings) - len(shown)
 		findings = shown
 	}
+	findings = report.OneAtPlace(findings)
 	if *fix {
 		fixed, err := report.ApplyFixes(dropOtherFixes(findings, changedSet))
 		if err != nil {

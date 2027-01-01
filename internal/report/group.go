@@ -87,6 +87,30 @@ func Group(findings []Finding) []Finding {
 	return out
 }
 
+// OneAtPlace keeps one finding of the modules leaks and security at each position: the finding of the rule that comes first in Rules.
+// The user corrects one defect of a statement at a time.
+//
+// OneAtPlace must come after each step that hides findings, such as Baseline.Filter. A finding that the user does not see then never
+// hides a different one.
+func OneAtPlace(findings []Finding) []Finding {
+	type place struct {
+		file         string
+		line, column int
+	}
+	placeOf := func(f Finding) place { return place{f.File, f.Line, f.Column} }
+	isOther := func(f Finding) bool { // of the other modules
+		rule, _ := LookupRule(f.Rule)
+		return rule.Module != ModuleLeaks && rule.Module != ModuleSecurity
+	}
+	first := make(map[place]int) // the index of the rule
+	for _, f := range findings {
+		if known, ok := first[placeOf(f)]; !isOther(f) && (!ok || ruleIndex(f.Rule) < known) {
+			first[placeOf(f)] = ruleIndex(f.Rule)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return !isOther(f) && ruleIndex(f.Rule) != first[placeOf(f)] })
+}
+
 // combine returns one finding for all the writes of a group.
 func combine(writes []Finding) Finding {
 	f := writes[0]

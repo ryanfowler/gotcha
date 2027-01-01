@@ -3493,3 +3493,17 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## A hidden finding that hid another one
+
+The modules `leaks` and `security` show one finding at each position. The analysis made this choice first, before the filters. So a finding that the
+user did not see could hide another one: `//gotcha:ignore resource-leak` at an `os.OpenFile` also hid `missing-truncate` and `readable-private-key`.
+A baseline and `--confidence=proven` did the same. With the last one, a `likely` `use-before-error-check` hid a proven `unchecked-iteration-error`.
+
+Now the analysis keeps the findings of all rules, and the report makes the choice after all filters. The first rule of the catalog wins.
+A new baseline has all the findings of a position. With an old baseline, a finding that was hidden before can appear.
+
+- In 6 projects with all rules (bbolt, caddy, syncthing, prometheus, moby, consul), no position has findings of two rules. Packages of caddy and
+  syncthing that need missing modules are not in this number.
+- Accepted limit: in the modules `races` and `locks`, one finding at a position still hides the others, also if the user ignores it. The rules there
+  often tell the same defect. `reach.Program.Settle` also drops a finding that needs evidence if a different finding is at the same position.
