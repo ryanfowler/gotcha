@@ -3294,6 +3294,8 @@ its callers, one such caller is sufficient for a proof. The known findings in mo
   finding. If this is not clear, the finding is `likely` only if the helper stops because of an argument that the function got from its caller.
 - A deferred call keeps its arguments, because Go evaluates them at the defer statement. The state of the objects can change until the call.
 - Accepted limit: if the branch that stops takes the same lock before its panic, a real deadlock in this branch has no finding.
+- Known false proof: both locks and the check are in one function, as in `s.mu.Lock(); if no { panic("no") }; s.mu.Lock()`, and each caller gives `true`.
+  The search starts at the second lock, so it does not ask for the arguments of the callers.
 
 ## Functions with only a pointer result
 
