@@ -120,6 +120,8 @@ each finding, with at most 3 findings of one project and rule and at most 20 of 
 | `proven` | 87 | 6.9% (1.5% to 14.3%) | 6.3% |
 
 182 of the 307 findings are real, and 94 are real without a practical effect.
+Thus 59.3% have a practical effect: 63.2% of the `likely` findings and 49.4% of the `proven` ones, without
+weights. A proof shows that the defect can occur, and not that it is important.
 
 - **The corrections did not help on new projects.** They removed about 30 wrong findings in the open half and
   in older projects, but only 1 of the 584 findings of the closed half.
@@ -641,6 +643,61 @@ For each change to a rule:
 5. Do not use a name that the author of the code selected as evidence. `analyzertest.Run` analyzes each test
    program again with names that have no meaning, and each finding of a default run must stay. If a finding needs
    such a name, call `claim.Finding.Guess`. It is then `unsupported`.
+
+### Measure the practical effect
+
+A correct finding can have no practical effect. An example is a file that stays open in a process that ends
+at once. The evaluation thus keeps two questions separate: is the finding correct, and does the defect have a
+practical effect? It counts each finding in one of these columns, for each rule and confidence:
+
+| Column | Ledger | Verdict file | Meaning |
+| --- | --- | --- | --- |
+| practical | `"effect": "practical"` | `real` | Correct, with a practical effect |
+| no effect | `"effect": "none"` | `minor` | Correct, without a practical effect |
+| effect unknown | no `effect` | `correct` | Correct, but the review does not tell the effect |
+| wrong | `"wrong": true` | `wrong` | No real run has the defect |
+| unsure | not possible | `unsure` | The reader could not decide if the finding is correct |
+| unjudged | no entry | no line | Nobody read the finding |
+
+The shares are parts of the judged findings. If some answers are not known, a share is a range, for example
+"10.0% to 95.0%". The range shows what the missing answers can change. It is not a statistical interval.
+
+**Reviewed projects.** `TestPrecision` and `TestPrecisionOptIn` log the table. The entries from before this
+field have no `effect`. Add it only after a new look at the code, and not from the text in `why`.
+
+**New projects.** `TestReviewEffect` reads the findings and the verdicts from files. It does not run gotcha.
+
+1. Run gotcha on each project, and add the name of the project to its findings:
+
+   ```sh
+   gotcha --config= --format=json --out=report.json ./...
+   jq -c --arg project NAME '.findings[] + {project: $project}' report.json >> all.jsonl
+   ```
+
+2. Give each finding that you select for the review a number in `no`. Keep the other findings in the file,
+   without a number. The table then shows them as unjudged. This command selects all findings:
+
+   ```sh
+   jq -s 'to_entries | map(.value + {no: (.key + 1)})' all.jsonl > findings.json
+   ```
+
+3. Read the code of each selected finding. Do not show the confidence to the reader. Write one line for each
+   finding, with tabs between the columns: the number, the verdict, and `yes` or `no` for the question "is the
+   run possible exactly as gotcha describes it?". More columns are permitted, for example for the reason. If
+   two readers judge a finding, give only the final verdict to the test.
+4. Log the table. `GOTCHA_REVIEW_VERDICTS` can name more than one file, with `:` between them:
+
+   ```sh
+   GOTCHA_REVIEW_FINDINGS=/path/findings.json GOTCHA_REVIEW_VERDICTS=/path/a.tsv:/path/b.tsv \
+     go test -count=1 -run 'TestReviewEffect$' -v ./internal/eval
+   ```
+
+The test fails for an unknown verdict, a second verdict, and a number without a finding, but it still logs
+the table. It also logs each correct `proven` finding with `no` in the third column. This is a wrong proof,
+although the table does not count it as wrong.
+
+The table has no weights and no intervals. If the selection has a limit for each project or rule, the shares
+of the judged findings are not the shares of all findings. Keep the review files out of the repository.
 
 ### Last independent measurement
 
