@@ -3438,3 +3438,12 @@ tell this to its caller: it compares the response with nil, uses the body or the
 one of them, or a value that is not a constant. A status below 200 is no such case: `net/http` gives only 101 to the code, and its body is the connection.
 A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
 still counts as one that tells nothing about the body.
+
+## A deferred release of an earlier round
+
+`resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,
+because the next round comes after the `defer` statement. So a return between the call and its `defer` had no finding.
+
+Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
+this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
+a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
