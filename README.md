@@ -161,6 +161,19 @@ only if a command leads to the function, or if the function has its name in a
 file that gotcha did not read. This rule does not apply to a package `main`. A
 module without a command keeps all these findings.
 
+The `text` and `pretty` formats put the findings in the order of their priority:
+
+1. Errors come before warnings.
+2. `proven` comes before `likely`, and `likely` comes before `unsupported`.
+3. More severe consequences come first, in the order of the list above.
+4. More exposed code comes first: `request-handler`, `background`, `library`,
+   `command`, `startup`, and then `test`.
+
+Findings that are equal in all four stay in the order of their files and lines.
+`text` starts with the most important finding. `pretty` ends with it, because a
+terminal shows the end of the output. The order hides no finding. `json`, `sarif`,
+and the web UI keep the order of files and lines.
+
 For an initial triage pass on a large codebase, start with proven findings:
 
 ```sh

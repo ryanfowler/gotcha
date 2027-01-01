@@ -75,7 +75,7 @@ func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
 	if o.Width > 0 {
 		p.width = min(max(o.Width, prettyMinWidth), prettyMaxWidth)
 	}
-	for i, f := range errorsLast(r.Findings) {
+	for i, f := range importantLast(r.Findings) {
 		// A finding has empty lines in it, so one line does not separate two.
 		if i > 0 {
 			p.buf.WriteByte('\n')
@@ -88,17 +88,11 @@ func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
 	return err
 }
 
-// errorsLast returns the findings with the errors after the other ones. The end
-// of the output is the part that a terminal shows, and the errors are the most
-// important findings.
-func errorsLast(findings []Finding) []Finding {
-	rank := func(f Finding) int {
-		if f.Severity == SeverityError {
-			return 1
-		}
-		return 0
-	}
-	return slices.SortedStableFunc(slices.Values(findings), func(a, b Finding) int { return cmp.Compare(rank(a), rank(b)) })
+// importantLast returns the findings with the most important ones at the end,
+// because the end of the output is the part that a terminal shows. Equal
+// findings keep their order.
+func importantLast(findings []Finding) []Finding {
+	return slices.SortedStableFunc(slices.Values(findings), func(a, b Finding) int { return comparePriority(b, a) })
 }
 
 // pretty is the state of one WritePretty call.

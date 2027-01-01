@@ -49,6 +49,11 @@ const (
 	ExposureLibrary    = "library"         // code that other packages call
 )
 
+// Exposures lists the exposures, the most exposed first. A request or a goroutine can run the
+// defect again and again in a process that keeps running. For library code, gotcha does not know
+// this. A command and an init function usually run one time.
+var Exposures = []string{ExposureRequest, ExposureBackground, ExposureLibrary, ExposureCommand, ExposureStartup, ExposureTest}
+
 // Impact tells how sure a finding is and what it means for the program.
 type Impact struct {
 	Confidence string `json:"confidence,omitempty"`

@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,42 +81,60 @@ func TestWriteTextRich(t *testing.T) {
 	}
 }
 
-func TestWriteTextPriorityOrder(t *testing.T) {
+// TestPriorityOrder checks that the text output starts with the most important finding, and that
+// the pretty output ends with it. Each finding has one property that is less important than that
+// of the finding before.
+func TestPriorityOrder(t *testing.T) {
 	root := t.TempDir()
-	file := filepath.Join(root, "a.go")
-	findings := []Finding{
-		{Rule: RuleUnsafeAlign, Severity: SeverityWarning, Message: "warn-likely-wrong", File: file, Line: 1, Column: 1,
-			Impact: Impact{Confidence: ConfidenceLikely, Consequence: ConsequenceWrong}},
-		{Rule: RuleUnlockedFieldAccess, Severity: SeverityWarning, Message: "warn-proven-crash", File: file, Line: 2, Column: 1,
-			Impact: Impact{Confidence: ConfidenceProven, Consequence: ConsequenceCrash}},
-		{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "err-likely-leak", File: file, Line: 3, Column: 1,
-			Impact: Impact{Confidence: ConfidenceLikely, Consequence: ConsequenceLeak}},
-		{Rule: RuleGoroutineRace, Severity: SeverityError, Message: "err-proven-wrong", File: file, Line: 4, Column: 1,
-			Impact: Impact{Confidence: ConfidenceProven, Consequence: ConsequenceWrong}},
-		{Rule: RuleSelfDeadlock, Severity: SeverityError, Message: "err-proven-deadlock", File: file, Line: 5, Column: 1,
-			Impact: Impact{Confidence: ConfidenceProven, Consequence: ConsequenceDeadlock}},
-		{Rule: RuleMapAfterUnlock, Severity: SeverityError, Message: "err-proven-crash", File: file, Line: 6, Column: 1,
-			Impact: Impact{Confidence: ConfidenceProven, Consequence: ConsequenceCrash}},
+	finding := func(message, severity, confidence, consequence, exposure string) Finding {
+		return Finding{Rule: RuleGoroutineRace, Severity: severity, Message: message, File: filepath.Join(root, "a.go"), Line: 1, Column: 1,
+			Impact: Impact{Confidence: confidence, Consequence: consequence, Exposure: exposure}}
 	}
-	got := renderText(t, TextOptions{Dir: root}, findings...)
-	order := []string{
-		"err-proven-crash",
-		"err-proven-deadlock",
-		"err-proven-wrong",
-		"err-likely-leak",
-		"warn-proven-crash",
-		"warn-likely-wrong",
+	ordered := []Finding{
+		finding("m-proven-crash", SeverityError, ConfidenceProven, ConsequenceCrash, ExposureTest),
+		finding("m-proven-deadlock", SeverityError, ConfidenceProven, ConsequenceDeadlock, ExposureTest),
+		finding("m-request", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureRequest),
+		finding("m-background", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureBackground),
+		finding("m-library", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureLibrary),
+		finding("m-command", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureCommand),
+		finding("m-startup", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureStartup),
+		finding("m-test", SeverityError, ConfidenceProven, ConsequenceLeak, ExposureTest),
+		finding("m-unknown", SeverityError, ConfidenceProven, ConsequenceLeak, ""),
+		finding("m-likely", SeverityError, ConfidenceLikely, ConsequenceCrash, ExposureRequest),
+		finding("m-unsupported", SeverityError, ConfidenceUnsupported, ConsequenceCrash, ExposureRequest),
+		finding("m-warning", SeverityWarning, ConfidenceProven, ConsequenceCrash, ExposureRequest),
 	}
-	prev := -1
-	for _, msg := range order {
-		idx := strings.Index(got, msg)
-		if idx < 0 {
-			t.Fatalf("missing %q in:\n%s", msg, got)
+	var want []string
+	for _, f := range ordered {
+		want = append(want, f.Message)
+	}
+	// messages returns the messages in the order of the output.
+	messages := func(out string) []string {
+		return slices.DeleteFunc(strings.Fields(out), func(word string) bool { return !strings.HasPrefix(word, "m-") })
+	}
+	reversed := slices.Clone(ordered)
+	slices.Reverse(reversed)
+	for _, findings := range [][]Finding{ordered, reversed} {
+		if got := messages(renderText(t, TextOptions{Dir: root}, findings...)); !slices.Equal(got, want) {
+			t.Errorf("text has the order %q, want %q", got, want)
 		}
-		if idx <= prev {
-			t.Errorf("%q appeared out of priority order in:\n%s", msg, got)
+		got := messages(renderPretty(t, root, PrettyOptions{Dir: root}, findings...))
+		slices.Reverse(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("pretty has the order %q from its end, want %q", got, want)
 		}
-		prev = idx
+	}
+
+	// Findings with equal properties stay in the order of the report, in both formats.
+	equal := []Finding{ordered[2], ordered[2]}
+	equal[0].Message, equal[1].Message = "m-first", "m-second"
+	for name, out := range map[string]string{
+		"text":   renderText(t, TextOptions{Dir: root}, equal...),
+		"pretty": renderPretty(t, root, PrettyOptions{Dir: root}, equal...),
+	} {
+		if got := messages(out); !slices.Equal(got, []string{"m-first", "m-second"}) {
+			t.Errorf("%s has the order %q for equal findings", name, got)
+		}
 	}
 }
 

@@ -282,7 +282,7 @@ func (m *PackageMeta) exposure(positions []token.Pos) string {
 			visit(user)
 		}
 	}
-	for _, e := range []string{ExposureRequest, ExposureBackground, ExposureCommand, ExposureStartup} {
+	for _, e := range Exposures {
 		if found[e] {
 			return e
 		}
