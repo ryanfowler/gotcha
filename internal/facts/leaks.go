@@ -24,7 +24,7 @@ type Helper struct {
 
 func (*Helper) AFact() {}
 
-// CommandUse is the fact that a function gets commands, which are parameters of the type *exec.Cmd, and surely does something with them. Each
+// CommandUse is the fact that a function gets commands, which are parameters of the type *exec.Cmd, and tells what it does with them. Each
 // number is the index of a parameter, and the receiver is the first one. A function without this fact proves nothing about its commands.
 type CommandUse struct {
 	// Pipes has the command whose StdoutPipe or StderrPipe gives the first result of the function. It has no element if there is none.
@@ -33,6 +33,8 @@ type CommandUse struct {
 	Starts []int
 	// StartsIfNil is like Starts, but only for the returns that possibly give no error.
 	StartsIfNil []int
+	// MayStart has the commands that the code of the function starts on some path. Unlike the other fields, it is not about each run.
+	MayStart []int
 	// Waits has the commands whose pipes are closed at each return, if they started before the call.
 	Waits []int
 	// Runs has the commands whose pipes are closed at each return, if they did not start before the call.

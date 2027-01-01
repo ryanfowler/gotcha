@@ -144,11 +144,35 @@ func RunThenStart(a, b *exec.Cmd) error {
 	return a.Run()
 }
 
+// TryStart gives no sign of a start.
+func TryStart(c *exec.Cmd, start bool) {
+	if start {
+		c.Start()
+	}
+}
+
+func TryStartRecovers(c *exec.Cmd, prepare func()) {
+	defer func() { recover() }()
+	prepare()
+	c.Start()
+}
+
+// StartLoop gives the error of its second start, and the pipe is then open.
+func StartLoop(c *exec.Cmd) error {
+	for range 2 {
+		if err := c.Start(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func Keep(f func() error) {}
 `,
 		"example.com/p/p.go": `package p
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sync"
@@ -160,6 +184,7 @@ import (
 var (
 	_    sync.WaitGroup
 	_    fmt.Stringer
+	_    = errors.As
 	_    testing.TB
 	kept func() error
 	last struct{ cmd *exec.Cmd }
@@ -889,6 +914,213 @@ func BadLoop(next func() string) error {
 		}
 		return cmd.Wait()
 	}
+}
+
+func BadStartIfTwice(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, a); err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, b); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartIfThenStart(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, a); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadTryStartThenStart(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.TryStart(cmd, a)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadTryStartRecoversThenStart(cmd *exec.Cmd, f func()) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.TryStartRecovers(cmd, f)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartIfThenRun(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, a); err != nil {
+		return err
+	}
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return nil
+}
+
+func BadBeginIfThenStart(cmd *exec.Cmd, start bool) error {
+	out, err := run.BeginIf(cmd, start) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadGoStartThenStart(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	go cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartInLoop(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	for range 2 {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartLoopHelper(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartLoop(cmd); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadSharedTarget(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	var target *exec.Error
+	first := cmd.Start()
+	errors.As(first, &target)
+	second := cmd.Start()
+	errors.As(second, &target)
+	if target != nil {
+		return target
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodStartIfChecked(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, a); err != nil {
+		return err
+	}
+	if cmd.Process == nil {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodStartIfThenStart(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	if err := run.StartIf(cmd, a); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		out.Close()
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodStartUntilSuccess(cmd *exec.Cmd, a, b bool) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	for {
+		err := cmd.Start()
+		if err == nil {
+			break
+		}
+		if a {
+			return err
+		}
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodLookThenStart(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	run.Look(cmd)
+	fmt.Println(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
 }
 
 // Run of a command that runs gives only an error.
