@@ -4111,3 +4111,9 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   data with only its own lock, if one caller has no lock, if the callers hold a read lock, or if two containers can have the same object.
 - `ordered` now also compares a write with each read, for all the checks of this rule. Before, it compared it only with the other writes.
 - Accepted limit: a container that gets the object from a parameter of its constructor keeps the finding, because two containers can have it.
+- `protected-data` reported a goroutine that reads a field which its starter replaces, although the starter waits for the end of the old goroutine
+  first, as in `if s.old != nil { s.old.Close(); <-s.done }`. The rule now accepts this if the goroutine closes the channel or calls `Done` after the
+  read, the starter holds one lock for the wait and the replacement, and each way without a wait has no old value. No other code may change the field:
+  a method that stores nil can otherwise hide an old goroutine.
+- Accepted limit: a goroutine that gets its channel as a parameter, as in `go func(done chan struct{}) { defer close(done) ... }(s.done)`, keeps the
+  finding.

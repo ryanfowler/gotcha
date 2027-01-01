@@ -3,11 +3,14 @@ package locks
 import (
 	"fmt"
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -32,7 +35,7 @@ func (p *protection) checkReplaced(d datum) {
 		}
 		for _, start := range p.sched.starts[r.fi.Fn] {
 			w := p.replaces(d, start.Instr)
-			if w == nil || seen[w.fi.Fn] || w.fi.Fn == r.fi.Fn || commonLock(w, r) || p.joins(start.Instr) {
+			if w == nil || seen[w.fi.Fn] || w.fi.Fn == r.fi.Fn || commonLock(w, r) || p.joins(start.Instr) || p.joinsOld(r, w) {
 				continue
 			}
 			seen[w.fi.Fn] = true
@@ -123,6 +126,32 @@ func (p *protection) joins(start ssa.Instruction) bool {
 	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
 		return waits(instr) && engine.MayPrecede(start, instr, nil)
 	})
+}
+
+// joinsOld reports whether the starter waits for the goroutine of its previous run, which
+// makes the read r, before the write w replaces the data. The starter holds a lock from the
+// wait to w, so two runs cannot do this at the same time. A way on which the field has no old
+// value needs no wait, if no other code changes the field.
+func (p *protection) joinsOld(r, w *dataAccess) bool {
+	ends := p.endSignals(r.fi.Fn, r.instr, variable(r.base))
+	if len(ends) == 0 || slices.ContainsFunc(p.data[w.data], func(o *dataAccess) bool { return o.write && !o.private && o != w }) {
+		return false
+	}
+	joins := func(instr ssa.Instruction) bool {
+		return waitsFor(instr, w.base, ends) && slices.ContainsFunc(w.fi.Acquires, func(acq *lockset.LockAcquire) bool {
+			return acq.Mode == facts.LockExclusive && engine.Dominates(acq.Instr, instr) && w.point.Held.MustLocal(acq.Key)
+		})
+	}
+	noOld := func(from, to *ssa.BasicBlock) bool {
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok {
+			return false
+		}
+		v, zero, _ := zeroTest(branch.Cond, to == from.Succs[0])
+		field := fieldLoadedBy(v)
+		return zero && field != nil && variable(field) == variable(w.base) && fieldVarOf(field) == fieldVarOf(w.base.(*ssa.FieldAddr))
+	}
+	return !engine.Reaches(w.fi.Fn.Blocks[0].Instrs[0], w.instr, joins, noOld)
 }
 
 // commonLock reports whether two accesses can hold the same lock.

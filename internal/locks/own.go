@@ -43,7 +43,7 @@ func (r *runner) readsInWriter(f *fieldStats, a *access) bool {
 	if !ok || len(start.Call.Args) == 0 {
 		return false
 	}
-	ends := r.endSignals(g, a)
+	ends := r.endSignals(g, a.touch.At(), g.Params[0])
 	since := r.onlyStart(start, ends)
 	if since == nil {
 		return false
@@ -278,9 +278,9 @@ func writtenBeforeStart(w *access, start *ssa.Go, since ssa.Instruction) bool {
 		engine.Dominates(since, at) && engine.Dominates(at, start) && !runsAfter(start, at, since)
 }
 
-// endSignals returns the fields of its object with which goroutine g tells that it
-// is after access a: a channel that it closes, or a WaitGroup on which it calls Done.
-func (r *runner) endSignals(g *ssa.Function, a *access) []*types.Var {
+// endSignals returns the fields of object with which goroutine g tells that it is
+// after the access at: a channel that it closes, or a WaitGroup on which it calls Done.
+func (r *runner) endSignals(g *ssa.Function, at ssa.Instruction, object ssa.Value) []*types.Var {
 	var ends []*types.Var
 	for _, b := range g.Blocks {
 		for _, instr := range b.Instrs {
@@ -290,7 +290,6 @@ func (r *runner) endSignals(g *ssa.Function, a *access) []*types.Var {
 			}
 			// The deferred calls of g come after all its other instructions.
 			if _, deferred := instr.(*ssa.Defer); !deferred {
-				at := a.touch.At()
 				if at.Parent() != g || !engine.Dominates(at, instr) || runsAfter(instr, at, nil) {
 					continue
 				}
@@ -304,7 +303,7 @@ func (r *runner) endSignals(g *ssa.Function, a *access) []*types.Var {
 			} else if isWaitGroupMethod(call.Common().StaticCallee(), "Done") {
 				field, _ = arg.(*ssa.FieldAddr)
 			}
-			if field != nil && variable(field) == g.Params[0] {
+			if field != nil && variable(field) == object {
 				ends = append(ends, fieldVarOf(field))
 			}
 		}
@@ -369,26 +368,26 @@ func waitsBefore(at ssa.Instruction, addr ssa.Value, signals []*types.Var) bool 
 	if len(signals) == 0 {
 		return false
 	}
-	for _, b := range at.Parent().Blocks {
-		for _, instr := range b.Instrs {
-			var field *ssa.FieldAddr
-			switch x := instr.(type) {
-			case *ssa.UnOp:
-				if x.Op == token.ARROW {
-					field = fieldLoadedBy(x.X)
-				}
-			case *ssa.Call:
-				if isWaitGroupMethod(x.Call.StaticCallee(), "Wait") {
-					field, _ = x.Call.Args[0].(*ssa.FieldAddr)
-				}
-			}
-			if field != nil && slices.Contains(signals, fieldVarOf(field)) &&
-				variable(field) == variable(addr) && engine.Dominates(instr, at) {
-				return true
-			}
+	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		return waitsFor(instr, addr, signals) && engine.Dominates(instr, at)
+	})
+}
+
+// waitsFor reports whether instr waits for one of the signals of the object with the
+// address addr.
+func waitsFor(instr ssa.Instruction, addr ssa.Value, signals []*types.Var) bool {
+	var field *ssa.FieldAddr
+	switch x := instr.(type) {
+	case *ssa.UnOp:
+		if x.Op == token.ARROW {
+			field = fieldLoadedBy(x.X)
+		}
+	case *ssa.Call:
+		if isWaitGroupMethod(x.Call.StaticCallee(), "Wait") {
+			field, _ = x.Call.Args[0].(*ssa.FieldAddr)
 		}
 	}
-	return false
+	return field != nil && slices.Contains(signals, fieldVarOf(field)) && variable(field) == variable(addr)
 }
 
 // fieldLoadedBy returns the address of the field that v is loaded from, or nil.
