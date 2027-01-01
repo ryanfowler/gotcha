@@ -376,10 +376,7 @@ func (r *Results) excludedAt(c chain, to ssa.Instruction, most Possibility) *Ope
 func (r *Results) underCallers(w Way, found *Found) *Found {
 	var open *Open
 	b := w.Start.Block
-	path := found.Path
-	if w.Begin != nil {
-		path = append([]*ssa.BasicBlock{w.Begin[0]}, path...)
-	}
+	path := w.pathOf(found)
 	for _, c := range r.runsOf(b.Parent()) {
 		if excluded := r.excludedAt(c, b.Instrs[0], Unclear); excluded != nil {
 			open = excluded

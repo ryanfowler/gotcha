@@ -3511,3 +3511,13 @@ real defects that it did not find before. A conversion from a smaller type does 
 
 - A test compares the ranges with real conversions of the limits of all 11 integer types, for 32 and 64 bits.
 - Accepted limit: if a conversion to a smaller type changes a constant, as in `int8(300)`, the answer is unclear.
+
+**A loop that never runs.** The search took each loop as entered, unless an earlier condition examined its limit. In
+`func work(n int) { for i := 0; i < n; i++ { ... } }`, this is wrong if all calls are `work(0)`. Now a proof that enters a loop asks for the arguments
+of all calls. If no call gives the loop an iteration, the search looks for a different run, which does not enter the loop. Without such a run, the
+finding has an assumption. If one call can enter the loop, or if other code can call the function, the proof stays.
+
+- Each branch has only one answer, and only a proof asks for it. Thus the cost is small.
+- The start of a loop now has no single value if a condition selects it, as in `i := 0; if low { i = -5 }`. Before, the search took the first one.
+- The length of `make([]string, 0, n)` is now known also if `n` is not a constant.
+- Accepted limit: if the limit is a field of a struct that the function gets as a value, the proof stays. The search does not follow such a copy.

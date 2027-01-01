@@ -1564,9 +1564,13 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	if call, ok := v.(*ssa.Call); ok && isAlwaysEmpty(call, nil) {
 		return give(fits(constant.MakeInt64(0), want))
 	}
-	if list, ok := v.(*ssa.Slice); ok && hasElement(list) {
-		array := engine.Deref(list.X.Type()).Underlying().(*types.Array)
-		return give(fits(constant.MakeInt64(array.Len()), want)) // []string{"a", "b"}
+	if size, ok := lengthOf(v); ok {
+		return give(fits(constant.MakeInt64(size), want)) // []string{"a", "b"}
+	}
+	if list, ok := v.(*ssa.MakeSlice); ok {
+		if size, ok := engine.ConstantLen(list.Len); ok {
+			return give(fits(constant.MakeInt64(size), want))
+		}
 	}
 	before := len(s.needs)
 	if s.withText(textOfLength(v, want), func() bool { return s.aboutLength(func() bool { return s.outside(v) }) }) {

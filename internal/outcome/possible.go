@@ -772,14 +772,18 @@ func implies(nums numbers, known, want []test) bool {
 	return len(nums) > 0 && len(nums.and(wanted.others())) == 0
 }
 
-// firstValue returns the constant that the counter of a loop has before the first iteration, or nil.
-func firstValue(counter *ssa.Phi) *ssa.Const {
+// firstValue returns the value that the counter of a loop has before the first iteration. It is nil if a condition before the loop selects it.
+func firstValue(counter *ssa.Phi) ssa.Value {
+	var first ssa.Value
 	for i, pred := range counter.Block().Preds {
-		if k, ok := counter.Edges[i].(*ssa.Const); ok && !leadsTo(counter.Block(), pred) {
-			return k
+		if v := counter.Edges[i]; !counter.Block().Dominates(pred) {
+			if first != nil && first != v && !sameConstant(first, v) {
+				return nil
+			}
+			first = v
 		}
 	}
-	return nil
+	return first
 }
 
 // sidesOf adds the results that the test of an error in the branch can have to those that the usual search knows; see Results.errorSides.
