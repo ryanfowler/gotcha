@@ -115,6 +115,74 @@ func Gin(c *gin.Context) {
 	fmt.Println(c.GetHeader("Accept"))
 	fmt.Println(c.Request.Header) // want "the message contains all the headers of a request"
 }
+
+func Paths(w http.ResponseWriter, r *http.Request, next http.Handler, mode string) {
+	if r.URL.Path == "/health" {
+		next.ServeHTTP(w, r)
+		return
+	}
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	log.Println("auth token:", token) // want "the message contains the header (A|a)uthorization"
+	if r.Method != "POST" {
+		log.Println(r.Header) // want "the message contains all the headers of a request"
+		return
+	}
+	if r.Header.Get("Accept") == "" {
+		log.Println("no type", token) // want "the message contains the header (A|a)uthorization"
+		return
+	}
+	if mode == "debug" {
+		return
+	}
+	log.Println(token) // want "the message contains the header (A|a)uthorization"
+}
+
+func tokenOf(r *http.Request) string { return r.Header.Get("X-Auth-Token") }
+
+type login struct{ token string }
+
+func Checks(w http.ResponseWriter, r *http.Request, strict bool) {
+	header := r.Header.Get("Authorization")
+	if parts := strings.Fields(header); parts[0] != "Bearer" {
+		log.Println("wrong scheme", header)
+		return
+	}
+	if scheme, _, _ := strings.Cut(header, " "); strings.ToLower(scheme) != "bearer" {
+		log.Println("wrong scheme", header)
+		return
+	}
+	if header[:7] != "Bearer " {
+		log.Println("wrong scheme", header)
+		return
+	}
+	if tokenOf(r) == "" {
+		log.Println("no token", r.Header)
+		return
+	}
+	if values := r.Header["X-Api-Key"]; values[0] == "" {
+		log.Println("no key", r.Header)
+		return
+	}
+	if user, _, _ := r.BasicAuth(); user == "" {
+		log.Println("no user", r.Header)
+		return
+	}
+	var l login
+	l.token = header
+	if strict {
+		l.token = tokenOf(r)
+	}
+	if l.token == "" {
+		log.Println("no token", header)
+		return
+	}
+	func() {
+		if l.token != "admin" {
+			log.Println("wrong token", r.Header.Get("Authorization"))
+		}
+	}()
+	log.Println(header) // want "the message contains the header (A|a)uthorization"
+}
 `,
 		"open/open.go": `package open
 

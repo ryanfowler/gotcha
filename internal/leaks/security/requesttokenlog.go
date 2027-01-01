@@ -197,7 +197,8 @@ func isOfNewRequest(headers ssa.Value) bool {
 }
 
 // isRefused reports whether instr runs only after a check that failed: there is an error, a function gave false, or the
-// text is empty or has a wrong number of parts.
+// text is empty or has a wrong number of parts. A comparison of a text counts only if the text depends on the login, so
+// r.URL.Path == "/health" is not such a check.
 func isRefused(instr ssa.Instruction) bool {
 	refused := false
 	engine.Conditions(instr, func(branch *ssa.If, holds bool) {
@@ -219,10 +220,69 @@ func isRefused(instr ssa.Instruction) bool {
 			refused = refused || !equal
 		default:
 			text, known := inspect.StringConst(compare.Y)
-			refused = refused || known && equal == (text == "")
+			refused = refused || known && equal == (text == "") && dependsOnLogin(compare.X)
 		}
 	})
 	return refused
+}
+
+// dependsOnLogin reports whether the code possibly calculates v from the login in a request. A function of the program that gets
+// the request or its headers possibly reads the login.
+func dependsOnLogin(v ssa.Value) bool {
+	seen := make(map[ssa.Value]bool)
+	var isLogin func(v ssa.Value) bool
+	isLogin = func(v ssa.Value) bool {
+		switch x := v.(type) {
+		case *ssa.Call:
+			callee := engine.CalleeOf(&x.Call)
+			if readsLogin(x, inspect.CalleeName(x)) ||
+				(callee == nil || callee.Pkg() == nil || !engine.IsStdlibPkg(callee.Pkg().Path())) && slices.ContainsFunc(x.Call.Args, givesLogin) {
+				return true
+			}
+		case *ssa.Lookup: // r.Header["Authorization"]
+			if key, ok := inspect.StringConst(x.Index); ok && inspect.TypeIs(x.X.Type(), "net/http.Header") && namesLoginHeader.Matches(key) {
+				return true
+			}
+		}
+		values := []ssa.Value{engine.Origin(v)}
+		if load, ok := v.(*ssa.UnOp); ok && load.Op == token.MUL {
+			values = append(values, storedAt(engine.Origin(load.X))...)
+		}
+		return slices.ContainsFunc(values, func(from ssa.Value) bool {
+			if from == v || seen[from] {
+				return false
+			}
+			seen[from] = true
+			return inspect.DependsOn(from, isLogin)
+		})
+	}
+	return inspect.DependsOn(v, isLogin)
+}
+
+// storedAt returns the values that the code stores at addr, also through a different address of the same field of an object.
+func storedAt(addr ssa.Value) (values []ssa.Value) {
+	field, ok := addr.(*ssa.FieldAddr)
+	if !ok {
+		if addr.Referrers() == nil {
+			return nil // a global variable
+		}
+		return inspect.StoredIn(addr)
+	}
+	object := engine.Origin(field.X)
+	if object.Referrers() == nil {
+		return inspect.StoredIn(field)
+	}
+	for _, ref := range *object.Referrers() {
+		if other, ok := ref.(*ssa.FieldAddr); ok && other.Field == field.Field {
+			values = append(values, inspect.StoredIn(other)...)
+		}
+	}
+	return values
+}
+
+// givesLogin reports whether a function that gets v can read a login from it.
+func givesLogin(v ssa.Value) bool {
+	return inspect.IsRequest(v.Type()) || inspect.TypeIs(v.Type(), "net/http.Header")
 }
 
 // isShort reports whether a text is empty, or a list does not have the correct number of parts, if compare, which
