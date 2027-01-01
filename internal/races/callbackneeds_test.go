@@ -1,0 +1,151 @@
+package races_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/races"
+	"github.com/ryanfowler/gotcha/internal/report"
+)
+
+// TestCallbackNeeds checks the conditions around a callback in a function of a different package. Each case is a call in a function with the
+// variable x, which the function then reads, and the parameters on, n, and p. An empty confidence stands for no finding.
+func TestCallbackNeeds(t *testing.T) {
+	t.Parallel()
+	const (
+		never  = ""
+		likely = report.ConfidenceLikely
+		proven = report.ConfidenceProven
+	)
+	const set = "func() { x = 1 })"
+	cases := []struct {
+		name string
+		code string
+		want string
+	}{
+		// A bool, a number, and nil.
+		{"False", "lib.Run(false, " + set, never},
+		{"True", "lib.Run(true, " + set, proven},
+		{"Parameter", "lib.Run(on, " + set, likely},
+		{"ParameterFalse", "if !on { lib.Run(on, " + set + " }", likely},
+		{"Opposite", "lib.Unless(true, " + set, never},
+		{"OppositeTrue", "lib.Unless(false, " + set, proven},
+		{"Small", "lib.Above(2, " + set, never},
+		{"Large", "lib.Above(5, " + set, proven},
+		{"SmallFlipped", "lib.Below(2, " + set, never},
+		{"LargeFlipped", "lib.Below(5, " + set, proven},
+		{"Nil", "lib.With(nil, " + set, never},
+		{"NotNil", "lib.With(new(int), " + set, proven},
+		{"PossiblyNil", "lib.With(p, " + set, proven}, // a caller usually gives a value
+		{"NoError", "lib.After(nil, " + set, proven},
+		{"Error", "lib.After(errors.New(\"no\"), " + set, likely},
+		{"Zero", "lib.Times(0, " + set, never},
+		{"Times", "lib.Times(2, " + set, proven},
+		{"Range", "lib.Range(0, " + set, never},
+		{"RangeTimes", "lib.Range(2, " + set, proven},
+
+		// The result of a different callback.
+		{"Refused", "lib.Check(func() bool { return false }, " + set, never},
+		{"GoRefused", "go lib.Check(func() bool { return false }, " + set, never},
+		{"Accepted", "lib.Check(func() bool { return true }, " + set, proven},
+		{"GoAccepted", "go lib.Check(func() bool { return true }, " + set, proven},
+		{"PossiblyAccepted", "lib.Check(func() bool { return n > 3 }, " + set, likely},
+		{"Initialized", "lib.Init(func() error { return nil }, " + set, proven},
+
+		// More than one condition.
+		{"Both", "lib.Both(true, true, " + set, proven},
+		{"BothFalse", "lib.Both(true, false, " + set, never},
+		{"BothPossibly", "lib.Both(true, on, " + set, likely},
+		{"Either", "lib.Either(false, false, " + set, likely},
+		{"Inside", "lib.Inside(true, " + set, proven},
+		{"InsideFalse", "lib.Inside(false, " + set, never},
+
+		// The callback runs in the goroutine of the caller.
+		{"GoArgument", "go lib.Call(nil, " + set, never},
+		{"GoArgumentGiven", "go lib.Call(new(int), " + set, proven},
+
+		// A call that can fail, and a state.
+		{"Made", "lib.Made(\"dir\", " + set, proven},
+		{"Helper", "lib.Helper(" + set, proven},
+		{"Examined", "lib.Examined(-1, " + set, likely},
+		{"NeverMade", "lib.NeverMade(" + set, likely},
+		{"Disabled", "lib.RunConfig(&lib.Config{}, " + set, likely},
+		{"Field", "lib.RunField(lib.Config{Fn: " + strings.TrimSuffix(set, ")") + "})", proven},
+
+		// A function between the two packages gives the argument.
+		{"Far", "far.Run(&x)", likely},
+		{"FarFalse", "far.RunFalse(&x)", never},
+	}
+	var app strings.Builder
+	app.WriteString("package app\n\nimport (\n\t\"errors\"\n\t\"far\"\n\t\"lib\"\n)\n\nvar _ = errors.New\n\n")
+	for _, tc := range cases {
+		fmt.Fprintf(&app, "func %s(on bool, n int, p *int) int {\n\tx := 0\n\t%s\n\treturn x\n}\n\n", tc.name, tc.code)
+	}
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"lib/lib.go": `package lib
+
+import (
+	"errors"
+	"os"
+)
+
+func Run(on bool, fn func())     { if !on { return }; go fn() }
+func Unless(off bool, fn func()) { if !off { go fn() } }
+func Above(n int, fn func())     { if n > 3 { go fn() } }
+func Below(n int, fn func())     { if 3 < n { go fn() } }
+func With(p *int, fn func())     { if p == nil { return }; go fn() }
+func After(err error, fn func()) { if err != nil { return }; go fn() }
+func Times(n int, fn func())     { for i := 0; i < n; i++ { go fn() } }
+func Range(n int, fn func())     { for range n { go fn() } }
+
+func Check(check func() bool, fn func()) { if !check() { return }; go fn() }
+func Init(init func() error, fn func())  { if err := init(); err != nil { return }; go fn() }
+
+func Both(a, b bool, fn func())   { if a && b { go fn() } }
+func Either(a, b bool, fn func()) { if a || b { go fn() } }
+func Inside(on bool, fn func())   { go func() { if on { fn() } }() }
+func Call(p *int, fn func())      { if p != nil { fn() } }
+
+func Made(dir string, fn func()) error { if err := os.MkdirAll(dir, 0o755); err != nil { return err }; go fn(); return nil }
+func Helper(fn func()) error           { if err := helper(); err != nil { return err }; go fn(); return nil }
+func Examined(n int, fn func()) error  { if err := examine(n); err != nil { return err }; go fn(); return nil }
+func NeverMade(fn func()) error        { if err := always(); err != nil { return err }; go fn(); return nil }
+
+func helper() error       { return os.Remove("lock") }
+func always() error       { return errors.New("always") }
+func examine(n int) error { if n < 0 { return errors.New("too small") }; return nil }
+
+type Config struct {
+	On bool
+	Fn func()
+}
+
+func RunConfig(c *Config, fn func()) { if c.On { go fn() } }
+func RunField(c Config)              { if c.Fn != nil { go c.Fn() } }
+`,
+		"far/far.go": `package far
+
+import "lib"
+
+var on = len("a") > 0
+
+func Run(p *int)      { lib.Run(on, func() { *p = 1 }) }
+func RunFalse(p *int) { lib.Run(false, func() { *p = 1 }) }
+`,
+		"app/app.go": app.String(),
+	})
+	got := make(map[string]string)
+	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	for _, r := range analyzertest.Run(discard{t}, dir, analyzer, "app") {
+		for _, f := range r.Result.(*races.Result).Findings {
+			got[f.Symbol] = f.Confidence
+		}
+	}
+	for _, tc := range cases {
+		if got[tc.name+":x"] != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got[tc.name+":x"], tc.want)
+		}
+	}
+}

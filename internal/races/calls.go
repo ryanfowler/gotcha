@@ -185,7 +185,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			if !ok {
 				continue
 			}
-			if c.outcomes != nil {
+			if !c.cfg.FactsOnly {
 				a.steps = &accessStep{at: a.step(), loc: a.loc, inner: a.steps}
 			}
 			if recordBody {

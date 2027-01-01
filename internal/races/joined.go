@@ -27,7 +27,7 @@ import (
 // these runs. Thus there is no proof for code that runs after a panic too.
 func (c *checker) waitsOnEachRun(g spawn, x access, to ssa.Instruction) bool {
 	start, ok := g.at.(*ssa.Go)
-	if !ok || c.outcomes == nil || x.bodyAt == nil || x.bodyAt.Parent() != g.body {
+	if !ok || x.bodyAt == nil || x.bodyAt.Parent() != g.body {
 		return false
 	}
 	if calls, known := c.prog.CallsOf(g.body); !known || len(calls) != 1 || calls[0] != start {

@@ -134,7 +134,7 @@ func extractPathFact(branch *ssa.If, holds bool) pathFact {
 	if _, lConst := lhs.(*ssa.Const); lConst {
 		if _, rConst := rhs.(*ssa.Const); !rConst {
 			lhs, rhs = rhs, lhs
-			op = flipCmpOp(op)
+			op = FlipComparison(op)
 		}
 	}
 	f.hasCmp = true
@@ -159,7 +159,7 @@ func factsContradict(a, b pathFact) bool {
 		}
 	}
 	if a.lhs == b.rhs && a.rhs == b.lhs {
-		if opsContradict(a.op, flipCmpOp(b.op), float) {
+		if opsContradict(a.op, FlipComparison(b.op), float) {
 			return true
 		}
 	}
@@ -269,7 +269,8 @@ func negateCmpOp(op token.Token, float bool) (token.Token, bool) {
 	return 0, false
 }
 
-func flipCmpOp(op token.Token) token.Token {
+// FlipComparison returns the operator with which b op a has the result of the comparison a op b.
+func FlipComparison(op token.Token) token.Token {
 	switch op {
 	case token.LSS:
 		return token.GTR

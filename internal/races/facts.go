@@ -450,18 +450,27 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 			}
 		}
 	}
+	// add records a callback that runs after the instructions path; see callbackNeeds.
+	add := func(rcb facts.RaceCallback, path ...ssa.Instruction) {
+		isSlot := func(v ssa.Value) bool {
+			slot, ok := paramSlot(v)
+			return ok && slot == cbSlot{rcb.ParamIdx, rcb.Field}
+		}
+		rcb.Needs, rcb.Conditional = c.callbackNeeds(s.fn, isSlot, path...)
+		out = append(out, rcb)
+	}
 	// start records a callback that a new goroutine runs: fn is the callback, or a closure that calls it. end has the signals at the end of
 	// the goroutine.
 	start := func(instr ssa.Instruction, fn ssa.Value, end channel) {
 		rcb := facts.RaceCallback{
-			Async: true, Conditional: dependsOnState(instr, c.stable),
+			Async:  true,
 			Starts: uint16(s.freeAt(instr)), Leaves: uint16(s.leaves(instr)),
 			Enter: uint16(everySignal), Release: uint8(end),
 		}
 		if slot, ok := paramSlot(fn); ok {
 			rcb.ParamIdx, rcb.Field = slot.idx, slot.field
 			rcb.Waits = c.waitsForParams(s.fn, instr)
-			out = append(out, rcb)
+			add(rcb, instr)
 			return
 		}
 		mc, ok := fn.(*ssa.MakeClosure)
@@ -477,7 +486,7 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 			rcb.Waits = c.waitsForParams(s.fn, instr, call)
 			locked := c.heldIn(call.Parent())[call]
 			rcb.UnknownLock, rcb.UnknownExclusive = len(locked) > 0, locked.exclusive()
-			out = append(out, rcb)
+			add(rcb, instr, call)
 		})
 	}
 	for _, b := range s.fn.Blocks {
@@ -493,11 +502,11 @@ func (c *checker) encodeCallbacks(s *summary) []facts.RaceCallback {
 				if !x.Call.IsInvoke() && !dependsOnState(x, c.stable) {
 					if slot, ok := paramSlot(x.Call.Value); ok {
 						locks, unknown := encodeLocks(s.fn, nil, c.heldIn(s.fn)[x])
-						out = append(out, facts.RaceCallback{
+						add(facts.RaceCallback{
 							ParamIdx: slot.idx, Field: slot.field, Async: false,
 							Enter: uint16(s.freeAt(x)), Release: uint8(s.afterAt(x)), Waits: c.waitsForParams(s.fn, x),
 							Locks: locks, UnknownLock: len(unknown) > 0, UnknownExclusive: unknown.exclusive(),
-						})
+						}, x)
 					}
 				}
 			}
@@ -933,6 +942,11 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			if rcb.ParamIdx < 0 || rcb.ParamIdx >= len(args) {
 				continue
 			}
+			asked, given := c.asksFor(rcb.Needs, args)
+			if asked == asksNot {
+				continue
+			}
+			uncertain := rcb.Conditional || asked == asksMaybe
 			cbVal := args[rcb.ParamIdx]
 			if rcb.Field != "" {
 				var ok bool
@@ -970,13 +984,21 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			}
 			var cbAccesses []access
 			for _, a := range srcAccesses {
-				if rcb.Conditional && (a.use == useTest || a.use == useTestFatal) {
+				if uncertain && (a.use == useTest || a.use == useTestFatal) {
 					continue
 				}
 				a.uncertain = false
 				loc, ok := move(a.loc)
 				if !ok {
 					continue
+				}
+				if uncertain {
+					a.maybe, a.steps = true, &accessStep{inner: a.steps}
+				}
+				if !c.cfg.FactsOnly {
+					for _, v := range given {
+						a.steps = &accessStep{given: v, to: call, inner: a.steps}
+					}
 				}
 				a.once = movedOnce(a.once, nil, move)
 				if !async && s.ranOnce(a.once, call) {

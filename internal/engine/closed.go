@@ -507,7 +507,7 @@ func (p *Program) Settled(cond ssa.Value) (holds, known bool) {
 	if x, ok := cond.(*ssa.BinOp); ok {
 		value, limit, op := x.X, x.Y, x.Op
 		if _, ok := value.(*ssa.Const); ok {
-			value, limit, op = limit, value, flipCmpOp(op)
+			value, limit, op = limit, value, FlipComparison(op)
 		}
 		k, ok := limit.(*ssa.Const)
 		if !ok || !isComparisonOp(op) {
