@@ -3288,6 +3288,38 @@ other sends, the list had one line for each channel, and only the doubtful ones 
 - All other sends: 394 hits. A second call blocks for ever only if the caller calls a method such as `Stop` two times, and nothing shows such a caller. Most
   channels are a semaphore, or have the answer to one request.
 
+## A call that stops before the second lock
+
+`self-deadlock` had wrong proofs for a helper that checks its caller first:
+
+```go
+func (s *store) flush(locked bool) {
+	if locked {
+		panic("the lock is held")
+	}
+	s.mu.Lock()
+```
+
+After `s.mu.Lock()`, the call `s.flush(true)` panics, and it never waits. The rule called the lock unconditional, because each run that returns takes it.
+It did not look at the runs that stop. `sync.Once.Do` had the same error.
+
+`outcome.Results.Through` now follows the calls from the first lock to the second one. It uses the arguments of these calls. If the run always stops
+first, there is no finding. If a condition is not clear, the finding is only `likely`. If the values of the first function are right for only some of
+its callers, one such caller is sufficient for a proof. The known findings in moby and kubernetes stay the same.
+
+- The other searches let a run pass a check that stops the program, because a function that always stops has no use. This is right for a function, but
+  not for one call of it. Only `Through` asks the question again.
+- Accepted limit: if the run stores a value in the field of the check before the call, as in `s.closed = true; s.flush()`, the finding is `likely` for
+  each value. Rejected: a search for this store (about 80 lines). It changed no finding in consul and 40 small projects.
+- The users of `dominatesReturns` in `fieldreport.go` and `turn.go` stay. They ask about a call that returned, or about a send that possibly is missing.
+- Accepted limit: a check of an error that a function of the package gives also makes the finding `likely`.
+- The check can also be in a helper, such as `check(locked)` before the lock. If the helper always stops for the arguments of this run, there is no
+  finding. If this is not clear, the finding is `likely` only if the helper stops because of an argument that the function got from its caller.
+- A deferred call keeps its arguments, because Go evaluates them at the defer statement. The state of the objects can change until the call.
+- Accepted limit: if the branch that stops takes the same lock before its panic, a real deadlock in this branch has no finding.
+- Known false proof: both locks and the check are in one function, as in `s.mu.Lock(); if no { panic("no") }; s.mu.Lock()`, and each caller gives `true`.
+  The search starts at the second lock, so it does not ask for the arguments of the callers.
+
 ## Functions with only a pointer result
 
 `nil-result-use` knows a function that gives `nil, nil`, and the caller examines only the error. A trial version also accepted a function whose only

@@ -2,7 +2,6 @@ package locks
 
 import (
 	"fmt"
-	"go/token"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -70,12 +69,12 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 		// Case A: local var once sync.Once captured by an inline closure.
 		if alloc, ok := s.recv.(*ssa.Alloc); ok {
 			if mc, isMC := s.cb.(*ssa.MakeClosure); isMC && cbFn.Parent() != nil {
-				if innerPos, hit := findDirectLocalOnceDo(cbFn, mc, alloc); hit {
+				if inner := findDirectLocalOnceDo(cbFn, mc, alloc); inner != nil {
 					evidence := []report.Evidence{
 						{Pos: s.instr.Pos(), Label: "sync.Once.Do entered here"},
-						{Pos: innerPos, Label: "same sync.Once.Do called recursively here", Kind: report.StepConflict},
+						{Pos: inner.Pos(), Label: "same sync.Once.Do called recursively here", Kind: report.StepConflict},
 					}
-					ds.emitAt(s.instr, report.RuleSelfDeadlock, innerPos, "once",
+					ds.emitThrough([]ssa.Instruction{s.instr, inner}, report.RuleSelfDeadlock, inner.Pos(), "once",
 						"sync.Once.Do is called recursively on the same sync.Once",
 						fmt.Sprintf("sync.Once.Do entered at %s recursively calls Do on the same sync.Once here, causing a self-deadlock",
 							ds.r.atPos(s.instr.Pos())),
@@ -119,7 +118,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 				Label: fmt.Sprintf("%s.Do called recursively here", name),
 				Kind:  report.StepConflict,
 			})
-			ds.emitAt(s.instr, report.RuleSelfDeadlock, uo.pos, name,
+			ds.emitThrough(append([]ssa.Instruction{s.instr}, wayOf(uncond, uo)...), report.RuleSelfDeadlock, uo.pos, name,
 				fmt.Sprintf("%s.Do is called recursively", name),
 				fmt.Sprintf("%s.Do entered at %s recursively calls %s.Do here, causing a self-deadlock",
 					name, ds.r.atPos(s.instr.Pos()), name),
@@ -139,7 +138,7 @@ func (ds *deadlockState) buildUncondOnceDos(sites []onceDoSite) map[*ssa.Functio
 		if !ok {
 			continue
 		}
-		direct = append(direct, uncondOp{fn: s.fi.Fn, key: key, pos: s.instr.Pos()})
+		direct = append(direct, uncondOp{fn: s.fi.Fn, key: key, pos: s.instr.Pos(), at: s.instr})
 	}
 
 	callersOf := ds.certainCallers(func(_ *lockset.FuncInfo, call ssa.CallInstruction) bool {
@@ -172,7 +171,8 @@ func mapOnceKeyFromCallback(k engine.LockKey, cbFn, callerFn *ssa.Function, boun
 	return engine.LockKey{}, false
 }
 
-func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.Alloc) (token.Pos, bool) {
+// findDirectLocalOnceDo returns a call of Do in cbFn for the local variable alloc that each complete run of cbFn does, or nil.
+func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.Alloc) ssa.Instruction {
 	fvIdx := -1
 	for i, b := range mc.Bindings {
 		if b == alloc {
@@ -181,7 +181,7 @@ func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.A
 		}
 	}
 	if fvIdx < 0 || fvIdx >= len(cbFn.FreeVars) {
-		return token.NoPos, false
+		return nil
 	}
 	fv := cbFn.FreeVars[fvIdx]
 	for _, blk := range cbFn.Blocks {
@@ -198,9 +198,9 @@ func findDirectLocalOnceDo(cbFn *ssa.Function, mc *ssa.MakeClosure, alloc *ssa.A
 				continue
 			}
 			if !engine.Excluded(blk) && unconditionalInstr(cbFn, instr) {
-				return instr.Pos(), true
+				return instr
 			}
 		}
 	}
-	return token.NoPos, false
+	return nil
 }

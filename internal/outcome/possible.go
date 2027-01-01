@@ -94,7 +94,7 @@ func (s *sources) errorTest(test errorTest, result bool) source {
 		return give(Unclear)
 	}
 	for in := s.calls; in != nil && in.call != nil; in = in.up {
-		if s.isRestricted(in.call) {
+		if call, ok := in.call.(*ssa.Call); !ok || s.isRestricted(call) {
 			return give(Unclear)
 		}
 	}
