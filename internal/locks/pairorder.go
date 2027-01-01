@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -45,9 +46,10 @@ type exactAcquire struct {
 
 // runFrame is one call in a run. The frame without a parent is the function that starts the runs.
 type runFrame struct {
-	fn     *ssa.Function
-	call   *ssa.CallCommon // nil if the call passes no arguments
-	parent *runFrame
+	fn      *ssa.Function
+	call    *ssa.CallCommon  // nil if the call passes no arguments
+	literal *ssa.MakeClosure // the called function value, or nil
+	parent  *runFrame
 }
 
 // firstLocks follows a run from its start to its second lock.
@@ -58,36 +60,33 @@ type firstLocks struct {
 	started func(ssa.CallInstruction)
 }
 
-// checkPairOrders reports opposite orders in two runs that one function starts. orders has the orders that the rule already
-// compared by the types of the objects.
-func (ds *deadlockState) checkPairOrders(orders []*lockOrder) {
-	compared := make(map[ssa.Instruction]bool)
-	for _, o := range orders {
-		compared[o.instr] = true
-	}
+// checkPairOrders reports opposite orders in two runs that one function starts. reported has the orders of the lock pairs for which
+// the rule already has a finding.
+//
+// The locks that the starter and its callers hold do not matter. They can delay a run, but each run can still get its first lock
+// before the other run gets its second one.
+func (ds *deadlockState) checkPairOrders(reported []*lockOrder) {
 	for _, fi := range ds.r.locks.Funcs {
 		if !ds.examined(fi) {
 			continue
 		}
+		base := &runFrame{fn: fi.Fn}
 		for _, site := range fi.Calls {
-			// A lock that the starter holds can let one run end before the other one continues.
-			if at := fi.AtCall(site); len(at.Locks) > 0 || len(at.Maybe) > 0 || at.LocalUnknown {
-				continue
+			if run := startedRun(base, site.Instr); run != nil {
+				ds.checkRunsFrom(base, site.Instr, run.firstLocks(), reported)
 			}
-			ds.checkRunsFrom(fi.Fn, site.Instr, compared)
 		}
 	}
 }
 
-// checkRunsFrom compares the run that start begins with fn itself after start, and with the runs that fn then starts.
-func (ds *deadlockState) checkRunsFrom(fn *ssa.Function, start ssa.CallInstruction, compared map[ssa.Instruction]bool) {
-	base := &runFrame{fn: fn}
-	first := locksOfRun(base, start)
+// checkRunsFrom compares the run that start begins, which takes the locks first, with the starter itself after start, and with the
+// runs that the starter then begins.
+func (ds *deadlockState) checkRunsFrom(base *runFrame, start ssa.CallInstruction, first []exactAcquire, reported []*lockOrder) {
 	if len(first) < 2 {
 		return
 	}
 	compare := func(other ssa.Instruction, second []exactAcquire) {
-		if !blockEachOther(first, second) || byTypes(first, compared) && byTypes(second, compared) {
+		if !blockEachOther(first, second) || haveFinding(first, second, reported) {
 			return
 		}
 		if _, possible := ds.r.outcomes.Together(start, other); possible {
@@ -96,8 +95,8 @@ func (ds *deadlockState) checkRunsFrom(fn *ssa.Function, start ssa.CallInstructi
 	}
 	rest := &firstLocks{}
 	rest.started = func(next ssa.CallInstruction) {
-		if len(rest.taken) == 0 {
-			compare(next, locksOfRun(base, next))
+		if run := startedRun(base, next); run != nil {
+			compare(next, run.firstLocks())
 		}
 	}
 	rest.follow(base, start, 0)
@@ -110,31 +109,53 @@ func (ds *deadlockState) checkRunsFrom(fn *ssa.Function, start ssa.CallInstructi
 	}
 }
 
-// byTypes reports whether the rule already compared the order of a run by the types of its objects.
-func byTypes(run []exactAcquire, compared map[ssa.Instruction]bool) bool {
-	found := compared[run[1].at]
-	for _, call := range run[1].calls {
-		found = found || compared[call]
-	}
-	return found
+// haveFinding reports whether reported has the orders of both runs as two opposite orders.
+func haveFinding(a, b []exactAcquire, reported []*lockOrder) bool {
+	return slices.ContainsFunc(reported, func(x *lockOrder) bool {
+		return x.isOf(a) && slices.ContainsFunc(reported, func(y *lockOrder) bool {
+			return y.isOf(b) && x.from == y.to && x.to == y.from
+		})
+	})
 }
 
-// locksOfRun returns the first locks of the goroutine that start begins in the frame base. It returns nil if start begins none.
-func locksOfRun(base *runFrame, start ssa.CallInstruction) []exactAcquire {
-	frame := &runFrame{parent: base}
-	if _, ok := start.(*ssa.Go); ok {
-		frame.fn, frame.call = start.Common().StaticCallee(), start.Common()
-	} else if _, ok := start.(*ssa.Call); ok && engine.FuncIs(engine.CalleeOf(start.Common()), "(*sync.WaitGroup).Go") {
+// isOf reports whether o is the order in which run takes its two locks.
+func (o *lockOrder) isOf(run []exactAcquire) bool {
+	second := run[1]
+	if o.callee == nil {
+		return o.instr == second.at
+	}
+	return o.taken == second.at.Pos() && slices.Contains(second.calls, o.instr)
+}
+
+// startedRun returns the first call of the goroutine that start begins in the frame base, or nil if start begins none.
+func startedRun(base *runFrame, start ssa.CallInstruction) *runFrame {
+	run := &runFrame{parent: base}
+	switch start.(type) {
+	case *ssa.Go:
+		run.fn, run.call = start.Common().StaticCallee(), start.Common()
+		run.literal, _ = start.Common().Value.(*ssa.MakeClosure)
+	case *ssa.Call:
 		// Other functions with this name, such as that of errgroup, can have a limit of one goroutine.
-		if literal, ok := start.Common().Args[1].(*ssa.MakeClosure); ok {
-			frame.fn = literal.Fn.(*ssa.Function)
+		if !engine.FuncIs(engine.CalleeOf(start.Common()), "(*sync.WaitGroup).Go") {
+			return nil
+		}
+		switch f := start.Common().Args[1].(type) {
+		case *ssa.Function:
+			run.fn = f
+		case *ssa.MakeClosure: // of a literal, or of a method value
+			run.fn, run.literal = f.Fn.(*ssa.Function), f
 		}
 	}
-	if frame.fn == nil || len(frame.fn.Blocks) == 0 {
+	if run.fn == nil || len(run.fn.Blocks) == 0 {
 		return nil
 	}
+	return run
+}
+
+// firstLocks returns the first locks of the run that begins with the call f.
+func (f *runFrame) firstLocks() []exactAcquire {
 	run := &firstLocks{}
-	run.follow(frame, nil, 0)
+	run.follow(f, nil, 0)
 	return run.taken
 }
 
@@ -193,7 +214,7 @@ func (r *firstLocks) call(frame *runFrame, call *ssa.Call, depth int) bool {
 		if !ok {
 			return false
 		}
-		lock.shared, lock.at, lock.calls = op.Shared, call, append([]ssa.Instruction(nil), r.calls...)
+		lock.shared, lock.at, lock.calls = op.Shared, call, slices.Clone(r.calls)
 		r.taken = append(r.taken, lock)
 		return len(r.taken) < 2
 	}
@@ -247,9 +268,15 @@ func (f *runFrame) lock(v ssa.Value) (exactAcquire, bool) {
 			out.lock.path = field.Name() + "." + out.lock.path
 			v = x.X
 			continue
+		case *ssa.FreeVar:
+			// The receiver of a method value.
+			if i := slices.Index(f.fn.FreeVars, x); i >= 0 && f.literal != nil {
+				v, f = f.literal.Bindings[i], f.parent
+				continue
+			}
 		case *ssa.Parameter:
 			if f.call != nil {
-				arg, ok := lockset.CallArg(f.call, f.fn, parameterIndex(x))
+				arg, ok := lockset.CallArg(f.call, f.fn, slices.Index(f.fn.Params, x))
 				if !ok {
 					return out, false
 				}
@@ -268,15 +295,6 @@ func (f *runFrame) lock(v ssa.Value) (exactAcquire, bool) {
 		}
 	}
 	return out, global || f.parent == nil
-}
-
-func parameterIndex(p *ssa.Parameter) int {
-	for i, other := range p.Parent().Params {
-		if other == p {
-			return i
-		}
-	}
-	return -1
 }
 
 // blockEachOther reports whether two runs can each hold the lock that the other one needs.

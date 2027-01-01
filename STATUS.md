@@ -304,8 +304,8 @@ runs with the same two objects. The first run is a `go` statement or a call of
 `(*sync.WaitGroup).Go`. The second one is the same, or the function itself. The rule follows
 only the code that surely runs first: from the first start to the second one, and in each
 run up to its second lock. A branch, a receive, a send, an unlock, a deferred call that
-runs, or an unknown call ends the search. So do a lock before the two locks and a lock that
-the starter holds. If both locks are the same field of two objects, the function must make
+runs, or an unknown call ends the search. So does a different lock before the second one. A
+lock that the starter holds only delays the runs, so it does not count. If both locks are the same field of two objects, the function must make
 the objects itself. The finding is `likely`. The rule does not follow an object that comes
 from a pointer field, a map, or a slice.
 

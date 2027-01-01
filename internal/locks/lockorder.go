@@ -125,8 +125,7 @@ type lockPair struct{ from, to string }
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
-	orders := lockOrders(taken)
-	for _, o := range orders {
+	for _, o := range lockOrders(taken) {
 		addGates(o.gates, outer.of(o.fn))
 		delete(o.gates, o.from.id)
 		delete(o.gates, o.to.id)
@@ -143,13 +142,15 @@ func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 		return cmp.Or(strings.Compare(a.from, b.from), strings.Compare(a.to, b.to))
 	})
 	var reported [][]string
+	var found []*lockOrder // the orders of the reported pairs
 	for _, k := range pairs {
 		if ds.reportInversion(byPair[k], byPair[lockPair{k.to, k.from}]) {
 			reported = append(reported, []string{k.from, k.to})
+			found = append(append(found, byPair[k]...), byPair[lockPair{k.to, k.from}]...)
 		}
 	}
 	ds.checkLockCycles(byPair, reported)
-	ds.checkPairOrders(orders)
+	ds.checkPairOrders(found)
 }
 
 // reportInversion reports the first two places that can block each other. It

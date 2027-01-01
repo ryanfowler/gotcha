@@ -81,6 +81,9 @@ func Start(x, x2 *A, y, y2 *B, g *gate, c chan int, wg *sync.WaitGroup, ok bool)
 	add("second_inline", true, second, "	y.b.Lock()\n	x.a.Lock() // want `A.a is acquired while holding B.b`\n	x.a.Unlock()\n	y.b.Unlock()\n", " // here", "")
 	add("literals", true, first, "	wg.Add(2)\n	go func() { defer wg.Done(); swap1(x, y) }()\n", second, "	go func() { defer wg.Done(); swap2(y, x) }()\n	wg.Wait()\n")
 	add("group_go", true, first, "	wg.Go(func() { swap1(x, y) })\n", second, "	wg.Go(func() { swap2(y, x) })\n")
+	// A caller holds a lock that the runs also take. They wait until it releases the lock, and can then block each other.
+	add("caller_holds_lock", true, "func Start(", "func Call(l sync.Locker, x *A, y *B) {\n	l.Lock()\n	defer l.Unlock()\n	start(x, y)\n}\n\nfunc start(x *A, y *B) {\n"+first+second+"}\n\nfunc unused(",
+		"ok bool) {\n"+first+second, "ok bool) {\n")
 	add("local_objects", true, first, "	p, q := &A{}, &B{}\n	go swap1(p, q)\n", second, "	go swap2(q, p)\n")
 	add("in_loop", true, first, "	for range 3 {\n	go swap1(x, y)\n", second, "	go swap2(y, x)\n	}\n")
 	add("helper", true, "	x.a.Lock() // here\n	defer x.a.Unlock()\n", "	x.touch()\n",
@@ -117,7 +120,8 @@ func Start(x, x2 *A, y, y2 *B, g *gate, c chan int, wg *sync.WaitGroup, ok bool)
 		"type gate", "var all sync.Mutex\n\ntype gate")
 	add("gate_as_interface", false, entry1, entry1+"	all.Lock()\n	defer all.Unlock()\n", entry2, entry2+"	all.Lock()\n	defer all.Unlock()\n",
 		"type gate", "var all sync.Locker = new(sync.Mutex)\n\ntype gate")
-	add("starter_holds_lock", false, first, "	g.mu.Lock()\n	defer g.mu.Unlock()\n"+first)
+	// The runs do not take the lock of their starter.
+	add("starter_holds_lock", true, first, "	g.mu.Lock()\n	defer g.mu.Unlock()\n"+first)
 	// No run holds one lock while it waits for the other one.
 	add("released_first", false, "	y.b.Lock()\n	defer y.b.Unlock()\n	x.a.Lock() // here", "	y.b.Lock()\n	y.b.Unlock()\n	x.a.Lock()")
 	add("released_in_helper", false, "	y.b.Lock()\n	defer y.b.Unlock()\n	x.a.Lock() // here", "	y.touch()\n	x.a.Lock()",
@@ -163,10 +167,86 @@ type P struct{ l, r S }
 	})
 }
 
-// TestPairOrdersOnce checks that a pair with a finding for the types of its objects gets no second finding.
-func TestPairOrdersOnce(t *testing.T) {
+// TestPairOrdersByType checks pairs that the rule also compares by the types of the objects. A pair gets only one finding. But if
+// that comparison reports nothing, the two runs still count.
+func TestPairOrdersByType(t *testing.T) {
 	runRule(t, report.RuleLockOrder, map[string]string{
 		"one_object": "\nimport \"sync\"\n\ntype S struct{ a, b sync.Mutex }\n\n" + order("a", "b", "") + order("b", "a", "lock S.a is acquired while holding S.b, opposite") +
 			"\nfunc (s *S) Start() { go s.AB(); go s.BA() }\n",
+		// Each loop holds the lock g in its second iteration, so g is possibly a common lock. It is not in the first one.
+		"lock_of_next_iteration": `
+import "sync"
+
+type S struct {
+	a, b, g sync.Mutex
+	n       int
+}
+
+func (s *S) AB() {
+	for {
+		s.a.Lock()
+		s.b.Lock()
+		s.b.Unlock()
+		s.a.Unlock()
+		if s.n > 3 {
+			return
+		}
+		s.g.Lock()
+	}
+}
+
+func (s *S) BA() {
+	for {
+		s.b.Lock()
+		s.a.Lock() // want "lock S.a is acquired while holding S.b, opposite to the order at a.go:\\d+ for the same two objects"
+		s.a.Unlock()
+		s.b.Unlock()
+		if s.n > 3 {
+			return
+		}
+		s.g.Lock()
+	}
+}
+
+func (s *S) Start() { go s.AB(); go s.BA() }
+`,
+		"group_functions": `
+import "sync"
+
+type S struct{ mu sync.Mutex }
+
+var x, y S
+
+func ab() { lock(&x, &y) }
+func ba() { lock(&y, &x) }
+
+func lock(p, q *S) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q.mu.Lock() // want "lock S.mu is acquired while holding S.mu, opposite"
+	defer q.mu.Unlock()
+}
+
+func Start(wg *sync.WaitGroup) { wg.Go(ab); wg.Go(ba) }
+`,
+		"group_methods": `
+import "sync"
+
+type S struct{ l, r T }
+
+type T struct{ mu sync.Mutex }
+
+func (s *S) lr() { lock(&s.l, &s.r) }
+func (s *S) rl() { lock(&s.r, &s.l) }
+
+func lock(p, q *T) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q.mu.Lock() // want "lock T.mu is acquired while holding T.mu, opposite"
+	defer q.mu.Unlock()
+}
+
+func Start(wg *sync.WaitGroup, s *S) { wg.Go(s.lr); wg.Go(s.rl) }
+`,
 	})
 }
