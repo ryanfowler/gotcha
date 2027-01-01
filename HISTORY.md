@@ -4170,3 +4170,6 @@ each analysis, or a real bug with a finding that was too low or missing.
   callee of a call through `func(m Mode)`. gotcha then assumed that unknown code calls it with each argument, and gave a wrong proof.
 - Accepted limit: gotcha does not compare two type assertions of one value, or two comparisons with a nil pointer in an interface. Such a finding is
   `likely`, also without an alias.
+- For `n+1 > limit`, the search asked for `n > limit-1` and did not know that a sum can be too large for its type. So `n+1 > math.MaxInt64` had a wrong
+  proof. The search now examines the numbers that start again at the other end of the type separately. Thus `n+1 == 0` for a `uint8` is proven.
+- Accepted limit: `n+1 < n` compares two values from the same data. This finding stays `likely`.

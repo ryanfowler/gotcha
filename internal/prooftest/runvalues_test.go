@@ -117,6 +117,22 @@ func handle(` + params + `) {
 `}
 }
 
+// sumCases have a condition about a sum with a constant, which can be too large or too small for its type.
+var sumCases = []pathCase{
+	noFinding(keepsLock("sumlargestint64", "", "int64", "math.MaxInt64", "v+1 > math.MaxInt64", "")),
+	noFinding(keepsLock("sumlargestint", "", "int", "math.MaxInt", "v+1 > math.MaxInt", "")),
+	noFinding(keepsLock("sumlargestuint64", "", "uint64", "math.MaxUint64", "v+1 > math.MaxUint64", "")),
+	noFinding(keepsLock("sumlargestuint8", "", "uint8", "255", "v+1 > 255", "")),
+	noFinding(keepsLock("sumsmallestint64", "", "int64", "math.MinInt64", "v-1 < math.MinInt64", "")),
+	noFinding(keepsLock("sumsmallestuint", "", "uint", "0", "v-1 < 0", "")),
+	keepsLock("sumusual", "deadlock", "int", "7", "v+1 > 5", ""),
+	keepsLock("sumusualuint8", "deadlock", "uint8", "7", "v+1 > 5", ""),
+	keepsLock("sumnext", "deadlock", "uint8", "255", "v+1 == 0", ""),
+	keepsLock("sumnextint64", "deadlock", "int64", "math.MaxInt64", "v+1 == math.MinInt64", ""),
+	keepsLock("sumbefore", "deadlock", "uint64", "0", "v-1 == math.MaxUint64", ""),
+	unproven(keepsLock("sumoverflow", "deadlock", "int", "math.MaxInt", "v+1 < v", "")),
+}
+
 // failureNames declares failure0, which has the error of failure1, and so on. Only the last one has its own error.
 func failureNames(n int) string {
 	var code strings.Builder
@@ -130,5 +146,5 @@ func failureNames(n int) string {
 // TestRunValues is TestPathsOccur for the values that one run can have.
 func TestRunValues(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(errorNameCases, aliasCases))
+	checkPaths(t, slices.Concat(errorNameCases, aliasCases, sumCases))
 }

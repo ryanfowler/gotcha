@@ -505,6 +505,39 @@ func (i interval) tests() []test {
 	return []test{{op: token.GEQ, value: i.low}, {op: token.LSS, value: i.end}}
 }
 
+// has reports whether one of the numbers fulfills all the tests. The value of each test is an integer.
+func (i interval) has(want []test) bool {
+	one := constant.MakeInt64(1)
+	var excluded []constant.Value
+	for _, t := range want {
+		n := constant.ToInt(t.value)
+		next := constant.BinaryOp(n, token.ADD, one)
+		switch t.op {
+		case token.NEQ:
+			if !slices.ContainsFunc(excluded, func(other constant.Value) bool { return constant.Compare(other, token.EQL, n) }) {
+				excluded = append(excluded, n)
+			}
+		case token.EQL:
+			i = *i.and(&interval{n, next})
+		case token.LSS:
+			i = *i.and(&interval{i.low, n})
+		case token.LEQ:
+			i = *i.and(&interval{i.low, next})
+		case token.GTR:
+			i = *i.and(&interval{next, i.end})
+		case token.GEQ:
+			i = *i.and(&interval{n, i.end})
+		}
+	}
+	count := constant.BinaryOp(i.end, token.SUB, i.low)
+	for _, n := range excluded {
+		if fits(n, i.tests()) == Possible {
+			count = constant.BinaryOp(count, token.SUB, one)
+		}
+	}
+	return constant.Sign(count) > 0
+}
+
 // limitsFor returns the tests for a number o for which some x in i fulfills x op o. There is no test if each o has such an x.
 func (i interval) limitsFor(op token.Token) []test {
 	atLeast, below := i.tests()[0], i.tests()[1]
@@ -571,21 +604,63 @@ func (s *sources) converted(x *ssa.Convert, from, to integerType, want []test) s
 		if found.can == Possible {
 			break
 		}
-		before := []test{part.is}
 		if from.bits > to.bits {
 			// The search does not calculate how often the conversion adds the change.
-			if s.value(x.X, before).can != Impossible {
+			if s.value(x.X, []test{part.is}).can != Impossible {
 				found = found.or(give(Unclear))
 			}
 			continue
 		}
-		for _, t := range want {
-			if t.value == nil || t.value.Kind() != constant.Int {
-				return give(Unclear)
-			}
-			before = append(before, test{op: t.op, value: constant.BinaryOp(t.value, token.SUB, part.change)})
+		before, ok := beforeChange(want, part.change)
+		if !ok {
+			return give(Unclear)
 		}
-		found = found.or(s.value(x.X, before))
+		found = found.or(s.value(x.X, append(before, part.is)))
+	}
+	return found
+}
+
+// beforeChange returns the tests of a number for the tests of the sum of the number and change. ok is false if a test is not about a number.
+func beforeChange(want []test, change constant.Value) (before []test, ok bool) {
+	for _, t := range want {
+		if t.value == nil || t.value.Kind() != constant.Int {
+			return nil, false
+		}
+		before = append(before, test{op: t.op, value: constant.BinaryOp(t.value, token.SUB, change)})
+	}
+	return before, true
+}
+
+// changed tells if the sum of an integer and the constant change can have such a value. If the sum is too large or too small for the type, it
+// starts again at the other end: for the largest uint8, n+1 is 0. Thus n+1 > 255 is never true.
+func (s *sources) changed(number ssa.Value, change constant.Value, want []test) source {
+	typ := s.r.integerOf(number.Type().Underlying().(*types.Basic))
+	all := typ.limits()
+	tooLarge, tooSmall := test{op: token.GEQ, value: constant.BinaryOp(all.end, token.SUB, change)}, test{op: token.LSS, value: constant.BinaryOp(all.low, token.SUB, change)}
+	found := give(Impossible)
+	for _, part := range []struct {
+		is     []test
+		change constant.Value
+	}{
+		{[]test{oppositeTest(tooLarge), oppositeTest(tooSmall)}, change},
+		{[]test{tooLarge}, constant.BinaryOp(change, token.SUB, powerOfTwo(typ.bits))},
+		{[]test{tooSmall}, constant.BinaryOp(change, token.ADD, powerOfTwo(typ.bits))},
+	} {
+		before, ok := beforeChange(want, part.change)
+		if !ok {
+			return give(Unclear)
+		}
+		for _, t := range part.is {
+			if all.has(append(slices.Clone(before), oppositeTest(t))) { // else each number of the other tests fulfills t
+				before = append(before, t)
+			}
+		}
+		if all.has(before) {
+			found = found.or(s.value(number, before))
+		}
+		if found.can == Possible {
+			break
+		}
 	}
 	return found
 }
@@ -899,14 +974,7 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		return s.comparison(x, yes)
 	case token.ADD, token.SUB:
 		if number, change, ok := changedNumber(x); ok && s.outside(number) {
-			before := slices.Clone(want) // the tests of the number before the change
-			for i, t := range want {
-				if t.value == nil || t.value.Kind() != constant.Int {
-					return give(Unclear)
-				}
-				before[i].value = constant.BinaryOp(t.value, token.SUB, change)
-			}
-			return s.value(number, before)
+			return s.changed(number, change, want)
 		}
 	case token.AND:
 		// Some number has exactly the bits of the constant, and a different one has none, or one more.
