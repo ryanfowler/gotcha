@@ -796,5 +796,5 @@ var falseFindings = []falseFinding{
 	{"locknew", "unchanged negated captured inner extracted copied helper", report.RuleSelfDeadlock, report.ConfidenceLikely},
 	{"lockagainembedded", "unchanged negated inner extracted copied package", report.RuleSelfDeadlock, report.ConfidenceLikely},
 	{"deferredresult", "unchanged negated captured inner extracted copied helper package value", report.RuleNilResultUse, report.ConfidenceLikely},
-	{"requestorder", "unchanged negated captured inner extracted copied helper pointer", report.RuleLockOrder, report.ConfidenceLikely},
+	{"requestorder", "captured inner", report.RuleLockOrder, report.ConfidenceLikely},
 }
