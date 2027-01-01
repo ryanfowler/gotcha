@@ -167,6 +167,60 @@ func StartLoop(c *exec.Cmd) error {
 	return nil
 }
 
+func LookTwice(a, b *exec.Cmd) { println(a.Path, b.Path) }
+
+// TryDown and TryUp call each other, and only TryDown starts the command.
+func TryDown(c *exec.Cmd, n int) {
+	if n == 0 {
+		c.Start()
+		return
+	}
+	TryUp(c, n-1)
+}
+
+func TryUp(c *exec.Cmd, n int) {
+	if n > 0 {
+		TryDown(c, n-1)
+	}
+}
+
+// PassUp comes before the function that starts the command.
+func PassUp(c *exec.Cmd, n int) {
+	if n > 0 {
+		PassDown(c, n-1)
+	}
+}
+
+func PassDown(c *exec.Cmd, n int) {
+	if n == 0 {
+		c.Start()
+		return
+	}
+	PassUp(c, n-1)
+}
+
+// StartAgain possibly gives the error of a second start, because StartBack calls it.
+func StartAgain(c *exec.Cmd, n int) error {
+	if n > 0 {
+		StartBack(c, n-1)
+	}
+	return c.Start()
+}
+
+func StartBack(c *exec.Cmd, n int) {
+	if n > 0 {
+		StartAgain(c, n-1)
+	}
+}
+
+func LookDown(c *exec.Cmd, n int) {
+	if n > 0 {
+		LookUp(c, n-1)
+	}
+}
+
+func LookUp(c *exec.Cmd, n int) { LookDown(c, n-1) }
+
 func Keep(f func() error) {}
 `,
 		"example.com/p/p.go": `package p
@@ -748,6 +802,24 @@ func BadGoStartDeferred(cmd *exec.Cmd) error {
 	return nil
 }
 
+func GoodReturnedLiteral(cmd *exec.Cmd) (func(), error) {
+	out, err := run.Begin(cmd)
+	if err != nil {
+		return nil, err
+	}
+	out.Read(nil)
+	return func() { cmd.Wait() }, nil
+}
+
+func BadReturnedLiteral(cmd *exec.Cmd) (func(), error) {
+	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
+	if err != nil {
+		return nil, err
+	}
+	out.Read(nil)
+	return func() { cmd.String() }, nil
+}
+
 // Only one of the returns gives the function that waits.
 func BadReturnedIf(cmd *exec.Cmd, give bool) (func() error, error) {
 	out, err := run.Begin(cmd) // want "the reader from Begin is not closed"
@@ -1116,6 +1188,192 @@ func GoodLookThenStart(cmd *exec.Cmd) error {
 	}
 	run.Look(cmd)
 	fmt.Println(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodLookTwice(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	run.LookTwice(cmd, cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodLiteralWithTwoNames(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	func(c *exec.Cmd) { println(c.Path); cmd.Wait() }(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadLiteralWithTwoNames(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	func(c *exec.Cmd) { println(c.Path); cmd.Start() }(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartTwoNames(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.RunThenStart(cmd, cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadTryDown(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.TryDown(cmd, 2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadTryUp(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.TryUp(cmd, 2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadPassDown(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.PassDown(cmd, 2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadPassUp(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	run.PassUp(cmd, 2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadStartAgain(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if err := run.StartAgain(cmd, 2); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func GoodLookDown(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd)
+	if err != nil {
+		return err
+	}
+	run.LookDown(cmd, 2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadLiteralsCallEachOther(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	var down, up func(n int)
+	down = func(n int) {
+		if n == 0 {
+			cmd.Start()
+			return
+		}
+		up(n - 1)
+	}
+	up = func(n int) {
+		if n > 0 {
+			down(n - 1)
+		}
+	}
+	down(0)
+	up(2)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out.Read(nil)
+	return cmd.Wait()
+}
+
+func BadLiteralAfterOther(cmd *exec.Cmd) error {
+	out, err := run.Output(cmd) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	var down, up func(n int)
+	down = func(n int) {
+		if n == 0 {
+			cmd.Start()
+			return
+		}
+		up(n - 1)
+	}
+	up = func(n int) {
+		if n > 0 {
+			down(n - 1)
+		}
+	}
+	if out == nil {
+		down(0)
+		return nil
+	}
+	up(2)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
