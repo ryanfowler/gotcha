@@ -150,9 +150,13 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		}
 	}
 	if initFn := ssapkg.Func("init"); initFn != nil {
+		callMethodsDirectly(initFn)
 		for _, lit := range initFn.AnonFuncs {
 			addAnons(lit)
 		}
+	}
+	for _, fn := range funcs {
+		callMethodsDirectly(fn)
 	}
 
 	// Dependency passes release types.Info after SSA construction. Keep

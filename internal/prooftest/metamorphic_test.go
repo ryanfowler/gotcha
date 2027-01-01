@@ -522,6 +522,8 @@ var callRewrites = []struct {
 			e.replace(call.Fun.Pos(), call.Fun.End(), name)
 		})
 	}},
+	// s.mu.Lock() becomes (*sync.Mutex).Lock(&s.mu).
+	{"expression", func(e *callEditor) { e.useMethodExpressions() }},
 	// s.mu.Lock() becomes call0 := &s.mu; call0.Lock().
 	{"pointer", func(e *callEditor) {
 		e.eachCallStatement(func(s ast.Stmt, call *ast.CallExpr, name string) {
@@ -729,6 +731,49 @@ func (e *callEditor) wrapCalls() {
 				first += ", "
 			}
 			e.replace(call.Fun.Pos(), call.Lparen+1, name+"("+first)
+			return true
+		})
+	})
+}
+
+// useMethodExpressions replaces each call of a method with a call of a method expression. It does not change a call of a promoted
+// method or of an interface method: gotcha does not follow their method expressions.
+func (e *callEditor) useMethodExpressions() {
+	eachFunc(e.pkg.Syntax[0], func(decl *ast.FuncDecl) {
+		ast.Inspect(decl, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			fn := e.callee(call)
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if fn == nil || !ok {
+				return true
+			}
+			selection := e.pkg.TypesInfo.Selections[sel]
+			if selection == nil || len(selection.Index()) != 1 || types.IsInterface(selection.Recv()) {
+				return true
+			}
+			recv := fn.Signature().Recv().Type()
+			_, wantsPointer := recv.(*types.Pointer)
+			_, hasPointer := selection.Recv().Underlying().(*types.Pointer)
+			operand := e.source(sel.X)
+			switch {
+			case wantsPointer && !hasPointer:
+				operand = "&" + operand
+			case !wantsPointer && hasPointer:
+				operand = "*" + operand
+			}
+			if len(call.Args) > 0 {
+				operand += ", "
+			}
+			typ := types.TypeString(recv, func(pkg *types.Package) string {
+				if pkg == e.pkg.Types {
+					return ""
+				}
+				return pkg.Name()
+			})
+			e.replace(call.Fun.Pos(), call.Lparen+1, "("+typ+")."+sel.Sel.Name+"("+operand)
 			return true
 		})
 	})
