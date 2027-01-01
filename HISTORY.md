@@ -3262,6 +3262,8 @@ goroutine runs the deferred calls, so the finding then stays `proven`.
 
 - Accepted limit: the rules do not examine which error the call in the literal gets. A use after `must(other)`, or after a function that ends the
   program only in a strict mode, has no finding.
+- Accepted limit: the rules do not examine why a call after the `defer` statement ends the process. So a real finding also gets the assumption if an
+  unrelated branch there has `log.Fatal`, or if the function later defers a call that panics.
 - Rejected: a search for the error in the arguments of the call, and for each way through the called function. It kept these findings, but it needed
   about 130 more lines, and consul, moby, and prometheus have no example.
 
