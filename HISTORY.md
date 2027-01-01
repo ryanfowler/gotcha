@@ -3493,3 +3493,13 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## Values that a run does not have
+
+A scan of the search for runs found three wrong proofs. Each of them gave a condition a value that the code does not give.
+
+**A store through a different pointer.** After `touch(&skip)`, the store `*other = true` can change `skip`. The search took it as a sure assignment,
+so `skip` was true. With a pointer to a different type, the analysis of the package stopped with a panic. Now only a store to the variable itself is
+an assignment. After a different store, the value is unknown, and the finding has an assumption.
+
+- Accepted limit: if a function gives back the address that it gets, as in `p := same(&skip)`, a real defect after `*p = true` is only `likely`.

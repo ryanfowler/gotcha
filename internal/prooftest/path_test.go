@@ -11019,7 +11019,7 @@ func (r *pathRuns) falseProofs(t *testing.T, name string) {
 // must be a defect that occurs. A case without a defect must have no proof.
 func TestPathsOccur(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases, possibleCases, textCases(), enteredCases(), dependCases, tickerCases, cannotFailCases))
+	checkPaths(t, slices.Concat(pathCases, failureCases, successCases, dataCases, possibleCases, textCases(), enteredCases(), dependCases, tickerCases, cannotFailCases, otherPointerCases))
 }
 
 func checkPaths(t *testing.T, cases []pathCase) {
