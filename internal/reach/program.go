@@ -396,10 +396,12 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	}
 	// Promote cross-package static async calls whose target waits in a loop
 	// (recorded in another package's Summary.Loops) into goroutine entries.
-	loopFrames := make(map[string][][]root)
+	// One function can start the goroutine in more than one branch.
+	type start struct{ in, fn, sides string }
+	loopFrames := make(map[start][][]root)
 	for _, e := range p.entries {
 		if e.Loop {
-			k := e.In + "\x00" + e.Func
+			k := start{e.In, e.Func, e.Sides}
 			loopFrames[k] = append(loopFrames[k], e.Frame)
 		}
 	}
@@ -408,12 +410,14 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			if !c.Async || c.Dead || c.Iface != "" || c.Callee == "" || !p.loops[c.Callee] {
 				continue
 			}
-			k := c.Caller + "\x00" + c.Callee
+			k := start{c.Caller, c.Callee, c.Sides}
 			if slices.ContainsFunc(loopFrames[k], func(f []root) bool { return slices.Equal(f, c.Frame) }) {
 				continue
 			}
 			loopFrames[k] = append(loopFrames[k], c.Frame)
-			p.entries = append(p.entries, entry{Func: c.Callee, Frame: c.Frame, In: c.Caller, Loop: true, Doubt: c.Doubt, Open: c.Open})
+			e := c.entry(c.Callee, c.Frame)
+			e.Loop = true
+			p.entries = append(p.entries, e)
 		}
 	}
 	for _, e := range p.entries {
