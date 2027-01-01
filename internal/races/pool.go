@@ -162,7 +162,9 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 		if engine.Excluded(p.instr.Block()) {
 			continue
 		}
-		aliases := collectPoolAliases(fn, p.val)
+		memory := newPoolMemory(fn, p.val)
+		aliases := memory.all()
+		var used map[ssa.Value]bool // the aliases that the code does not own after Put; few functions need them
 		reportedForPut := false
 		for _, b := range fn.Blocks {
 			if reportedForPut {
@@ -179,7 +181,14 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 				if kind == "" {
 					continue
 				}
-				if isDetachedPoolUse(instr, p.val, p.instr) {
+				if used == nil {
+					used = memory.usedAt([]ssa.Instruction{p.instr})
+				}
+				usedKind, usedPos := c.poolUseKind(instr, used, p.val, wrappers, retSlots)
+				if usedKind != "" {
+					kind, pos = usedKind, usedPos
+				}
+				if usedKind == "" || isDetachedPoolUse(instr, p.val, p.instr) {
 					if !pos.IsValid() {
 						pos = instr.Pos()
 					}
@@ -233,7 +242,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 		if engine.Excluded(d.instr.Block()) {
 			continue
 		}
-		retAliases := collectPoolAliases(fn, d.val)
+		memory := newPoolMemory(fn, d.val)
 		reportedRetPos := make(map[token.Pos]bool)
 		emitDeferReturn := func(at ssa.Instruction, pos token.Pos) {
 			if !pos.IsValid() {
@@ -265,10 +274,10 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 				}
 				for _, res := range ret.Results {
 					if engine.Dominates(d.instr, ret) {
-						if isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {
+						if isReturnedPoolAlias(res, memory, ret, d.fieldDetached) {
 							emitDeferReturn(ret, ret.Pos())
 							continue
-						} else if retAliases[res] {
+						} else if memory.has(res) {
 							c.traceAt(ret.Pos(), "pool-use-after-put: silent (detached or caller-owned slice)")
 						}
 					}
@@ -297,9 +306,9 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 						if !pos.IsValid() {
 							pos = ret.Pos()
 						}
-						if isReturnedPoolAlias(st.Val, d.val, retAliases, ret, d.fieldDetached) {
+						if isReturnedPoolAlias(st.Val, memory, ret, d.fieldDetached) {
 							emitDeferReturn(st, pos)
-						} else if retAliases[st.Val] {
+						} else if memory.has(st.Val) {
 							c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 						}
 					}

@@ -42,10 +42,10 @@ type failedSend struct {
 // on a path on which a request with this buffer failed.
 func (c *checker) checkFailedRequests(fn *ssa.Function, puts []poolPutSite) {
 	for _, p := range puts {
-		if p.fieldDetached || wholeStructDetachedBeforePut(p.val, p.instr) {
+		if p.fieldDetached {
 			continue
 		}
-		for _, send := range c.failedSends(fn, bodyAliases(fn, p.val), 0) {
+		for _, send := range c.failedSends(fn, bodyAliases(fn, p.val, p.ends(fn)...), 0) {
 			if !putsAfter(fn, p, send) {
 				continue
 			}
@@ -271,13 +271,13 @@ func returnsError(fn *ssa.Function, send failedSend) bool {
 	return false
 }
 
-// bodyAliases is like collectPoolAliases. It also follows a byte slice in a
+// bodyAliases is like poolMemory.usedAt. It also follows a byte slice in a
 // field of the pooled object, if fn changes the field only to reuse the memory,
 // as in
 //
 //	bb.B = encode(bb.B[:0], data)
-func bodyAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
-	aliases := collectPoolAliases(fn, root)
+func bodyAliases(fn *ssa.Function, root ssa.Value, ends ...ssa.Instruction) map[ssa.Value]bool {
+	aliases := newPoolMemory(fn, root).usedAt(ends)
 	for v := range maps.Clone(aliases) {
 		fa, ok := v.(*ssa.FieldAddr)
 		if !ok || !isByteSlice(fa.Type().Underlying().(*types.Pointer).Elem()) || !reusesField(fn, fa, aliases) {
@@ -285,7 +285,7 @@ func bodyAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 		}
 		for _, use := range *fa.Referrers() {
 			if load, ok := use.(*ssa.UnOp); ok && load.Op == token.MUL {
-				maps.Copy(aliases, collectPoolAliases(fn, load))
+				maps.Copy(aliases, newPoolMemory(fn, load).all())
 			}
 		}
 	}

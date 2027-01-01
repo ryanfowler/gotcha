@@ -208,6 +208,19 @@ func (c *Client) SendsClone() error {
 	return c.send(b.B)
 }
 
+// The buffer gives its memory to the request.
+func GivesMemory(client *http.Client, url string) error {
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	body := bytes.NewReader(buf.Bytes())
+	*buf = bytes.Buffer{}
+	resp, err := client.Post(url, "text/plain", body)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 // The error comes before the buffer is in a request.
 func FailsEarly(client *http.Client, url string) error {
 	buf := bufPool.Get().(*bytes.Buffer)

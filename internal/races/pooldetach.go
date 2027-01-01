@@ -127,18 +127,18 @@ func reusesBacking(v ssa.Value, isArg func(ssa.Value) bool, seen map[ssa.Value]b
 	return false
 }
 
-// wholeStructDetachedBeforePut reports whether root (e.g. *bytes.Buffer) is
-// overwritten as a whole struct (*buf = bytes.Buffer{}) dominating putInstr.
-func wholeStructDetachedBeforePut(root ssa.Value, putInstr ssa.Instruction) bool {
-	if root == nil || root.Referrers() == nil {
-		return false
-	}
-	for _, ref := range *root.Referrers() {
-		if st, ok := ref.(*ssa.Store); ok && st.Addr == root && engine.Dominates(st, putInstr) {
+// isPartOf reports whether the address part is that of the variable whole, or of a field in it.
+func isPartOf(part, whole ssa.Value) bool {
+	for {
+		if engine.SameAddress(engine.Origin(part), engine.Origin(whole)) {
 			return true
 		}
+		field, ok := part.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		part = field.X
 	}
-	return false
 }
 
 // isDetachedPoolUse reports whether every pooled alias operand of instr comes

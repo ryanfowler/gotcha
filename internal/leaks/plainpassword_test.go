@@ -65,6 +65,90 @@ func BadCompare(r *http.Request) bool {
 	return find(body.Name).Password == body.Password // want "the code compares the stored password with the field Password of the request"
 }
 
+func GoodLocal(r *http.Request) bool {
+	var u User
+	if r.Method == http.MethodPost {
+		u.Password = r.FormValue("password")
+	} else {
+		u.Password = r.URL.Query().Get("password")
+	}
+	return u.Password != r.FormValue("confirm_password")
+}
+
+func GoodLiteral(r *http.Request) bool {
+	u := &User{Password: r.FormValue("password")}
+	return u.Password != r.FormValue("confirm_password")
+}
+
+func GoodPrinted(r *http.Request) bool {
+	u := User{Password: r.FormValue("password")}
+	if u.Password != r.FormValue("confirm_password") {
+		return false
+	}
+	save(&u)
+	return true
+}
+
+func save(u *User) {}
+
+func BadScan(db *sql.DB, r *http.Request) bool {
+	var u User
+	u.Password = r.FormValue("password")
+	db.QueryRow("SELECT id, password FROM users WHERE id = 1").Scan(&u.ID, &u.Password)
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadGet(db getter, r *http.Request) bool {
+	var u User
+	u.ID = 1
+	db.Get(&u, "SELECT * FROM users")
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadRow(r *http.Request) bool {
+	var u User
+	u = *find("a")
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadCopiedRow(r *http.Request) bool {
+	u := User{ID: 1, Password: find("a").Password}
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadSwapped(r *http.Request) bool {
+	a, b := *find("a"), *find("b")
+	a, b = b, a
+	ok := a.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+	save(&a)
+	save(&b)
+	return ok
+}
+
+func BadClosure(db getter, r *http.Request) bool {
+	var u User
+	func() { db.Get(&u, "SELECT * FROM users") }()
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadPointer(db getter, r *http.Request) bool {
+	u := new(User)
+	db.Get(u, "SELECT * FROM users")
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func BadMethod(db getter, r *http.Request) bool {
+	var u User
+	u.load(db)
+	return u.Password == r.FormValue("password") // want "the code compares the stored password with the text that FormValue gives"
+}
+
+func (u *User) load(db getter) { db.Get(u, "SELECT * FROM users") }
+
+type getter interface {
+	Get(dest any, query string, args ...any) error
+}
+
 func GoodCompare(r *http.Request, config *Config) bool {
 	var body Login
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

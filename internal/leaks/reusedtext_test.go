@@ -85,6 +85,67 @@ func copiesLate(c *fiber.Ctx) error {
 	return nil
 }
 
+func replacesOnePath(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if c.Query("copy") != "" {
+		id = strings.Clone(id)
+	}
+	go func() { save(id) }() // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
+func replacesInLoop(c *fiber.Ctx) error {
+	var id string
+	for range 2 {
+		go func() { save(id) }() // want "a goroutine keeps the result of c.Params"
+		id = "none"
+		id = c.Params("id")
+	}
+	return nil
+}
+
+func storesOnePath(c *fiber.Ctx) error {
+	id := "none"
+	if c.Query("fast") != "" {
+		id = c.Params("id")
+	}
+	go func() { save(id) }() // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
+func storesField(c *fiber.Ctx) error {
+	var user User
+	user.ID = c.Params("id")
+	user.Count = 1
+	go func() { saveAll(&user) }() // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
+func storesInClosure(c *fiber.Ctx) error {
+	var id string
+	set := func() { id = c.Params("id") }
+	set()
+	go func() { save(id) }()
+	return nil
+}
+
+func copiesValue(c *fiber.Ctx) error {
+	id := c.Params("id")
+	old := id
+	id = strings.Clone(id)
+	go func() { save(id) }()
+	go save(old) // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
+func storesLater(c *fiber.Ctx) error {
+	user := User{ID: "none"}
+	users["x"] = user
+	go func() { saveAll(&user) }() // want "a goroutine keeps the result of c.Params"
+	user.ID = c.Params("id")
+	return nil
+}
+
 func removesOther(c *fiber.Ctx) error {
 	names := map[string]User{}
 	delete(names, "x")
@@ -130,6 +191,62 @@ func replaces(c *fiber.Ctx) error {
 	}
 	id = strings.Clone(id)
 	go func() { save(id) }()
+	return nil
+}
+
+func replacesAfterReturn(c *fiber.Ctx) error {
+	var id string
+	if c.Params("fast") != "" {
+		id = c.Params("id")
+		return c.SendString(id)
+	}
+	id = "anonymous"
+	go func() { save(id) }()
+	return nil
+}
+
+func replacesEachPath(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if c.Query("copy") != "" {
+		id = strings.Clone(id)
+	} else {
+		id = "none"
+	}
+	go func() { save(id) }()
+	return nil
+}
+
+func replacesStruct(c *fiber.Ctx) error {
+	var user User
+	user.ID = c.Params("id")
+	user = User{ID: "none"}
+	go func() { saveAll(&user) }()
+	return nil
+}
+
+func replacesArray(c *fiber.Ctx) error {
+	var ids [2]string
+	ids[0] = c.Params("id")
+	ids = [2]string{}
+	go func() { save(ids[0]) }()
+	return nil
+}
+
+func replacesElement(c *fiber.Ctx) error {
+	var ids [2]string
+	ids[0] = c.Params("id")
+	ids[1] = "none"
+	go func() { save(ids[0]) }() // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
+func replacesField(c *fiber.Ctx) error {
+	var user User
+	if c.Query("fast") != "" {
+		user.ID = c.Params("id")
+		return c.SendString(user.ID)
+	}
+	go func() { saveAll(&user) }()
 	return nil
 }
 

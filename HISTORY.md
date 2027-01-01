@@ -3218,6 +3218,27 @@ section is in gotcha.
     request. Also, a command that is only an example for a library does not show how other programs use the library.
   - The conditions were chosen on these findings, so new projects would probably give a worse result. No new project was read.
 
+## Values that the code replaces
+
+A scan found three wrong findings. In each one, the code replaces a value before the event of the finding.
+
+- `pool-use-after-put` had a false proof for `out := buf.Bytes(); *buf = bytes.Buffer{}; pool.Put(buf); return out`. The memory belongs to `out` after
+  the second statement. Only the check for goroutines and channels knew this, and it accepted a replacement before `Bytes()` too. All the checks of
+  pools now ask one question: does each path from the read to `Put` replace the object? For a deferred `Put`, the path goes to the return. A new value
+  counts only if it surely has different memory, such as a zero value, a new slice or a clone. The value of a helper does not count. Two kinds of real bugs are now visible: a replacement before the
+  read, and a goroutine that gets the object and not only its memory.
+- `reused-request-text` used a text that cannot get to the goroutine, because the function returns after the store. A store now counts only if a path
+  leads from it to the event without a second store to the same variable, or to the struct that contains it. A later store counts if the event keeps
+  the address of the variable. A copy has the value from the time of the copy. The other rules for reused memory have no such error.
+- `plain-password` reported a form that fills a local struct with a tag for a database, and then compares the two inputs. No database is read there. A
+  local struct now has a stored password only if it can get a different value than a constant or a text of the request, or if other code gets its
+  address before the comparison. `weak-password-hash` uses the same question.
+
+Accepted limits:
+
+- The question does not follow a helper that replaces the object, or a separate deferred function that replaces it. The finding stays there.
+- A method of the struct, such as `u.Validate()`, before the comparison of the passwords keeps the finding, because it can also read a row.
+
 ## Errors in the rules for the texts of a request
 
 A scan found five errors, and each now has a test.

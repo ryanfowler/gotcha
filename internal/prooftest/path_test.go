@@ -5200,6 +5200,87 @@ func count(mode string) int {
 	return 0
 }
 `},
+	{name: "bufferreplaced", code: `
+var pool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func demo() {
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			for range 1000 {
+				if string(text()) != "text" {
+					panic("the memory changed")
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func text() []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	buf.WriteString("text")
+	out := buf.Bytes()
+	*buf = bytes.Buffer{}
+	pool.Put(buf)
+	return out
+}
+`},
+	{name: "bufferreplacedlater", code: `
+var pool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func demo() {
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			for range 1000 {
+				if string(text()) != "text" {
+					panic("the memory changed")
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func text() []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	defer pool.Put(buf)
+	buf.WriteString("text")
+	out := buf.Bytes()
+	*buf = bytes.Buffer{}
+	return out
+}
+`},
+	{name: "bufferreplacedonepath", rule: report.RulePoolUseAfterPut, shows: "race", code: `
+var pool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func demo() {
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			for n := range 1000 {
+				if string(text(n)) != "text" {
+					return // a race changed the memory
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func text(n int) []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("text")
+	out := buf.Bytes()
+	if n < 500 {
+		*buf = bytes.Buffer{}
+	}
+	pool.Put(buf)
+	return out
+}
+`},
 	{name: "addingoroutine", rule: report.RuleWGAddInGoroutine, shows: "early", code: `
 func demo() { run(make(chan int, 1)) }
 

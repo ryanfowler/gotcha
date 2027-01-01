@@ -15,6 +15,20 @@ type poolPutSite struct {
 	fieldDetached bool // deferred closure detaches a slice field before Put
 }
 
+// ends returns the instructions at which the object goes back to the pool: the call of Put, or each return that can run the
+// deferred Put.
+func (p poolPutSite) ends(fn *ssa.Function) (ends []ssa.Instruction) {
+	if _, deferred := p.instr.(*ssa.Defer); !deferred {
+		return []ssa.Instruction{p.instr}
+	}
+	for _, ret := range returnsOf(fn) {
+		if engine.Reaches(p.instr, ret, neverStop, nil) {
+			ends = append(ends, ret)
+		}
+	}
+	return ends
+}
+
 type deferPutRoot struct {
 	val           ssa.Value
 	fieldDetached bool
