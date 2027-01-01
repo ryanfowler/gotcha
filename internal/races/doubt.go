@@ -25,16 +25,21 @@ type accessStep struct {
 	inner *accessStep     // the step in the called function, or nil
 	// starts is true for the start of a goroutine. A wait before it has no effect on a race.
 	starts bool
+	// given is an argument of the call to that must not be nil, or nil. The function of another package then makes the access.
+	given ssa.Value
+	to    ssa.CallInstruction
 }
 
 // doubtOf returns the doubt that the steps of an access run, or nil. The innermost one counts, but dead code comes first.
 func (c *checker) doubtOf(step *accessStep) *doubt {
-	if step == nil || c.outcomes == nil {
+	if step == nil {
 		return nil
 	}
 	inner := c.doubtOf(step.inner)
 	switch {
 	case inner == neverRuns:
+		return inner
+	case step.given != nil && c.outcomes.CanBeNonNil(step.given, step.to):
 		return inner
 	case step.at == nil:
 		return cmp.Or(inner, &doubt{})
@@ -175,9 +180,6 @@ var otherState = &doubt{}
 //
 // repeats is true for the handlers of requests: an earlier request can store the value.
 func (c *checker) doubtOfState(fn *ssa.Function, repeats bool, sides ...*accessStep) *doubt {
-	if c.outcomes == nil {
-		return nil
-	}
 	var steps []*accessStep
 	var known []engine.FieldTests
 	// Two goroutines of a loop have different values for a variable of the iteration.
@@ -290,9 +292,6 @@ func runs(instr, store ssa.Instruction, depth int) bool {
 // doubtOfSteps returns the doubt that a run of the function does start and then other, or nil. If anyOrder is true, or if
 // other is a defer statement, other can also be the first step. other leads to an access of the memory at loc.
 func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc engine.Location) *doubt {
-	if c.outcomes == nil {
-		return nil
-	}
 	if c.needsSet(other) {
 		return neverRuns
 	}
@@ -349,18 +348,12 @@ func doubtOfRepeat(start ssa.Instruction) (d *doubt) {
 
 // doubtOfClaim returns the assumption with which a run makes the access instr of a claim, or "".
 func (c *checker) doubtOfClaim(instr ssa.Instruction) string {
-	if c.outcomes == nil {
-		return ""
-	}
 	text, _ := c.outcomes.DoubtAt(instr)
 	return text
 }
 
 // isDead reports whether no run makes the access instr.
 func (c *checker) isDead(instr ssa.Instruction) bool {
-	if c.outcomes == nil {
-		return false
-	}
 	_, found := c.outcomes.DoubtAt(instr)
 	return !found
 }

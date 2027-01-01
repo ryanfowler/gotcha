@@ -13,8 +13,10 @@ import (
 // guard is a condition that has one known result whenever an instruction
 // runs, because the instruction is in one branch of an if statement.
 type guard struct {
-	cond  ssa.Value
-	holds bool
+	branch *ssa.If
+	cond   ssa.Value // without the ! operators of the branch
+	holds  bool
+	taken  bool // the result of the branch itself
 	// loop is true if the condition only decides whether a loop that
 	// contains the instruction goes on.
 	loop bool
@@ -29,7 +31,7 @@ func visitGuards(instr ssa.Instruction, yield func(guard) bool) {
 	var after func(ssa.Instruction) bool // see engine.After
 	engine.VisitConditions(instr, func(branch *ssa.If, holds bool) bool {
 		pred := branch.Block()
-		g := guard{cond: branch.Cond, holds: holds}
+		g := guard{branch: branch, cond: branch.Cond, holds: holds, taken: holds}
 		for _, p := range pred.Preds {
 			if pred.Dominates(p) {
 				g.loop = true

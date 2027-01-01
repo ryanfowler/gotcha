@@ -123,7 +123,7 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 	cfg.IfSupported = maps.Clone(cfg.IfSupported)
 	requires := []*analysis.Analyzer{report.MetaAnalyzer, syntaxAnalyzer, engine.Analyzer, lockset.Analyzer, outcome.Analyzer}
 	if cfg.FactsOnly {
-		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer}
+		requires = []*analysis.Analyzer{engine.Analyzer, lockset.AccessAnalyzer, outcome.Analyzer}
 	}
 	return &analysis.Analyzer{
 		Name:       "gotcharaces",
@@ -143,11 +143,12 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			}
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			c := &checker{
-				pass:   pass,
-				cfg:    cfg,
-				prog:   prog,
-				locks:  make(map[*ssa.Function]*lockset.FuncAccesses),
-				orders: newOrders(pass, prog),
+				pass:     pass,
+				cfg:      cfg,
+				prog:     prog,
+				locks:    make(map[*ssa.Function]*lockset.FuncAccesses),
+				orders:   newOrders(pass, prog),
+				outcomes: pass.ResultOf[outcome.Analyzer].(*outcome.Results),
 				summaryState: summaryState{
 					flows:       make(map[*ssa.Function]*flow),
 					summaries:   make(map[summaryKey]*summary),
@@ -174,7 +175,6 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 				}
 			} else {
 				c.syntax = pass.ResultOf[syntaxAnalyzer].(*syntaxMeta)
-				c.outcomes = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 				c.infos = make(map[*ssa.Function]*lockset.FuncInfo)
 				locks := pass.ResultOf[lockset.Analyzer].(*lockset.Result)
 				c.foreignLocks = locks.ForeignSummaries
@@ -255,7 +255,7 @@ type checker struct {
 	// foreignLocks has the lock summaries of the functions of other packages that the package calls.
 	foreignLocks map[*types.Func]*facts.LockSummary
 	orders       *orders
-	outcomes     *outcome.Results // nil if the pass makes only facts
+	outcomes     *outcome.Results
 	// setters holds the functions that give each field a value; see setElsewhere. It is nil before the first use.
 	setters map[engine.FieldKey][]*ssa.Function
 

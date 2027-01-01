@@ -2,6 +2,7 @@ package facts
 
 import (
 	"fmt"
+	"go/token"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
@@ -115,9 +116,12 @@ type RaceSpawn struct {
 // parameter or struct-field callback (synchronously or asynchronously in a
 // new goroutine).
 type RaceCallback struct {
-	ParamIdx    int
-	Field       string
-	Async       bool
+	ParamIdx int
+	Field    string
+	Async    bool
+	// Needs are the conditions on the parameters with which the function runs the callback. Conditional is true if it has a different
+	// condition too, and a caller possibly makes it false.
+	Needs       []RaceNeed
 	Conditional bool
 	// Starts and Leaves are about the start of the new goroutine, as in RaceSpawn. Only an asynchronous callback has them.
 	Starts uint16
@@ -135,6 +139,16 @@ type RaceCallback struct {
 	Locks            []RaceLock
 	UnknownLock      bool
 	UnknownExclusive bool
+}
+
+// RaceNeed compares a parameter with a constant: an integer, a bool with the value 0 or 1, or nil with the value 0. If Called is true, the
+// condition is about the result of the function in the parameter, or of the method Err of the context in it. Holds is the necessary result of the comparison.
+type RaceNeed struct {
+	Param  int
+	Called bool
+	Op     token.Token
+	Value  int64
+	Holds  bool
 }
 
 // AtomicFields is the exported package fact listing exported struct fields

@@ -40,6 +40,25 @@ func (r *Results) CouldFail(call *ssa.Call) bool {
 	return s.possiblyFails(call) && !s.isRestricted(call) && s.passable(call).can == Possible
 }
 
+// SucceedsForAll reports whether some run of the call gives no error, whatever arguments the function around the call gets.
+func (r *Results) SucceedsForAll(call *ssa.Call) bool {
+	return r.failures.search(call.Parent(), false).canSucceed(&call.Call)
+}
+
+// CanBeNonNil reports whether some run gives v, an argument of the call at, a value that is not nil.
+func (r *Results) CanBeNonNil(v ssa.Value, at ssa.CallInstruction) bool {
+	s := r.sourcesFor(at.Parent())
+	return s.valueOfHeld(held{v, at, s.calls}, []test{{op: token.NEQ}}).can == Possible
+}
+
+// Compares reports whether the comparison x op k has the result holds. k is nil for the constant nil.
+func Compares(x *ssa.Const, op token.Token, k constant.Value, holds bool) bool {
+	if !holds {
+		op = negated[op]
+	}
+	return fits(x.Value, []test{{op: op, value: k}}) == Possible
+}
+
 // maxPossibleLevel is maxLevel for the questions of this file, which are rare.
 const maxPossibleLevel = maxLevel + 2
 

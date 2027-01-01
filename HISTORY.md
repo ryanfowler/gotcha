@@ -3886,6 +3886,30 @@ one of them, or a value that is not a constant. A status below 200 is no such ca
 A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
 still counts as one that tells nothing about the body.
 
+## The conditions around a callback of a different package
+
+`goroutine-race` proved a race for a callback that never runs: `lib.Run(false, func() { x = 1 })`, if `Run` returns for `false` before it starts the
+callback. The fact about `Run` told only that it starts a goroutine. The same was true for `lib.Check(func() bool { return false }, fn)`.
+
+The fact now has each condition that compares a parameter, or the result of a callback, with a constant. The caller compares them with its arguments:
+
+- If one of them is false, the callback does not run, and there is no finding.
+- If all of them are true, the race stays proven.
+- If the caller does not know one of them, the race is likely.
+
+An argument that is possibly not nil is sufficient for a condition such as `p != nil`, because a caller usually gives a value.
+
+A check of an error before the callback keeps the proof if the call can succeed for all arguments, as `os.MkdirAll` can. All other conditions make the
+race likely: a field of an argument, a part of `a || b`, or a helper that refuses some arguments. gotcha does not know what the caller did with them.
+
+On packages of Kubernetes, moby, consul, and syncthing, with their tests, no finding changed.
+
+Known gaps:
+
+- A race is likely, and not silent, if a helper before the callback always fails, or if the code around the call already excludes the argument.
+- A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
+- A function of the same package that gets a callback such as `func() bool { return false }` still has a wrong proof.
+
 ## The order around a callback of a different package
 
 Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
