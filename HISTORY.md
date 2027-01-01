@@ -3493,3 +3493,17 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## Three wrong proofs of the unsafe rules
+
+- `unsafe-align` had a proof for a cast of `&buf[i]` to a type with pointers, although each `i` was a multiple of 16. An index that the code shows as a
+  multiple now gives no finding. The finding for each other index that is not constant and that lowers the alignment is `likely`. The type of an array
+  of bytes gives the alignment 1, so a cast of its address is still `proven`.
+- `readonly-mutation` had a proof for `append(b[:len(b)], '!')`, where `b` has the memory of a string. The slice is full, so `append` makes a new array.
+  Now a proof needs a constant length and a constant capacity. If they are not known, the finding is `likely`.
+- `atomic-align-32` had a proof for a call in `if bits.UintSize == 64 { ... }`, which never runs on a 32-bit platform. If a constant condition is around
+  each call, or returns before it, the finding is now `likely`. A variable with the result of the condition, and a helper, are known gaps.
+
+Rejected: a larger version found a value of the index that misaligns the address, followed lengths through helpers, and used the constants of the
+32-bit type check to find the calls that never run. It kept more exact proofs and removed more findings, but it needed about 860 more lines. No finding
+of a real project changed.
