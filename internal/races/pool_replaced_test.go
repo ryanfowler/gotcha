@@ -191,6 +191,62 @@ func BadSameMemory() []byte {
 	return out // want "is returned here after being put into sync.Pool"
 }
 
+func makeBuf(b []byte) *bytes.Buffer { return bytes.NewBuffer(b) }
+
+func BadHelper() []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	out := buf.Bytes()
+	*buf = *makeBuf(out[:0])
+	pool.Put(buf)
+	return out // want "is returned here after being put into sync.Pool"
+}
+
+func BadLocal() []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	out := buf.Bytes()
+	var next bytes.Buffer
+	next = *bytes.NewBuffer(out[:0])
+	next.WriteByte('a')
+	*buf = next
+	pool.Put(buf)
+	return out // want "is returned here after being put into sync.Pool"
+}
+
+func BadFilled(fill func(*bytes.Buffer, []byte)) []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	out := buf.Bytes()
+	next := new(bytes.Buffer)
+	fill(next, out)
+	*buf = *next
+	pool.Put(buf)
+	return out // want "is returned here after being put into sync.Pool"
+}
+
+func SafeFresh(n int) []byte {
+	buf := pool.Get().(*bytes.Buffer)
+	defer pool.Put(buf)
+	out := buf.Bytes()
+	switch n {
+	case 0:
+		*buf = *new(bytes.Buffer)
+	case 1:
+		*buf = *bytes.NewBuffer(bytes.Clone(out))
+	case 2:
+		*buf = *bytes.NewBufferString(string(out))
+	case 3:
+		*buf = *bytes.NewBuffer(append([]byte(nil), out...))
+	case 4:
+		next := bytes.NewBuffer(make([]byte, 0, n))
+		next.Write(out)
+		*buf = *next
+	default:
+		var next bytes.Buffer
+		next.Grow(n)
+		*buf = next
+	}
+	return out
+}
+
 func BadRestored() []byte {
 	buf := pool.Get().(*bytes.Buffer)
 	old := *buf

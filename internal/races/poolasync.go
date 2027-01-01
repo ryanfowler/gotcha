@@ -21,7 +21,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 	allPuts := make([]poolPutSite, 0, len(directPuts)+len(deferPuts))
 	allPuts = append(allPuts, directPuts...)
 	allPuts = append(allPuts, deferPuts...)
-	if len(allPuts) == 0 {
+	if len(allPuts) == 0 || !engine.AnyInstr(fn, startsHandoff) {
 		return
 	}
 
@@ -38,7 +38,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 		if p.fieldDetached || engine.Excluded(p.instr.Block()) {
 			continue
 		}
-		aliases := collectPoolAliases(fn, p.val, p.ends(fn)...)
+		aliases := newPoolMemory(fn, p.val).usedAt(p.ends(fn))
 		_, isDefer := p.instr.(*ssa.Defer)
 
 		// Stop reachability at reacquisition of p.val (e.g. next loop iteration
@@ -222,6 +222,15 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 			}
 		}
 	}
+}
+
+// startsHandoff reports whether instr can give a value to a different goroutine.
+func startsHandoff(instr ssa.Instruction) bool {
+	switch instr.(type) {
+	case *ssa.Send, *ssa.Select, *ssa.Go:
+		return true
+	}
+	return false
 }
 
 // oppositeGuards reports whether first and later require opposite outcomes of the same non-loop condition.

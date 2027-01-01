@@ -3225,7 +3225,7 @@ A scan found three wrong findings. In each one, the code replaces a value before
 - `pool-use-after-put` had a false proof for `out := buf.Bytes(); *buf = bytes.Buffer{}; pool.Put(buf); return out`. The memory belongs to `out` after
   the second statement. Only the check for goroutines and channels knew this, and it accepted a replacement before `Bytes()` too. All the checks of
   pools now ask one question: does each path from the read to `Put` replace the object? For a deferred `Put`, the path goes to the return. A new value
-  with the old memory, such as `*buf = *bytes.NewBuffer(out[:0])`, does not count. Two kinds of real bugs are now visible: a replacement before the
+  counts only if it surely has different memory, such as a zero value, a new slice or a clone. The value of a helper does not count. Two kinds of real bugs are now visible: a replacement before the
   read, and a goroutine that gets the object and not only its memory.
 - `reused-request-text` used a text that cannot get to the goroutine, because the function returns after the store. A store now counts only if a path
   leads from it to the event without a second store to the same variable, or to the struct that contains it. A later store counts if the event keeps

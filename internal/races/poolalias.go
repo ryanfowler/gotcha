@@ -56,23 +56,6 @@ func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
 	return slots
 }
 
-// collectPoolAliases returns the values of walkPoolAliases that can still use the memory of the object when one of ends
-// runs. The code owns a slice that it read from the object, if each path replaces the object after that:
-//
-//	out := buf.Bytes()
-//	*buf = bytes.Buffer{} // the memory belongs to out now
-//	pool.Put(buf)
-//
-// Without ends, the result has all values.
-func collectPoolAliases(fn *ssa.Function, root ssa.Value, ends ...ssa.Instruction) map[ssa.Value]bool {
-	all := walkPoolAliases(fn, root, func(ssa.Instruction, ssa.Value) bool { return false })
-	if len(ends) == 0 {
-		return all
-	}
-	r := replacements{fn: fn, root: root, aliases: all, ends: ends}
-	return walkPoolAliases(fn, root, r.giveMemoryTo)
-}
-
 // walkPoolAliases collects SSA values in the same function that directly
 // alias root's backing memory: root itself, loads from an unmutated local
 // capture cell storing root, address derivations (FieldAddr, IndexAddr),
@@ -82,20 +65,25 @@ func collectPoolAliases(fn *ssa.Function, root ssa.Value, ends ...ssa.Instructio
 //
 // It does not follow loads of pointer, interface, map, or slice-element fields,
 // because those may hold caller-owned or freshly allocated objects rather than
-// pooled backing storage. It also does not follow the result of an instruction
-// that reads the memory of the object at place if isOwned returns true.
-func walkPoolAliases(fn *ssa.Function, root ssa.Value, isOwned func(read ssa.Instruction, place ssa.Value) bool) map[ssa.Value]bool {
-	aliases := map[ssa.Value]bool{root: true}
+// pooled backing storage.
+//
+// The result has the read that gives each alias its memory, or nil for an
+// address in the object itself.
+func walkPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]*poolRead {
+	aliases := map[ssa.Value]*poolRead{root: nil}
 	rootVals := map[ssa.Value]bool{root: true}
 	queue := []ssa.Value{root}
-	add := func(v ssa.Value) {
-		if v != nil && !aliases[v] {
-			aliases[v] = true
+	var outer *poolRead // the read of the value that the loop examines
+	addRead := func(v ssa.Value, read *poolRead) {
+		if _, known := aliases[v]; v != nil && !known {
+			aliases[v] = read
 			queue = append(queue, v)
 		}
 	}
+	add := func(v ssa.Value) { addRead(v, outer) }
 	for len(queue) > 0 {
 		cur := queue[0]
+		outer = aliases[cur]
 		queue = queue[1:]
 		refs := cur.Referrers()
 		if refs == nil {
@@ -146,17 +134,15 @@ func walkPoolAliases(fn *ssa.Function, root ssa.Value, isOwned func(read ssa.Ins
 				}
 			case *ssa.UnOp:
 				// Only follow direct dereference *root (or *captureLoad) for pooled *[]T / *map[K]V.
-				if x.Op == token.MUL && rootVals[x.X] && !isOwned(x, x.X) {
+				if x.Op == token.MUL && rootVals[x.X] {
 					switch x.Type().Underlying().(type) {
 					case *types.Slice, *types.Map:
-						add(x)
+						addRead(x, &poolRead{at: x, place: x.X, outer: outer})
 					}
 				}
 			case *ssa.Call:
 				if isBytesBufferAliasMethod(&x.Call, cur) {
-					if !isOwned(x, cur) {
-						add(x)
-					}
+					addRead(x, &poolRead{at: x, place: cur, outer: outer})
 				} else if resIdx, ok := retainingWrapperResult(&x.Call, cur); ok {
 					if resIdx < 0 {
 						add(x)
@@ -240,17 +226,17 @@ func isBytesBufferAliasMethod(common *ssa.CallCommon, recv ssa.Value) bool {
 		engine.FuncIs(engine.CalleeOf(common), "(*bytes.Buffer).Bytes", "(*bytes.Buffer).AvailableBuffer")
 }
 
-// isReturnedPoolAlias reports whether retVal aliases the pooled object root
+// isReturnedPoolAlias reports whether retVal aliases the pooled object of memory
 // when ret executes (under an active defer Put(root)).
-func isReturnedPoolAlias(retVal, root ssa.Value, retAliases map[ssa.Value]bool, ret *ssa.Return, fieldDetached bool) bool {
-	if !retAliases[retVal] {
+func isReturnedPoolAlias(retVal ssa.Value, memory *poolMemory, ret *ssa.Return, fieldDetached bool) bool {
+	if !memory.isUsedAt(retVal, ret) {
 		return false
 	}
 	// If retVal came from dereferencing *bp (where bp is *[]T or *map[K]V)
 	// or from a local pure backing-slice getter (e.g. b.Bytes()), check whether
 	// the pooled object's backing slice was detached or populated with
 	// caller-owned data before the return.
-	if src, target := findPoolAliasSource(retVal, root); src != nil {
+	if src, target := findPoolAliasSource(retVal, memory.root); src != nil {
 		if fieldDetached || hasInterveningDetach(src, target, ret) {
 			return false
 		}
