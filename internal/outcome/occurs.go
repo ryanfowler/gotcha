@@ -608,7 +608,7 @@ func anyOf(t types.Type, want []test) source {
 		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
 			nums = nums.and(numbersFor(w.op, n))
 		} else if isInteger(t) {
-			if constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
+			if w.value.Kind() != constant.Int || constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
 				return give(Unclear)
 			}
 			nums = nums.and(numbers{{math.MinInt64, math.MaxInt64 - 1}}) // these are surely less than the large number
