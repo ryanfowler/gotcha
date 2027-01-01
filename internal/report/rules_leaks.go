@@ -593,7 +593,7 @@ var leaksRules = []RuleInfo{
 		Fix:         "Correct the limit in the check of the length, or use a smaller index.",
 		Consequence: ConsequenceCrash,
 		Trigger:     "The list has the smallest length that passes the check.",
-		Assumes:     "Other code does not examine the length.",
+		Assumes:     "Other code does not examine the length. gotcha examines the functions of the package that make the list, or that get it before the index.",
 	},
 	{
 		ID:          RuleWrappedErrorTest,

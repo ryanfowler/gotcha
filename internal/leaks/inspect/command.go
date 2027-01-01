@@ -10,7 +10,6 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/facts"
-	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
 // An exec.Cmd closes the pipes of StdoutPipe and StderrPipe itself: Wait closes them after the end of the process, and Start closes them if
@@ -520,7 +519,7 @@ func (s *commandSteps) effectOf(fn *ssa.Function) commandEffect {
 	if len(fn.Blocks) == 0 || len(s.effects) == 0 {
 		return commandEffect{}
 	}
-	if outcome.Recovers(fn) {
+	if engine.Recovers(fn) {
 		for _, effect := range s.effects {
 			if effect.mayStart || effect.runs {
 				return commandEffect{mayStart: true}
