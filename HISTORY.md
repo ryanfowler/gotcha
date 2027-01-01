@@ -4117,3 +4117,8 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   a method that stores nil can otherwise hide an old goroutine.
 - Accepted limit: a goroutine that gets its channel as a parameter, as in `go func(done chan struct{}) { defer close(done) ... }(s.done)`, keeps the
   finding.
+- Rejected: a finding for an unlocked write after the release of the lock, as in `b.mu.Unlock(); b.x = 2`. The check that each write holds the lock also
+  counts this write itself, so there is no finding. A trial did not count it. It gave 3 new findings in 16 projects, all of `unlocked-access-outlier`, and
+  none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
+  `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
+  writer (`LogWriter.err` in pebble). The limit was half.
