@@ -322,6 +322,15 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			releasedRetCache[key] = res
 			return res
 		}
+		closureReleases := make(map[engine.LockKey]bool)
+		releasedInClosure := func(key engine.LockKey) bool {
+			res, cached := closureReleases[key]
+			if !cached {
+				res = ds.closureMayRelease(fi.Fn, key)
+				closureReleases[key] = res
+			}
+			return res
+		}
 		hasResults := fi.Fn.Signature.Results().Len() > 0
 		exported := isExportedFunc(fi.Fn)
 		returnsLocker := hasResults && returnsLockerInterface(fi.Fn.Signature)
@@ -355,7 +364,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 				if ds.hasInterveningPossibleUnlock(fi, acq, lr.Ret) {
 					continue
 				}
-				if closuresTouchLock && ds.closureMayRelease(fi.Fn, key) {
+				if closuresTouchLock && releasedInClosure(key) {
 					continue
 				}
 				pos := lr.Pos
@@ -524,8 +533,7 @@ func (ds *deadlockState) nestedClosureTouchesLock(fn *ssa.Function, visited map[
 
 // closureMayRelease reports whether a function literal in fn, also one in another literal, possibly releases the lock key of fn.
 func (ds *deadlockState) closureMayRelease(fn *ssa.Function, key engine.LockKey) bool {
-	name, _, _ := lockset.LockClassName(fn, key, ds.r.pass.Pkg, (*types.Named).Obj)
-	search := ds.r.searchRelease(name)
+	search := ds.r.searchRelease(ds.r.lockNamed(fn, key))
 	var inside func(fn *ssa.Function) bool
 	inside = func(fn *ssa.Function) bool {
 		return slices.ContainsFunc(ds.nestedFuncs[fn], func(literal *lockset.FuncInfo) bool {

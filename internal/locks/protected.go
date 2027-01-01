@@ -364,7 +364,7 @@ func (p *protection) class(fn *ssa.Function, k engine.LockKey) (lockClass, bool)
 		return "", false
 	}
 	if lock != nil {
-		if _, ok := lock.Underlying().(*types.Pointer); ok {
+		if _, ok := lock.Type().Underlying().(*types.Pointer); ok {
 			p.aliased[lockClass(name)] = true
 		}
 	}

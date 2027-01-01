@@ -3746,7 +3746,11 @@ Now a literal stops the finding only if it possibly releases this lock. The rule
 the check of flags such as `closed` already uses. This search knows the names of the locks, the functions that release a lock for a caller, and the code that gets the lock
 as a value. If the code does not show the answer, there is no finding.
 
-- The search now also sees that `parent.mu` is not `s.tempDirMu`, if `parent` is a local variable. Without this, the second defect below stayed hidden.
+- The search compares the declarations of the fields or variables that contain the two mutexes, and not their names. It thus sees that `parent.mu`
+  is not `s.tempDirMu` if `parent` is a local variable. Without this, the second defect below stayed hidden.
+- Different declarations show different mutexes only if both contain the mutex itself. After `var p = &mu`, `p.Unlock()` releases `mu`. If one side is a
+  pointer or a `sync.Locker`, the literal stops the finding. The first version compared only the names, and had wrong findings here, also proven ones.
+- Known gap: without a literal, `p.Unlock()` in the function itself does not count as a release of `mu`, and gives a wrong proof.
 - We compared all lock rules on 13 projects (among them consul, moby, nats-server, and prometheus), the standard library, and x/exp. There are
   2 new findings, both real, and no other change: `Write` in x/exp, and `makeTempDir` in `testing`, which returns with `tempDirMu` locked if `os.Stat`
   fails. The prototype also examined `missing-unlock` in the packages of 741 modules that these and other projects use. It found nothing more.

@@ -25,7 +25,7 @@ import (
 // releaseSearch looks for a release of a lock in the functions that a call runs.
 type releaseSearch struct {
 	r    *runner
-	name string // see searchRelease
+	lock namedLock
 	// counts reports whether a release is possibly one of the lock.
 	counts func(*lockset.LockRelease) bool
 	seen   map[*ssa.Function]bool
@@ -35,24 +35,19 @@ type releaseSearch struct {
 	isPrivate bool
 }
 
-// searchRelease returns the search for the lock with this name; see lockset.LockClassName. The name is "" if it is not known.
-func (r *runner) searchRelease(name string) *releaseSearch {
-	counts := func(rel *lockset.LockRelease) bool {
-		other, _, ok := lockset.LockClassName(rel.Fn, rel.Key, r.pass.Pkg, (*types.Named).Obj)
-		if !ok { // such as the lock of a local variable
-			return !isOtherLock(rel.Recv, name)
-		}
-		return name == "" || other == name
-	}
-	isPrivate, ok := r.privateLocks[name]
+// searchRelease returns the search for a release of the lock.
+func (r *runner) searchRelease(lock namedLock) *releaseSearch {
+	counts := func(rel *lockset.LockRelease) bool { return !lock.isOther(rel.Recv) }
+	isPrivate, ok := r.privateLocks[lock]
 	if !ok {
+		name := lock.name
 		isPrivate = name != "" && !token.IsExported(name[strings.LastIndexByte(name, '.')+1:])
 		for fn, info := range r.sched.infos {
-			isPrivate = isPrivate && !givesLock(fn, name) && !waitsForCond(fn) && !releasesForCaller(info, counts)
+			isPrivate = isPrivate && !givesLock(fn, lock) && !waitsForCond(fn) && !releasesForCaller(info, counts)
 		}
-		r.privateLocks[name] = isPrivate
+		r.privateLocks[lock] = isPrivate
 	}
-	return &releaseSearch{r: r, name: name, counts: counts, seen: make(map[*ssa.Function]bool), lists: make(map[*ssa.Slice]bool), isPrivate: isPrivate}
+	return &releaseSearch{r: r, lock: lock, counts: counts, seen: make(map[*ssa.Function]bool), lists: make(map[*ssa.Slice]bool), isPrivate: isPrivate}
 }
 
 // releasesForCaller reports whether the function releases a lock that it did not take. Only the releases for which counts is true count.
@@ -89,7 +84,7 @@ func (s *releaseSearch) mayRelease(call ssa.CallInstruction, isKnown bool) bool 
 			if op, ok := engine.MutexOpOf(method); ok {
 				// The caller examines the releases that have a name.
 				_, isNamed := engine.ResolveLockKey(common.Args[0], call.Parent())
-				return !op.Acquire && !isNamed && !isOtherLock(common.Args[0], s.name)
+				return !op.Acquire && !isNamed && !s.lock.isOther(common.Args[0])
 			}
 			if ofCond(method) {
 				return isWait(method)
@@ -159,7 +154,7 @@ func (s *releaseSearch) functionMayRelease(fn *ssa.Function, isKnown bool) bool 
 		named := fn.Object()
 		return !s.isPrivate && (len(fn.Blocks) > 0 || named == nil || named.Pkg() == nil || !engine.IsStdlibPkg(named.Pkg().Path()))
 	}
-	if givesLock(fn, s.name) || releasesForCaller(info, s.counts) {
+	if givesLock(fn, s.lock) || releasesForCaller(info, s.counts) {
 		return true
 	}
 	for _, b := range fn.Blocks {
@@ -172,9 +167,9 @@ func (s *releaseSearch) functionMayRelease(fn *ssa.Function, isKnown bool) bool 
 	return false
 }
 
-// givesLock reports whether fn uses the lock with the name, a sync.Cond, or a function that releases the lock as a value. A call of a method of
+// givesLock reports whether fn uses the lock, a sync.Cond, or a function that releases the lock as a value. A call of a method of
 // the lock is no such use.
-func givesLock(fn *ssa.Function, name string) bool {
+func givesLock(fn *ssa.Function, lock namedLock) bool {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			var receiver *ssa.Value
@@ -209,7 +204,7 @@ func givesLock(fn *ssa.Function, name string) bool {
 						used = closure.Bindings[0] // the object of a method value such as s.mu.Unlock
 					}
 				}
-				if gives && !isOtherLock(used, name) {
+				if gives && !lock.isOther(used) {
 					return true
 				}
 			}
@@ -218,9 +213,28 @@ func givesLock(fn *ssa.Function, name string) bool {
 	return false
 }
 
-// isOtherLock reports whether v is surely not the lock with the name: it is a local variable, or a different field or package
-// variable.
-func isOtherLock(v ssa.Value, name string) bool {
+// namedLock is the lock for which a search looks.
+type namedLock struct {
+	name string // see lockset.LockClassName; "" if it is not known
+	// place is the declaration of the field or the variable that contains the mutex itself. It is nil if gotcha does not know it, or if there is only
+	// a pointer: the mutex is then in a different place.
+	place *types.Var
+}
+
+// lockNamed returns the lock that the function fn knows as key.
+func (r *runner) lockNamed(fn *ssa.Function, key engine.LockKey) namedLock {
+	name, place, _ := lockset.LockClassName(fn, key, r.pass.Pkg, (*types.Named).Obj)
+	if key.IsGlobal() && key.FieldPath == "" && key.PkgPath == r.pass.Pkg.Path() {
+		place, _ = r.pass.Pkg.Scope().Lookup(key.Symbol).(*types.Var)
+	}
+	if place == nil || !isStoredMutex(place.Type()) {
+		return namedLock{name: name}
+	}
+	return namedLock{name: name, place: place.Origin()}
+}
+
+// isOther reports whether v is surely the address of a different lock. Two places show this only if both contain the mutex itself.
+func (lock namedLock) isOther(v ssa.Value) bool {
 	if bound, ok := v.(*ssa.FreeVar); ok {
 		if v, ok = engine.CapturedValue(bound); !ok {
 			return false
@@ -229,22 +243,25 @@ func isOtherLock(v ssa.Value, name string) bool {
 	if box, ok := v.(*ssa.MakeInterface); ok {
 		v = box.X
 	}
+	if lock.place == nil || !isStoredMutex(engine.Deref(v.Type())) {
+		return false
+	}
 	switch x := v.(type) {
 	case *ssa.Alloc:
-		return name != "" && engine.IsMutex(engine.Deref(x.Type()))
+		return true // a local variable
 	case *ssa.Global:
-		return name != "" && engine.IsMutex(engine.Deref(x.Type())) && !strings.HasSuffix(name, "."+x.Name())
+		return x.Object() != nil && x.Object() != types.Object(lock.place)
 	case *ssa.FieldAddr:
-		key, ok := engine.ResolveFieldKey(x)
-		if !ok || name == "" || !engine.IsMutex(engine.Deref(x.Type())) {
-			return false
-		}
-		if strings.Count(name, ".") == 2 { // pkg.Type.field
-			return !strings.HasSuffix(name, "."+key.String())
-		}
-		return !strings.HasSuffix(name, "."+key.FieldName)
+		field := fieldVarOf(x)
+		return field != nil && field.Origin() != lock.place
 	}
 	return false
+}
+
+// isStoredMutex reports whether a place of type t contains a mutex itself, and not a pointer to one.
+func isStoredMutex(t types.Type) bool {
+	_, isPointer := t.Underlying().(*types.Pointer)
+	return !isPointer && engine.IsMutex(t)
 }
 
 // isLockMethod reports whether fn is a method of a lock or of sync.Cond.

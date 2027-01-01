@@ -339,9 +339,9 @@ func lockHeldOnReturn(s *facts.LockSummary, k engine.LockKey) bool {
 // GuardLock of a facts.ReturnAlias is such a name too.
 //
 // pkg is the package of fn. declared gives the declaration that names a struct
-// type; (*types.Named).Obj is the usual one. lock is the type of the lock, or nil
+// type; (*types.Named).Obj is the usual one. lock is the field that is the lock, or nil
 // if the name comes from the key alone. ok is false if the lock has no such name.
-func LockClassName(fn *ssa.Function, k engine.LockKey, pkg *types.Package, declared func(*types.Named) *types.TypeName) (name string, lock types.Type, ok bool) {
+func LockClassName(fn *ssa.Function, k engine.LockKey, pkg *types.Package, declared func(*types.Named) *types.TypeName) (name string, lock *types.Var, ok bool) {
 	var path []string
 	if k.FieldPath != "" {
 		path = strings.Split(k.FieldPath, ".")
@@ -380,7 +380,7 @@ func LockClassName(fn *ssa.Function, k engine.LockKey, pkg *types.Package, decla
 			return "", nil, false
 		}
 		name += "." + step
-		t = field.Type()
+		lock, t = field, field.Type()
 	}
-	return name, t, true
+	return name, lock, true
 }

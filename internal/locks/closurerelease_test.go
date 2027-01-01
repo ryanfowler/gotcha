@@ -56,6 +56,36 @@ type S struct {
 `
 	}
 	const found = ` // want "S.mu was acquired with Lock at .* but this return leaves it locked"`
+	// ptr is like leak for a lock in a pointer field. The constructor sets the field to mu.
+	ptr := func(mu, code, want string) string {
+		return `var gOther sync.Mutex
+
+type PtrMu struct {
+	mu *sync.Mutex
+	b  sync.Mutex
+	a  S
+	o  *S
+	n  int
+}
+
+func New() *PtrMu { return &PtrMu{mu: ` + mu + `} }
+
+func (s *PtrMu) Write(bad bool) (err error) {
+	defer func() {
+		if err != nil {
+			` + code + `
+		}
+	}()
+	s.mu.Lock()
+	if bad {
+		return errors.New("bad")` + want + `
+	}
+	s.n++
+	s.mu.Unlock()
+	return nil
+}
+`
+	}
 	packages := map[string]string{
 		// The literal cannot release the lock.
 		"stdlib":  leak("trace.Stop()", found),
@@ -103,6 +133,62 @@ func (u unlocker) Run() { u.s.mu.Unlock() }
 `,
 		"inner":  leak("func() { defer func() { s.mu.Unlock() }() }()", ""),
 		"stored": leak("s.after = append(s.after, func() { s.mu.Unlock() })", ""),
+		// A pointer leads to a mutex with a different name.
+		"pointervariable": `var (
+	mu sync.Mutex
+	p  = &mu
+	n  int
+)
+
+func F(bad bool) (err error) {
+	defer func() {
+		if err != nil {
+			p.Unlock()
+		}
+	}()
+	mu.Lock()
+	if bad {
+		return errors.New("bad")
+	}
+	n++
+	mu.Unlock()
+	return nil
+}
+`,
+		"lockedbypointer": `var (
+	mu sync.Mutex
+	p  = &mu
+	n  int
+)
+
+func F(bad bool) (err error) {
+	defer func() {
+		if err != nil {
+			mu.Unlock()
+		}
+	}()
+	p.Lock()
+	if bad {
+		return errors.New("bad")
+	}
+	n++
+	p.Unlock()
+	return nil
+}
+`,
+		"pointertoglobal":       ptr("&gOther", "gOther.Unlock()", ""),
+		"pointertoglobalhelper": ptr("&gOther", "unlockGlobal()", "") + "func unlockGlobal() { gOther.Unlock() }\n",
+		"pointertoother":        ptr("&new(S).other", "s.o.other.Unlock()", ""),
+		"pointertofield":        ptr("nil", "s.b.Unlock()", "") + "func (s *PtrMu) Init() { s.mu = &s.b }\n",
+		"pointertoinner":        ptr("nil", "s.a.mu.Unlock()", "") + "func (s *PtrMu) Init() { s.mu = &s.a.mu }\n",
+		"pointertolocker":       ptr("&gOther", "l.Unlock()", "") + "var l sync.Locker = &gOther\n",
+		// The two types have the same field.
+		"converted": leak("(*view)(s).free()", "") + `type view S
+
+func (v *view) free() { v.mu.Unlock() }
+`,
+		// The literal takes the other mutex itself.
+		"pointertaken": leak("gp.Lock(); gp.Unlock()", found) + "var gp = new(sync.Mutex)\n",
 		// Code of other packages can release an exported lock.
 		"exported": `func (s *S) write(bad bool) {
 	defer func() { s.hook.Run() }()
