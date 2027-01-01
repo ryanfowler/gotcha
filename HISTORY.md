@@ -4105,3 +4105,9 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   side, as in `if b.n == 0 { b.mu.Unlock(); return b.n }`, and missed a real race. Now only the side with a value counts. One function (`zeroTest`)
   knows all the forms of such a test, which were in three places before. A finding of this form can now be proven.
 - On the side without a value, the field keeps its value only if each write needs a value, as in `if b.n != 0 { b.n = 0 }`. This gives no proof.
+- `protected-data` reported a write before the lock, although each caller of the function holds the lock of the object that contains the data. Two calls
+  then cannot run at the same time. The check now uses the search for a second lock (`ordered`), and not only the locks that the function takes.
+  One caller with some lock is not sufficient: each read and each write of the data must hold this lock. So the finding stays if a method reads the
+  data with only its own lock, if one caller has no lock, if the callers hold a read lock, or if two containers can have the same object.
+- `ordered` now also compares a write with each read, for all the checks of this rule. Before, it compared it only with the other writes.
+- Accepted limit: a container that gets the object from a parameter of its constructor keeps the finding, because two containers can have it.
