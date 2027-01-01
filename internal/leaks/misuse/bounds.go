@@ -283,6 +283,9 @@ func leastLength(instr ssa.Instruction, list ssa.Value) (check *ssa.If, least in
 			excluded[n] = branch
 			return
 		case token.GTR:
+			if n == math.MaxInt64 {
+				return // never true
+			}
 			n++
 		case token.LSS, token.LEQ: // an upper limit
 			return

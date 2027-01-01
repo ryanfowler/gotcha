@@ -307,7 +307,11 @@ func (s *sizes) isKept(x, y *ssa.UnOp) bool {
 		}
 	}
 	return !engine.AnyInstr(x.Parent(), func(instr ssa.Instruction) bool {
-		return instr != x && instr != y && changes(instr) && engine.MayPrecede(x, instr, nil) && engine.MayPrecede(instr, y, x)
+		if instr == x || instr == y || !changes(instr) {
+			return false
+		}
+		engine.Work(x.Parent(), len(x.Parent().Blocks)) // the two searches
+		return engine.MayPrecede(x, instr, nil) && engine.MayPrecede(instr, y, x)
 	})
 }
 
