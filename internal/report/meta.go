@@ -282,6 +282,7 @@ func (m *PackageMeta) exposure(positions []token.Pos) string {
 			visit(user)
 		}
 	}
+	// This order selects one entry if several lead to the code. It is not the order of the output: see Exposures.
 	for _, e := range []string{ExposureRequest, ExposureBackground, ExposureCommand, ExposureStartup} {
 		if found[e] {
 			return e

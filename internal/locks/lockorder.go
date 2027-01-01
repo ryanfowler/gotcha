@@ -155,7 +155,7 @@ func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 	for _, a := range orders {
 		for _, b := range opposite {
-			if !canBlockEachOther(ds.r.sched, a, b) {
+			if !canBlockEachOther(ds.r.sched, a, b) || ds.takeTurns(a, b) {
 				continue
 			}
 			by := b.by()
@@ -246,7 +246,7 @@ func lockOrders(taken []blocking) []*lockOrder {
 				from: from, to: to, fromKey: k, toKey: b.on.key, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
 				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after, locks: b.on.locks,
 			}
-			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && b.on.key.Origin == engine.LockOriginParamField &&
+			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && k.SameRoot(b.on.key) &&
 				isValueLockPath(fn, i, k.FieldPath) && isValueLockPath(fn, i, b.on.key.FieldPath) {
 				o.paramIdx = i
 			}

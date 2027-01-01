@@ -93,6 +93,9 @@ func (h *hearing) deaf(instr ssa.Instruction) bool {
 	if h.named != nil {
 		return h.named.unrelated(h.named.ops.At(instr), instr, instr.Pos())
 	}
+	if send, ok := instr.(*ssa.Send); ok && h.c.neverWaits(send.Chan) {
+		return true
+	}
 	if h.afterInstr != nil {
 		return h.deafAfterStarter(instr)
 	}
@@ -127,6 +130,9 @@ func (h *hearing) deafCase(st *ssa.SelectState) bool {
 	}
 	if h.named != nil {
 		return h.named.unrelated(h.named.ops.Case(st), nil, st.Pos)
+	}
+	if st.Dir == types.SendOnly && h.c.neverWaits(st.Chan) {
+		return true
 	}
 	if h.afterInstr != nil {
 		return h.deafCaseAfterStarter(st)
