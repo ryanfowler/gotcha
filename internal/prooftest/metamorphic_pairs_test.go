@@ -715,7 +715,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 //   - helper and package: many rules know only the functions of the standard library, and not a function that calls one of them.
 //   - value: many rules do not follow a method value, such as the one in lock := s.mu.Lock.
 //   - captured: a closure can change the variable, or keep it.
-var lostFindings = []gap{
+var lostFindings = []lostFinding{
 	{"fieldafterunlock", "helper package value"},
 	{"writereadlocked", "value"},
 	{"waitlocked", "helper package value"},
@@ -770,7 +770,7 @@ var lostFindings = []gap{
 	{"closelater", "captured"},
 	{"useafterput", "helper package value"},
 	{"addingoroutine", "helper package value"},
-	{"latelog", "value"},
+	{"latelog", "extracted value"},
 	{"nilerror", "captured"},
 	{"aftererror", "helper package value"},
 	{"aftererrorbranch", "helper package value"},
@@ -781,19 +781,19 @@ var lostFindings = []gap{
 }
 
 // falseFindings has the findings in correct code that gotcha gives now.
-var falseFindings = []gap{
+var falseFindings = []falseFinding{
 	// The races module does not see a lock that a function of a different package takes, if the name of this function does not look like
 	// the name of a lock. Most of these races are proven.
 	// See nameLooksLikeLock in internal/races/held.go.
-	{"mapafterunlock", "package"},
-	{"writelocked", "package"},
-	{"requestlock", "package"},
-	{"requestread", "package"},
+	{"mapafterunlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	{"writelocked", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	{"requestlock", "package", report.RuleGoroutineRace, report.ConfidenceProven},
+	{"requestread", "package", report.RuleGoroutineRace, report.ConfidenceProven},
 	// The new function gives the pipe of a command, and only the command closes the pipe.
-	{"earlywait", "package"},
+	{"earlywait", "package", report.RuleResourceLeak, report.ConfidenceLikely},
 	// These repairs are too indirect for the analysis, and the findings are only likely.
-	{"locknew", "unchanged negated captured inner extracted copied helper"},
-	{"lockagainembedded", "unchanged negated inner extracted copied package"},
-	{"deferredresult", "unchanged negated captured inner extracted copied helper package value"},
-	{"requestorder", "unchanged negated captured inner extracted copied helper pointer"},
+	{"locknew", "unchanged negated captured inner extracted copied helper", report.RuleSelfDeadlock, report.ConfidenceLikely},
+	{"lockagainembedded", "unchanged negated inner extracted copied package", report.RuleSelfDeadlock, report.ConfidenceLikely},
+	{"deferredresult", "unchanged negated captured inner extracted copied helper package value", report.RuleNilResultUse, report.ConfidenceLikely},
+	{"requestorder", "unchanged negated captured inner extracted copied helper pointer", report.RuleLockOrder, report.ConfidenceLikely},
 }

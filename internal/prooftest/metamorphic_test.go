@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,17 +76,78 @@ func (f form) dir() string {
 	return f.pair.name + "_" + f.kind() + "_" + f.rewrite
 }
 
-// gap tells for which forms of a program gotcha does not give the correct result now.
-type gap struct {
+// lostFinding tells for which forms of a program with a defect gotcha gives no finding now.
+type lostFinding struct {
 	pair     string
 	rewrites string // the names with spaces between them
 }
 
-// isGap reports whether the gaps have a form.
-func isGap(gaps []gap, f form) bool {
-	return slices.ContainsFunc(gaps, func(g gap) bool {
-		return g.pair == f.pair.name && slices.Contains(strings.Fields(g.rewrites), f.rewrite)
+func (l lostFinding) covers(f form) bool {
+	return f.bad && l.pair == f.pair.name && slices.Contains(strings.Fields(l.rewrites), f.rewrite)
+}
+
+// falseFinding tells for which forms of a correct program gotcha gives a wrong finding now.
+type falseFinding struct {
+	pair     string
+	rewrites string // as in lostFinding
+	rule     string
+	// confidence is the highest level that the finding can have.
+	confidence string
+}
+
+func (w falseFinding) covers(f form) bool {
+	return !f.bad && w.pair == f.pair.name && slices.Contains(strings.Fields(w.rewrites), f.rewrite)
+}
+
+// permits reports whether w describes a finding of a form that it covers.
+func (w falseFinding) permits(x report.Finding) bool {
+	return x.Rule == w.rule && level(x.Confidence) <= level(w.confidence)
+}
+
+// level gives the order of the levels of confidence. An unknown level is higher than all the others.
+func level(confidence string) int {
+	levels := []string{"", report.ConfidenceUnsupported, report.ConfidenceLikely, report.ConfidenceProven}
+	if i := slices.Index(levels, confidence); i >= 0 {
+		return i
+	}
+	return len(levels)
+}
+
+// unexpected returns the findings of a correct form that no element of known describes.
+func unexpected(known []falseFinding, f form, findings []report.Finding) []report.Finding {
+	return slices.DeleteFunc(slices.Clone(findings), func(x report.Finding) bool {
+		return slices.ContainsFunc(known, func(w falseFinding) bool { return w.covers(f) && w.permits(x) })
 	})
+}
+
+// TestUnexpectedFindings checks that a known false finding hides no other one.
+func TestUnexpectedFindings(t *testing.T) {
+	t.Parallel()
+	known := []falseFinding{{"file", "helper value", report.RuleResourceLeak, report.ConfidenceLikely}}
+	for _, tc := range []struct {
+		name, pair, rewrite, rule, confidence string
+		want                                  bool // the finding is unexpected
+	}{
+		{"the same", "file", "value", report.RuleResourceLeak, report.ConfidenceLikely, false},
+		{"lower level", "file", "helper", report.RuleResourceLeak, report.ConfidenceUnsupported, false},
+		{"higher level", "file", "helper", report.RuleResourceLeak, report.ConfidenceProven, true},
+		{"other rule", "file", "helper", report.RuleGoroutineRace, report.ConfidenceLikely, true},
+		{"other rewrite", "file", "package", report.RuleResourceLeak, report.ConfidenceLikely, true},
+		{"other pair", "body", "helper", report.RuleResourceLeak, report.ConfidenceLikely, true},
+	} {
+		f := form{pair: defectPair{name: tc.pair}, rewrite: tc.rewrite}
+		expected := report.Finding{Rule: report.RuleResourceLeak, Impact: report.Impact{Confidence: report.ConfidenceLikely}}
+		got := unexpected(known, f, []report.Finding{{Rule: tc.rule, Impact: report.Impact{Confidence: tc.confidence}}})
+		if (len(got) > 0) != tc.want {
+			t.Errorf("%s: got the unexpected findings %v, want one: %t", tc.name, got, tc.want)
+		}
+		// An expected finding before the other one does not hide it.
+		if f.pair.name == "file" && f.rewrite == "helper" {
+			if got := unexpected(known, f, []report.Finding{expected, {Rule: tc.rule, Impact: report.Impact{Confidence: tc.confidence}}}); (len(got) > 0) != tc.want {
+				t.Errorf("%s after an expected finding: got the unexpected findings %v, want one: %t", tc.name, got, tc.want)
+			}
+		}
+	}
 }
 
 // TestFormsKeepFindings checks each form of each pair.
@@ -93,9 +155,11 @@ func TestFormsKeepFindings(t *testing.T) {
 	t.Parallel()
 	pairs := metamorphicPairs()
 	var forms []form
-	rules := []string{"locks", "races", "leaks", "unsafe", "security"}
+	// The name of a rule also shows the findings that a run of its module hides. A rule that always shows its findings needs no name.
+	rules := slices.Clone(report.Modules)
+	always := report.RulesWith(report.ByDefault)
 	for _, p := range pairs {
-		if !slices.Contains(rules, p.rule) {
+		if !slices.Contains(always, p.rule) && !slices.Contains(rules, p.rule) {
 			rules = append(rules, p.rule)
 		}
 		for _, bad := range []bool{true, false} {
@@ -131,71 +195,118 @@ func TestFormsKeepFindings(t *testing.T) {
 	}
 
 	for _, f := range forms {
-		key := f.pair.name + "/" + f.rewrite
-		gaps := falseFindings
 		if f.bad {
-			gaps = lostFindings
-		}
-		var problem string
-		if f.bad && !slices.ContainsFunc(found[f.dir()], func(x report.Finding) bool { return x.Rule == f.pair.rule }) {
-			problem = "no finding of " + f.pair.rule
-		}
-		if !f.bad && len(found[f.dir()]) > 0 {
-			x := found[f.dir()][0]
-			problem = fmt.Sprintf("a finding in correct code: %s:%d: %s [%s, %s]", x.File, x.Line, x.Message, x.Rule, x.Confidence)
-		}
-		// A gap is not a requirement: a better analysis must not break this test.
-		switch known := isGap(gaps, f); {
-		case known && problem == "":
-			t.Logf("%s (%s) is correct now, remove it from the gaps", key, f.kind())
-		case !known && problem != "":
-			t.Errorf("%s (%s): %s\n%s\n%s", key, f.kind(), problem, f.code, f.other)
+			checkBad(t, f, found[f.dir()])
+		} else {
+			checkGood(t, f, found[f.dir()])
 		}
 	}
-	checkGaps(t, forms)
+	logLowerLevels(t, forms, found)
+	checkNames(t, forms)
 }
 
-// checkGaps checks that each name in the gaps is the name of a form, and that gotcha finds the defect of each program without a rewrite.
-func checkGaps(t *testing.T, forms []form) {
+// checkBad checks that the rule of a pair reports a form with the defect. A known lost finding is not a requirement: a better analysis
+// must not break this test.
+func checkBad(t *testing.T, f form, findings []report.Finding) {
 	t.Helper()
-	check := func(gaps []gap, bad bool) {
-		for _, g := range gaps {
-			for _, rewrite := range strings.Fields(g.rewrites) {
-				if bad && rewrite == unchanged {
-					t.Errorf("the pair %s does not test its rule: a program without a finding has no finding to lose", g.pair)
-				}
-				if !slices.ContainsFunc(forms, func(f form) bool {
-					return f.bad == bad && f.pair.name == g.pair && f.rewrite == rewrite
-				}) {
-					t.Errorf("a gap has the form %s/%s, but no form has this name", g.pair, rewrite)
-				}
+	known := slices.ContainsFunc(lostFindings, func(l lostFinding) bool { return l.covers(f) })
+	switch seen := highest(f, findings) != ""; {
+	case seen && known:
+		t.Logf("%s has its finding now, remove it from lostFindings", f.dir())
+	case !seen && !known:
+		t.Errorf("%s: no finding of %s\n%s\n%s", f.dir(), f.pair.rule, f.code, f.other)
+	}
+}
+
+// checkGood checks that a form without the defect has only known false findings. These are not a requirement either.
+func checkGood(t *testing.T, f form, findings []report.Finding) {
+	t.Helper()
+	for _, x := range unexpected(falseFindings, f, findings) {
+		t.Errorf("%s: a finding in correct code: %s:%d: %s [%s, %s]\n%s\n%s", f.dir(), x.File, x.Line, x.Message, x.Rule, x.Confidence, f.code, f.other)
+	}
+	for _, w := range falseFindings {
+		if w.covers(f) && !slices.ContainsFunc(findings, w.permits) {
+			t.Logf("%s has no false finding of %s now, remove it from falseFindings", f.dir(), w.rule)
+		}
+	}
+}
+
+// highest returns the highest level of a finding of the rule of the pair, or "" if there is no such finding.
+func highest(f form, findings []report.Finding) string {
+	best := ""
+	for _, x := range findings {
+		if x.Rule == f.pair.rule && level(x.Confidence) > level(best) {
+			best = x.Confidence
+		}
+	}
+	return best
+}
+
+// logLowerLevels logs the forms whose finding has a lower level than the finding of the program itself. This is no error: a form can hide
+// a step that a proof needs.
+func logLowerLevels(t *testing.T, forms []form, found map[string][]report.Finding) {
+	t.Helper()
+	levels := make(map[string]string)
+	for _, f := range forms {
+		if f.bad && f.rewrite == unchanged {
+			levels[f.pair.name] = highest(f, found[f.dir()])
+		}
+	}
+	lower := make(map[string][]string)
+	for _, f := range forms {
+		if now := highest(f, found[f.dir()]); f.bad && now != "" && level(now) < level(levels[f.pair.name]) {
+			lower[f.pair.name] = append(lower[f.pair.name], f.rewrite+" is "+now)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(lower)) {
+		t.Logf("%s is %s, but %s", name, levels[name], strings.Join(lower[name], ", "))
+	}
+}
+
+// checkNames checks that each name in lostFindings and falseFindings is the name of a form, and that gotcha must find the defect of each
+// program without a rewrite.
+func checkNames(t *testing.T, forms []form) {
+	t.Helper()
+	check := func(bad bool, pair, rewrites string) {
+		for _, rewrite := range strings.Fields(rewrites) {
+			if bad && rewrite == unchanged {
+				t.Errorf("the pair %s does not test its rule: a program without a finding has no finding to lose", pair)
+			}
+			if !slices.ContainsFunc(forms, func(f form) bool { return f.bad == bad && f.pair.name == pair && f.rewrite == rewrite }) {
+				t.Errorf("a list of known results has the form %s/%s, but no form has this name", pair, rewrite)
 			}
 		}
 	}
-	check(lostFindings, true)
-	check(falseFindings, false)
+	for _, l := range lostFindings {
+		check(true, l.pair, l.rewrites)
+	}
+	for _, w := range falseFindings {
+		check(false, w.pair, w.rewrites)
+	}
 }
 
-// metamorphicImports has the packages that only plainPairs use, in addition to pathImports.
-var metamorphicImports = [][2]string{
-	{"exec", "os/exec"}, {"gzip", "compress/gzip"}, {"hash", "hash"}, {"hex", "encoding/hex"}, {"hmac", "crypto/hmac"}, {"rand", "math/rand"}, {"sha256", "crypto/sha256"},
+// metamorphicImports has the packages that only this test uses, in addition to pathImports.
+var metamorphicImports = []struct{ name, pkg, ref string }{
+	{"exec", "os/exec", "_ exec.Cmd"},
+	{"gzip", "compress/gzip", "_ gzip.Reader"},
+	{"hash", "hash", "_ hash.Hash"},
+	{"hex", "encoding/hex", "_ = hex.EncodeToString"},
+	{"hmac", "crypto/hmac", "_ = hmac.Equal"},
+	{"rand", "math/rand", "_ rand.Rand"},
+	{"sha256", "crypto/sha256", "_ = sha256.New"},
 }
 
 // withImports returns a source file with the code, and with the imports that it needs. extra is the path of one more package, or "".
+// Each import has a use of its own, thus a local variable with the name of a package does no harm.
 func withImports(name, code, extra string) string {
 	var imports, uses strings.Builder
 	if extra != "" {
 		fmt.Fprintf(&imports, "import %q\n", extra)
 	}
-	for _, imp := range pathImports {
+	for _, imp := range slices.Concat(pathImports, metamorphicImports) {
 		if usesImport(code, imp.name) {
 			fmt.Fprintf(&imports, "import %q\n", imp.pkg)
 			fmt.Fprintf(&uses, "var %s\n", imp.ref)
-		}
-	}
-	for _, imp := range metamorphicImports {
-		if usesImport(code, imp[0]) {
-			fmt.Fprintf(&imports, "import %q\n", imp[1])
 		}
 	}
 	return fmt.Sprintf("package %s\n\n%s\n%s\n%s", name, &imports, &uses, code)
@@ -219,7 +330,7 @@ func rewriteForms(t *testing.T, programs []form) []form {
 	dir := clitest.WriteModule(t, files)
 	loaded, err := packages.Load(&packages.Config{
 		Dir:  dir,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedExportFile,
+		Mode: packages.NeedName | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports,
 	}, "./...")
 	if err != nil {
 		t.Fatal(err)
@@ -238,10 +349,11 @@ func rewriteForms(t *testing.T, programs []form) []form {
 				forms = append(forms, form{pair: f.pair, rewrite: rewrite, bad: f.bad, code: code, other: other})
 			}
 		}
+		pkg := byDir[f.dir()]
 		for _, v := range rewritten(t, pathCase{name: "x", code: f.code}) {
 			name := strings.TrimPrefix(v.name, "x_")
-			if name == "inner" && strings.Contains(f.code, "recover()") {
-				continue // in a function literal, recover does not stop a panic
+			if name == "inner" && slices.ContainsFunc(pkg.Syntax[0].Decls, func(d ast.Decl) bool { return callsRecover(d) }) {
+				continue
 			}
 			if slices.Contains(sharedRewrites, name) {
 				add(name, v.code, "")
@@ -261,7 +373,6 @@ func rewriteForms(t *testing.T, programs []form) []form {
 			}
 			add(rewrite.name, strings.TrimPrefix(b.String(), "package p\n"), "")
 		}
-		pkg := byDir[f.dir()]
 		for _, rewrite := range callRewrites {
 			e := &callEditor{pkg: pkg, text: f.file(), rewrite: rewrite.name}
 			rewrite.apply(e)
@@ -295,10 +406,11 @@ var functionRewrites = []struct {
 func extractBodies(f *ast.File) bool {
 	var added []ast.Decl
 	eachFunc(f, func(fn *ast.FuncDecl) {
-		if callsRecover(fn.Body) {
-			return // recover works only in the function that the defer statement calls
+		if fn.Body == nil || callsRecover(fn) {
+			return
 		}
-		body := &ast.FuncDecl{Recv: fn.Recv, Name: ast.NewIdent(fn.Name.Name + "Body"), Type: fn.Type, Body: fn.Body}
+		// The prefix keeps the new function from being a test function too.
+		body := &ast.FuncDecl{Recv: fn.Recv, Name: ast.NewIdent("bodyOf" + fn.Name.Name), Type: fn.Type, Body: fn.Body}
 		call := &ast.CallExpr{Fun: ast.NewIdent(body.Name.Name)}
 		if fn.Recv != nil {
 			if len(fn.Recv.List[0].Names) == 0 {
@@ -335,6 +447,9 @@ func extractBodies(f *ast.File) bool {
 func copyParameters(f *ast.File) bool {
 	changed := false
 	eachFunc(f, func(fn *ast.FuncDecl) {
+		if fn.Body == nil {
+			return
+		}
 		fields := fn.Type.Params.List
 		if fn.Recv != nil {
 			fields = append(slices.Clone(fn.Recv.List), fields...)
@@ -356,14 +471,17 @@ func copyParameters(f *ast.File) bool {
 	return changed
 }
 
-func callsRecover(body ast.Node) bool {
+// callsRecover reports whether a declaration calls recover itself, and not in a function literal. Such a function only works if a defer
+// statement calls it directly. Thus no rewrite can put a function between the two.
+func callsRecover(decl ast.Decl) bool {
 	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
+	ast.Inspect(decl, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
 			id, ok := call.Fun.(*ast.Ident)
 			found = found || ok && id.Name == "recover"
 		}
-		return true
+		_, literal := n.(*ast.FuncLit)
+		return !literal
 	})
 	return found
 }
@@ -437,6 +555,10 @@ func (e *callEditor) callee(call *ast.CallExpr) *types.Func {
 		id = fun
 	case *ast.SelectorExpr:
 		id = fun.Sel
+		// In a method expression such as (*os.File).Close, the operand is a type.
+		if sel := e.pkg.TypesInfo.Selections[fun]; sel != nil && sel.Kind() != types.MethodVal {
+			return nil
+		}
 		// A replacement of this call must not contain the replacement of a different one.
 		if containsCall(fun.X) {
 			return nil
@@ -476,7 +598,7 @@ func (e *callEditor) needsAddress(call *ast.CallExpr) bool {
 // eachCallStatement calls visit for each statement in a list that is a call with a selector, or that uses the results of one.
 func (e *callEditor) eachCallStatement(visit func(s ast.Stmt, call *ast.CallExpr, name string)) {
 	eachFunc(e.pkg.Syntax[0], func(fn *ast.FuncDecl) {
-		astutil.Apply(fn.Body, func(c *astutil.Cursor) bool {
+		astutil.Apply(fn, func(c *astutil.Cursor) bool {
 			s, ok := c.Node().(ast.Stmt)
 			if !ok || c.Index() < 0 {
 				return true
@@ -515,7 +637,7 @@ func (e *callEditor) eachCallStatement(visit func(s ast.Stmt, call *ast.CallExpr
 func (e *callEditor) wrapCalls() {
 	toOther := e.rewrite == "package"
 	eachFunc(e.pkg.Syntax[0], func(decl *ast.FuncDecl) {
-		ast.Inspect(decl.Body, func(n ast.Node) bool {
+		ast.Inspect(decl, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -596,7 +718,7 @@ func (e *callEditor) wrapCalls() {
 func (e *callEditor) recovers(fn *types.Func) bool {
 	found := false
 	eachFunc(e.pkg.Syntax[0], func(decl *ast.FuncDecl) {
-		found = found || e.pkg.TypesInfo.Defs[decl.Name] == fn && callsRecover(decl.Body)
+		found = found || e.pkg.TypesInfo.Defs[decl.Name] == fn && callsRecover(decl)
 	})
 	return found
 }
