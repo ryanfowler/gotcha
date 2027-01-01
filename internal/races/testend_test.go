@@ -17,6 +17,8 @@ import "testing"
 
 // Wait waits for done at the end of the test.
 func Wait(t testing.TB, done chan int) { t.Cleanup(func() { <-done }) }
+
+func Check(t testing.TB) { t.Helper() }
 `,
 		"p/p_test.go": "package p\n\nimport (\n\t\"helper\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n)\n\n" +
 			"var (\n\t_ sync.WaitGroup\n\t_ = helper.Wait\n\t_ = synctest.Test\n)\n" + body,
@@ -70,6 +72,45 @@ func startSub(t *testing.T) {
 		close(end)
 	}()
 }
+
+// An assertion of a different package in the goroutine adds no cleanup that the test waits for.
+func TestAssertion(t *testing.T) { startChecked(t) }
+
+func startChecked(t *testing.T) {
+	end := make(chan int)
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		helper.Check(t)
+		close(end)
+	}()
+}
+
+func TestGoroutineAddsOtherCleanup(t *testing.T) {
+	end := make(chan int)
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		t.Cleanup(func() {})
+		close(end)
+	}()
+}
+
+// The search for a cleanup ends in functions that call each other.
+func TestRecursive(t *testing.T) {
+	countDown(t, 3)
+	end := make(chan int)
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		close(end)
+	}()
+}
+
+func countDown(t *testing.T, n int) {
+	if n > 0 {
+		countLater(t, n-1)
+	}
+}
+
+func countLater(t *testing.T, n int) { t.Helper(); countDown(t, n) }
 
 func TestOtherCleanup(t *testing.T) { cleansOther(t) }
 
@@ -222,6 +263,166 @@ func TestOtherPackage(t *testing.T) { cleansElsewhere(t) }
 
 func cleansElsewhere(t *testing.T) { helper.Wait(t, start(t)) }
 
+// The test itself keeps t in a struct or a closure and adds the cleanup, and then a helper starts the goroutine.
+func TestSuiteHere(t *testing.T) {
+	s := &suite{t: t, end: make(chan int)}
+	s.setUp()
+	startOn(t, s.end)
+}
+
+func startOn(t *testing.T, end chan int) {
+	go func() {
+		t.Error("in time")
+		close(end)
+	}()
+}
+
+func TestClosureHere(t *testing.T) {
+	end := make(chan int)
+	add := func() { t.Cleanup(func() { <-end }) }
+	add()
+	startOn(t, end)
+}
+
+func TestSuiteFromFunction(t *testing.T) {
+	end := make(chan int)
+	newSuite(t, end).setUp()
+	startOn(t, end)
+}
+
+func newSuite(t *testing.T, end chan int) *suite { return &suite{t: t, end: end} }
+
+func TestSuiteAndOwnGoroutine(t *testing.T) {
+	s := &suite{t: t, end: make(chan int)}
+	s.setUp()
+	go func() {
+		t.Error("in time")
+		close(s.end)
+	}()
+}
+
+// The goroutine adds the cleanup before the test can end.
+func TestHandshake(t *testing.T) {
+	ready, end := make(chan int), make(chan int)
+	go func() {
+		t.Cleanup(func() { <-end })
+		close(ready)
+		t.Error("in time")
+		close(end)
+	}()
+	<-ready
+}
+
+func TestHandshakeInHelper(t *testing.T) { <-startReady(t) }
+
+func startReady(t *testing.T) chan int {
+	ready, end := make(chan int), make(chan int)
+	go work(t, ready, end)
+	return ready
+}
+
+func work(t *testing.T, ready, end chan int) {
+	waitAtEnd(t, end)
+	close(ready)
+	t.Error("in time")
+	close(end)
+}
+
+// The same closure also runs in the test, and adds the cleanup there.
+func TestClosureInBoth(t *testing.T) {
+	done := make(chan int)
+	work := func(register bool) {
+		if register {
+			t.Cleanup(func() { <-done })
+			return
+		}
+		t.Error("in time")
+		close(done)
+	}
+	work(true)
+	go work(false)
+}
+
+func TestClosureInBothElsewhere(t *testing.T) {
+	done := make(chan int)
+	work := func(register bool) {
+		if register {
+			helper.Wait(t, done)
+			return
+		}
+		t.Error("in time")
+		close(done)
+	}
+	work(true)
+	go work(false)
+}
+
+// The test of the parent runs its cleanups after its parallel subtests end.
+func TestParallelSubtest(t *testing.T) {
+	done := make(chan int)
+	parent := t
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		parent.Cleanup(func() { <-done })
+	})
+	go func() {
+		parent.Error("in time")
+		close(done)
+	}()
+}
+
+func TestParallelSubtestElsewhere(t *testing.T) {
+	done := make(chan int)
+	parent := t
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		helper.Wait(parent, done)
+	})
+	go func() {
+		parent.Error("in time")
+		close(done)
+	}()
+}
+
+// Each of the two values adds the cleanup.
+func TestMergedCleanup(t *testing.T) {
+	end := make(chan int)
+	var add func(func())
+	if len(t.Name()) > 3 {
+		add = t.Cleanup
+	} else {
+		add = t.Cleanup
+	}
+	add(func() { <-end })
+	startOn(t, end)
+}
+
+func TestCleanupOnEachPath(t *testing.T) {
+	end := make(chan int)
+	if len(t.Name()) > 3 {
+		t.Cleanup(func() { <-end })
+	} else {
+		waitAtEnd(t, end)
+	}
+	startOn(t, end)
+}
+
+func TestRecursiveHelper(t *testing.T) {
+	end := make(chan int)
+	waitAfter(t, end, 3)
+	startOn(t, end)
+}
+
+func waitAfter(t *testing.T, end chan int, n int) {
+	if n > 0 {
+		waitLater(t, end, n-1)
+		return
+	}
+	t.Cleanup(func() { <-end })
+}
+
+func waitLater(t *testing.T, end chan int, n int) { waitAfter(t, end, n) }
+
 // synctest.Test waits for the goroutine.
 func TestBubble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) { inBubble(t) })
@@ -300,6 +501,19 @@ func TestWaits(t *testing.T) {
 		close(end)
 	}()
 	<-end
+}
+
+// The goroutine possibly runs before the assignment, and the variable then has no function.
+func TestAssignedLater(t *testing.T) {
+	var report func(...any)
+	end := make(chan int)
+	go func() {
+		if report != nil {
+			report("possibly late")
+		}
+		close(end)
+	}()
+	report = t.Error
 }
 
 // The value belongs to the test of the parent, which waits.

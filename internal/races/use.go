@@ -237,10 +237,10 @@ func testMethod(call ssa.CallInstruction) (*types.Func, ssa.Value) {
 }
 
 // testMethodValue returns the method of package testing that the function value v runs, and the *testing.T or the interface from which the
-// code took the method, as in f := t.Error. The method is nil for each other value.
+// code took the method, as in f := t.Error. The method is nil for each other value, and for a variable that possibly has no value yet.
 func testMethodValue(v ssa.Value) (*types.Func, ssa.Value) {
 	if load, ok := v.(*ssa.UnOp); ok && isLoad(load) {
-		if sole, ok := engine.SoleValue(load.X); ok {
+		if sole, ok := engine.SoleValueAt(load); ok {
 			v = sole
 		}
 	}

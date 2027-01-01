@@ -4975,6 +4975,77 @@ func start(t *testing.T) {
 	}()
 }
 `},
+	{name: "cleanuplogsuite", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+type suite struct {
+	t   *testing.T
+	end chan int
+}
+
+func (s *suite) setUp() { s.t.Cleanup(func() { <-s.end }) }
+
+func TestLog(t *testing.T) {
+	s := &suite{t: t, end: make(chan int)}
+	s.setUp()
+	start(t, s.end)
+}
+
+func start(t *testing.T, end chan int) {
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "cleanuplogsubtest", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	parent, end := t, make(chan int)
+	t.Run("sub", func(t *testing.T) {
+		t.Parallel()
+		parent.Cleanup(func() { <-end })
+	})
+	start(parent, end)
+}
+
+func start(t *testing.T, end chan int) {
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}()
+}
+`},
+	{name: "cleanuplogboth", code: `
+func demo() {
+	all := func(_, _ string) (bool, error) { return true, nil }
+	testing.Main(all, []testing.InternalTest{{Name: "TestLog", F: TestLog}, {Name: "TestOther", F: func(*testing.T) { time.Sleep(50 * time.Millisecond) }}}, nil, nil)
+}
+
+func TestLog(t *testing.T) {
+	end := make(chan int)
+	work := func(register bool) {
+		if register {
+			t.Cleanup(func() { <-end })
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+		t.Log("in time")
+		close(end)
+	}
+	work(true)
+	go work(false)
+}
+`},
 	{name: "latelogvalue", rule: report.RuleTestEnd, shows: "panic", code: `
 func demo() {
 	all := func(_, _ string) (bool, error) { return true, nil }
