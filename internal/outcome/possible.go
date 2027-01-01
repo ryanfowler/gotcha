@@ -688,13 +688,12 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 	}
 	holds := isTrue == (iteration == 0)
 	if x, ok := cond.(*ssa.BinOp); ok {
-		if counter, ok := x.X.(*ssa.Phi); ok && counter.Block() == branch.Block() {
-			first := firstValue(counter)
-			if first == nil {
+		b := branch.Block()
+		if phi, ok := x.Y.(*ssa.Phi); isPhiOf(x.X, b) || ok && isPhiOf(phi, b) && isChanged(phi) {
+			compared := *x
+			if compared.X, compared.Y = beforeLoop(x.X, b), beforeLoop(x.Y, b); compared.X == nil || compared.Y == nil {
 				return Unclear
 			}
-			compared := *x
-			compared.X = first
 			v, want, ok := testOf(&compared, holds)
 			if !ok {
 				return Unclear
@@ -770,6 +769,29 @@ func implies(nums numbers, known, want []test) bool {
 		}
 	}
 	return len(nums) > 0 && len(nums.and(wanted.others())) == 0
+}
+
+func isPhiOf(v ssa.Value, b *ssa.BasicBlock) bool {
+	phi, ok := v.(*ssa.Phi)
+	return ok && phi.Block() == b
+}
+
+// beforeLoop returns the value of v at the first condition of the loop with the first block b. It is v itself if no iteration changes v, and nil
+// if the value is not known.
+func beforeLoop(v ssa.Value, b *ssa.BasicBlock) ssa.Value {
+	if !isPhiOf(v, b) {
+		return v
+	}
+	phi := v.(*ssa.Phi)
+	if first := firstValue(phi); first != nil {
+		return first
+	}
+	for i, pred := range b.Preds {
+		if b.Dominates(pred) && phi.Edges[i] != v {
+			return nil
+		}
+	}
+	return v
 }
 
 // firstValue returns the value that the counter of a loop has before the first iteration. It is nil if a condition before the loop selects it.

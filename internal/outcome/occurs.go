@@ -402,6 +402,9 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 			return s.load(x, want)
 		}
 	case *ssa.Convert:
+		if isTypeParam(x.X.Type()) || isTypeParam(x.Type()) {
+			return give(Unclear) // each type of the constraint has its own numbers
+		}
 		from, isBasic := x.X.Type().Underlying().(*types.Basic)
 		if to, ok := x.Type().Underlying().(*types.Basic); ok && isBasic && (from.Info()&to.Info()&types.IsInteger != 0 || from.Info()&to.Info()&types.IsString != 0) {
 			if from.Info()&types.IsInteger == 0 {
@@ -419,6 +422,11 @@ func (s *sources) valueOf(v ssa.Value, want []test) source {
 		return anyOf(v.Type(), want)
 	}
 	return give(Unclear)
+}
+
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
 }
 
 // integerType tells which numbers an integer type has on the platform of the analysis.
@@ -809,17 +817,18 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		if mask, ok := x.Y.(*ssa.Const); ok && mask.Value != nil && len(want) == 1 && want[0].value != nil && want[0].value.Kind() == constant.Int && s.outside(x.X) {
 			bits, isPart := constant.ToInt(mask.Value), constant.BinaryOp(want[0].value, token.AND, mask.Value)
 			if want[0].op == token.EQL && constant.Compare(isPart, token.EQL, want[0].value) || want[0].op == token.NEQ && constant.Sign(bits) != 0 {
-				if _, isConverted := x.X.(*ssa.Convert); !isConverted {
-					return give(Possible)
-				}
-				// A conversion from a smaller type does not give each number.
-				number := want[0].value
+				// A number from outside is possibly a smaller one after a conversion, and then does not have each bit.
+				numbers := []constant.Value{want[0].value}
 				if want[0].op == token.NEQ {
-					if number = bits; constant.Compare(want[0].value, token.EQL, bits) {
-						number = constant.MakeInt64(0)
+					numbers = []constant.Value{constant.MakeInt64(0), constant.BinaryOp(bits, token.AND, constant.UnaryOp(token.SUB, bits, 0)), bits}
+				}
+				found := give(Unclear)
+				for _, n := range numbers {
+					if fits(constant.BinaryOp(n, token.AND, bits), want) == Possible {
+						found = found.or(s.value(x.X, []test{{op: token.EQL, value: n}}))
 					}
 				}
-				return s.value(x.X, []test{{op: token.EQL, value: number}}).or(give(Unclear))
+				return found
 			}
 		}
 	}

@@ -132,4 +132,79 @@ func Work(n uint8) error {
 	return f.Close()
 }
 `},
+	{name: "convertmasknamed", rule: report.RuleResourceLeak, code: `
+type bits uint16
+
+func demo() { Work(255) }
+
+func Work(n uint8) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if x := bits(uint16(n)); x&0x100 != 0 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "convertmaskother", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Work(0) }
+
+func Work(n uint8) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if uint16(n)&0x101 != 0x100 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "convertmasklow", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { Work(1) }
+
+func Work(n uint8) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if uint16(n)&0x101 != 0 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	{name: "convertgeneric", rule: report.RuleResourceLeak, code: `
+func demo() { Work(int8(-1)); Work(uint8(255)) }
+
+func Work[T ~int8 | ~uint8](n T) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if uint16(n) == 256 {
+		return nil
+	}
+	return f.Close()
+}
+`},
+	// A different function examines the converted number.
+	{name: "convertmaskparameter", rule: report.RuleResourceLeak, code: `
+func demo() { Work(255) }
+
+func Work(n uint8) { open(uint16(n)) }
+
+func open(n uint16) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if n&0x100 != 0 {
+		return nil
+	}
+	return f.Close()
+}
+`},
 }
