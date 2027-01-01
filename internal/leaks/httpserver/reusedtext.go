@@ -191,7 +191,7 @@ func removesKey(update *ssa.MapUpdate) bool {
 
 // textSearch is a search for a text of a request in the values that the instruction at uses.
 type textSearch struct {
-	at   ssa.Instruction
+	at   ssa.Instruction    // it is possibly in a different function than a variable
 	seen map[ssa.Value]bool // the values that the search already examined
 }
 
@@ -242,17 +242,19 @@ func (s textSearch) find(v ssa.Value) *ssa.Call {
 				return s.find(address.X)
 			}
 		case *ssa.Alloc:
-			return s.find(address)
+			return s.first(storedIn(address, x, false)) // the value is a copy from the time of the load
 		}
 	case *ssa.Alloc:
-		return s.first(s.storedIn(x))
+		return s.first(storedIn(x, s.at, true))
 	}
 	return nil
 }
 
-// storedIn returns the values that the function of variable stores in it, its fields, and its elements. It ignores a value
-// that a later statement always replaces before at, as in id = strings.Clone(id).
-func (s textSearch) storedIn(variable *ssa.Alloc) (values []ssa.Value) {
+// storedIn returns the values that the function of variable stores in it, its fields, and its elements, and that the variable
+// can have when the instruction at runs. It ignores a value that the code replaces on each path to at, as in
+// id = strings.Clone(id). If keeps is true, at keeps the address of the variable, so the values of later stores count too.
+func storedIn(variable *ssa.Alloc, at ssa.Instruction, keeps bool) (values []ssa.Value) {
+	var stores []*ssa.Store
 	addresses := []ssa.Value{variable}
 	for len(addresses) > 0 {
 		address := addresses[0]
@@ -260,8 +262,8 @@ func (s textSearch) storedIn(variable *ssa.Alloc) (values []ssa.Value) {
 		for _, use := range *address.Referrers() {
 			switch x := use.(type) {
 			case *ssa.Store:
-				if x.Addr == address && !s.isReplaced(x) {
-					values = append(values, x.Val)
+				if x.Addr == address {
+					stores = append(stores, x)
 				}
 			case *ssa.FieldAddr:
 				addresses = append(addresses, x)
@@ -270,15 +272,30 @@ func (s textSearch) storedIn(variable *ssa.Alloc) (values []ssa.Value) {
 			}
 		}
 	}
+	for _, store := range stores {
+		replaces := func(instr ssa.Instruction) bool {
+			later, ok := instr.(*ssa.Store)
+			return ok && later != store && slices.Contains(stores, later) && hasVariable(later.Addr, store.Addr)
+		}
+		if store.Parent() != at.Parent() || engine.Reaches(store, at, replaces, nil) || keeps && inspect.CanFollow(at, store) {
+			values = append(values, store.Val)
+		}
+	}
 	return values
 }
 
-// isReplaced reports whether the code always stores a different value at the address of first, between first and s.at.
-func (s textSearch) isReplaced(first *ssa.Store) bool {
-	return first.Parent() == s.at.Parent() && slices.ContainsFunc(*first.Addr.Referrers(), func(use ssa.Instruction) bool {
-		later, ok := use.(*ssa.Store)
-		return ok && later != first && later.Addr == first.Addr && engine.Dominates(first, later) && engine.Dominates(later, s.at)
-	})
+// hasVariable reports whether the variable at the address whole is the variable at part, or a struct that contains it.
+func hasVariable(whole, part ssa.Value) bool {
+	for {
+		if engine.SameAddress(whole, part) {
+			return true
+		}
+		field, ok := part.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		part = field.X
+	}
 }
 
 // canHaveText reports whether a value of type t can refer to the memory of a text.

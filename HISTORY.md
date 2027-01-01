@@ -3227,6 +3227,9 @@ A scan found three wrong findings. In each one, the code replaces a value before
   pools now ask one question: does each path from the read to `Put` replace the object? For a deferred `Put`, the path goes to the return. A new value
   with the old memory, such as `*buf = *bytes.NewBuffer(out[:0])`, does not count. Two kinds of real bugs are now visible: a replacement before the
   read, and a goroutine that gets the object and not only its memory.
+- `reused-request-text` used a text that cannot get to the goroutine, because the function returns after the store. A store now counts only if a path
+  leads from it to the event without a second store to the same variable, or to the struct that contains it. A later store counts if the event keeps
+  the address of the variable. A copy has the value from the time of the copy. The other rules for reused memory have no such error.
 
 Accepted limits:
 
