@@ -1361,3 +1361,68 @@ func Bad(w http.ResponseWriter, r *http.Request, n int) {
 }
 `)
 }
+
+// TestCutTextInSQL has the functions that cut a constant part from a text. The result contains the other part of the text.
+func TestCutTextInSQL(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleRequestInSQL, `package p
+
+import (
+	"database/sql"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+var db *sql.DB
+var word = regexp.MustCompile("^[a-z]+$")
+
+func BadPrefix(w http.ResponseWriter, r *http.Request) {
+	if name, ok := strings.CutPrefix(r.FormValue("name"), "user:"); ok {
+		db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+	}
+}
+func BadSuffix(w http.ResponseWriter, r *http.Request) {
+	name, _ := strings.CutSuffix(r.FormValue("name"), ".json")
+	db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+}
+func BadFullText(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	if _, ok := strings.CutPrefix(name, "user:"); !ok {
+		return
+	}
+	db.Query("SELECT '" + name + "'") // want "the statement contains the text that FormValue gives"
+}
+func cut(s string) string { s, _ = strings.CutPrefix(s, "user:"); return s }
+func BadHelper(w http.ResponseWriter, r *http.Request) {
+	db.Query("SELECT '" + cut(r.FormValue("name")) + "'") // want "the statement contains the text that FormValue gives"
+}
+
+func GoodChecked(w http.ResponseWriter, r *http.Request) {
+	name, ok := strings.CutPrefix(r.FormValue("name"), "user:")
+	if !ok || !word.MatchString(name) {
+		return
+	}
+	db.Query("SELECT '" + name + "'")
+}
+func GoodKnown(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("name")
+	if rest, _ := strings.CutPrefix(name, "-"); rest != "id" {
+		return
+	}
+	db.Query("SELECT " + name)
+}
+func GoodBool(w http.ResponseWriter, r *http.Request) {
+	_, ok := strings.CutPrefix(r.FormValue("sort"), "-")
+	order := "ASC"
+	if ok {
+		order = "DESC"
+	}
+	db.Query("SELECT * FROM a ORDER BY id " + order)
+}
+func GoodConstant(w http.ResponseWriter, r *http.Request) {
+	name, _ := strings.CutPrefix("user:a", r.FormValue("name"))
+	db.Query("SELECT '" + name + "'")
+}
+`)
+}

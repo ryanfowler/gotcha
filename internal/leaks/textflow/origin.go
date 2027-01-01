@@ -117,7 +117,7 @@ var (
 	})
 	// keepsText matches the functions whose first result contains the text of their first argument.
 	keepsText = engine.NewFuncSet(map[string]string{
-		"strings": "TrimSpace Trim TrimLeft TrimRight TrimPrefix TrimSuffix ToLower ToUpper Title Clone",
+		"strings": "TrimSpace Trim TrimLeft TrimRight TrimPrefix TrimSuffix CutPrefix CutSuffix ToLower ToUpper Title Clone",
 		"net/url": "PathUnescape QueryUnescape JoinPath",
 	})
 	// parsesURL matches the functions that parse their first argument, a URL, and givesHost the methods whose result starts with the
@@ -138,6 +138,8 @@ var (
 	givesRequest = engine.NewFuncSet(map[string]string{"(github.com/labstack/echo/v*.Context) (*github.com/labstack/echo/v5.Context)": "Request"})
 	// testsPart matches the functions that examine only a part of a text. A client can select the other parts.
 	testsPart = engine.NewFuncSet(map[string]string{"strings": "HasPrefix HasSuffix"})
+	// cutsPart matches the functions whose second result is that of HasPrefix or HasSuffix.
+	cutsPart = engine.NewFuncSet(map[string]string{"strings": "CutPrefix CutSuffix"})
 )
 
 // maxValues is the number of values that one search examines.

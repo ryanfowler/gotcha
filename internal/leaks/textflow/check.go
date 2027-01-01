@@ -173,18 +173,22 @@ func (c *check) limits(cond ssa.Value, holds bool) bool {
 		case *ssa.Lookup:
 			return c.depends(tuple.Index, "")
 		case *ssa.Call:
-			if c.isStep(tuple) {
-				return false // the call gives the text only with this result
+			if c.isStep(tuple) || x.Index == 1 && cutsPart.HasFunc(engine.CalleeOf(&tuple.Call)) && c.permits(tuple, holds) {
+				return false // the call gives the text only with this result, or it examines only a part
 			}
 		}
 	case *ssa.Call:
-		if callee := engine.CalleeOf(&x.Call); callee != nil && len(x.Call.Args) == 2 && (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) {
-			if part, ok := inspect.StringConst(x.Call.Args[1]); ok && c.isText(x.Call.Args[0]) && !(c.origin.inHost && holds && c.limitsHost(callee, x.Call.Args[0], part)) {
-				return false
-			}
+		if callee := engine.CalleeOf(&x.Call); (testsPart.HasFunc(callee) || holds && engine.FuncIs(callee, "strings.Contains")) && c.permits(x, holds) {
+			return false
 		}
 	}
 	return c.dependsNew(cond)
+}
+
+// permits reports whether a client can still select the text if test, which looks for a constant part in the text, has the result holds.
+func (c *check) permits(test *ssa.Call, holds bool) bool {
+	part, ok := inspect.StringConst(test.Call.Args[1])
+	return ok && c.isText(test.Call.Args[0]) && !(c.origin.inHost && holds && c.limitsHost(engine.CalleeOf(&test.Call), test.Call.Args[0], part))
 }
 
 // limitsCompared is limits for a comparison.
@@ -313,12 +317,12 @@ func (c *check) isStep(call *ssa.Call) bool {
 // text of the client, and part is the second argument.
 func (c *check) limitsHost(test *types.Func, text ssa.Value, part string) bool {
 	switch test.Name() {
-	case "HasPrefix":
+	case "HasPrefix", "CutPrefix":
 		if _, host, ok := strings.Cut(part, "://"); ok {
 			return strings.ContainsAny(host, "/?#") // https://example.com is also the start of https://example.com.evil.example
 		}
 		return !strings.HasPrefix("https://", part) && !strings.HasPrefix("http://", part)
-	case "HasSuffix":
+	case "HasSuffix", "CutSuffix":
 		at, ok := text.(ssa.Instruction)
 		return ok && text != c.origin.source && slices.ContainsFunc(c.origin.flow.OriginsOf(text, "", at), Origin.isChanged)
 	}
