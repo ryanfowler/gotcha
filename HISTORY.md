@@ -3290,6 +3290,10 @@ its callers, one such caller is sufficient for a proof. The known findings in mo
   each value. Rejected: a search for this store (about 80 lines). It changed no finding in consul and 40 small projects.
 - The users of `dominatesReturns` in `fieldreport.go` and `turn.go` stay. They ask about a call that returned, or about a send that possibly is missing.
 - Accepted limit: a check of an error that a function of the package gives also makes the finding `likely`.
+- The check can also be in a helper, such as `check(locked)` before the lock. If the helper always stops for the arguments of this run, there is no
+  finding. If this is not clear, the finding is `likely` only if the helper stops because of an argument that the function got from its caller.
+- A deferred call keeps its arguments, because Go evaluates them at the defer statement. The state of the objects can change until the call.
+- Accepted limit: if the branch that stops takes the same lock before its panic, a real deadlock in this branch has no finding.
 
 ## Functions with only a pointer result
 

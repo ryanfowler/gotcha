@@ -141,9 +141,20 @@ type sources struct {
 // stack has the calls through which the search came to the function fn. The parameters of fn then have the values of the call. The same calls
 // are always the same object. If call is nil, code outside of the package calls fn, an exported function, with all kinds of arguments.
 type stack struct {
-	call *ssa.Call
+	call ssa.CallInstruction // possibly a defer statement: it has the arguments, but the state can change before the call
 	fn   *ssa.Function
 	up   *stack
+}
+
+// withState returns the calls for a search of the state before the code of c. It is nil if the last call is deferred: the state can change after
+// the defer statement.
+func (c *stack) withState() *stack {
+	if c != nil {
+		if _, ok := c.call.(*ssa.Defer); ok {
+			return nil
+		}
+	}
+	return c
 }
 
 // enter returns the calls for the code of callee, or false if there are too many of them.

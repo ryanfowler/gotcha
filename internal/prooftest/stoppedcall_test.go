@@ -38,6 +38,36 @@ func (s *store) save(locked bool) {
 }
 `
 
+const saveLater = `
+func (s *store) saveLater(locked bool) {
+	s.mu.Lock()
+	defer s.flush(locked)
+	s.n++
+}
+`
+
+// flush calls a helper that stops if its argument is true.
+const assert = store + `
+func check(locked bool) {
+	if locked {
+		panic("the lock is held")
+	}
+}
+
+func (s *store) flush(locked bool) {
+	check(locked)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+
+func (s *store) save(locked bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush(locked)
+}
+`
+
 const flushOpen = store + `
 func (s *store) flush() {
 	if s.closed {
@@ -274,6 +304,98 @@ func hold(s *store) {
 	defer s.mu.Unlock()
 	s.flush(false)
 }
+`},
+	// Go examines the argument of a deferred call at the defer statement.
+	{name: "stopdeferred", code: flush + `
+func demo() { try(func() { new(store).saveLater(true) }) }
+` + saveLater},
+	{name: "stopdeferredboth", rule: report.RuleSelfDeadlock, shows: "deadlock", code: flush + `
+func demo() {
+	try(func() { new(store).saveLater(true) })
+	new(store).saveLater(false)
+}
+` + saveLater},
+	// The state can change between the defer statement and the call.
+	{name: "stopdeferredfield", rule: report.RuleSelfDeadlock, shows: "deadlock", code: flushOpen + `
+func demo() { new(store).save() }
+
+func (s *store) save() {
+	s.mu.Lock()
+	defer s.flush()
+	s.n++
+}
+
+func (s *store) Close() { s.closed = true }
+`},
+	// A helper stops.
+	{name: "stophelper", code: assert + `
+func demo() { try(func() { new(store).save(true) }) }
+`},
+	{name: "stophelperfalse", rule: report.RuleSelfDeadlock, shows: "deadlock", code: assert + `
+func demo() { new(store).save(false) }
+`},
+	{name: "stophelperboth", rule: report.RuleSelfDeadlock, shows: "deadlock", code: assert + `
+func demo() {
+	try(func() { new(store).save(true) })
+	new(store).save(false)
+}
+`},
+	{name: "stophelperunclear", rule: report.RuleSelfDeadlock, code: assert + `
+func demo() { try(func() { new(store).close() }) }
+
+func (s *store) close() {
+	s.closed = true
+	s.save(s.closed)
+}
+`},
+	// The helper of the helper stops.
+	{name: "stophelperinner", code: store + `
+func check(locked bool) {
+	if locked {
+		panic("the lock is held")
+	}
+}
+
+func checkAll(locked bool) { check(locked) }
+
+func (s *store) flush(locked bool) {
+	checkAll(locked)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+
+func (s *store) save() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush(true)
+}
+
+func demo() { try(func() { new(store).save() }) }
+`},
+	// The helper can panic for a different reason.
+	{name: "stophelperother", rule: report.RuleSelfDeadlock, shows: "deadlock", code: store + `
+func (s *store) add(n int) {
+	if n < 0 {
+		panic("a negative number")
+	}
+	s.n += n
+}
+
+func (s *store) flush(names []string) {
+	s.add(len(names))
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+
+func (s *store) save(names []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush(names)
+}
+
+func demo() { new(store).save(os.Args) }
 `},
 	// Other packages can also call the function, but this call stops.
 	{name: "stopexported", code: store + `
