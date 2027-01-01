@@ -3501,3 +3501,5 @@ A scan found three functions of the engine with a wrong answer. Many rules use t
 - A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
   the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
   the literal, or the address of the variable makes the number of iterations unknown.
+- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
+  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.

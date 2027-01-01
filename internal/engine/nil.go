@@ -54,7 +54,7 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 				return !isOnlyRead(r.Fn.(*ssa.Function).FreeVars[i])
 			}
 			return true
-		}) && assigned
+		}) && assigned && storedBefore(variable, x)
 	case *ssa.Call:
 		callee := x.Call.StaticCallee()
 		if SSAFuncIs(callee, "errors.New", "fmt.Errorf") {
@@ -79,6 +79,17 @@ func neverNil(v ssa.Value, at ssa.Instruction, depth int) bool {
 		return succeeded
 	}
 	return false
+}
+
+// storedBefore reports whether each run stores a value in variable before load reads it. Only the function of load stores values there.
+func storedBefore(variable *ssa.Alloc, load *ssa.UnOp) bool {
+	if fn := load.Parent(); load.Block() == fn.Recover {
+		return !Recovers(fn) // a panic can come before each store
+	}
+	return !Reaches(variable, load, func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		return ok && store.Addr == variable
+	}, nil)
 }
 
 // NeverNilOnEdge reports whether the value i of phi is not nil when the function takes the path that
