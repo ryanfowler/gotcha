@@ -288,7 +288,7 @@ func casesOf(sel *ssa.Select) numbers {
 	var cases numbers
 	surely := false
 	for i, state := range sel.States {
-		if !neverReady(sel, state) {
+		if !NeverReady(sel, state) {
 			cases = append(cases, span{int64(i), int64(i)})
 		}
 		surely = surely || !sel.Blocking && surelyReady(sel, state)

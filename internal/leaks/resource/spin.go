@@ -10,6 +10,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/engine"
 	"github.com/ryanfowler/gotcha/internal/leaks/inspect"
+	"github.com/ryanfowler/gotcha/internal/outcome"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -124,9 +125,19 @@ func isArgument(store *ssa.Store) bool {
 	return ok
 }
 
+// selectedReceive returns the receive case whose body the edge enters, and its select statement. It returns nil if there is none, or if
+// the case can never run.
+func selectedReceive(from, to *ssa.BasicBlock) (*ssa.Select, *ssa.SelectState) {
+	sel, st := engine.Selected(from, to)
+	if st == nil || st.Dir != types.RecvOnly || outcome.NeverReady(sel, st) {
+		return nil, nil
+	}
+	return sel, st
+}
+
 // endSeen returns the end that the function sees when it goes from one block to the next.
 func endSeen(c *inspect.Checker, from, to *ssa.BasicBlock) (seenEnd, bool) {
-	if sel, st := engine.Selected(from, to); st != nil && st.Dir == types.RecvOnly {
+	if sel, st := selectedReceive(from, to); st != nil {
 		if ctx := inspect.ContextOfDone(st.Chan); ctx != nil {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
@@ -152,7 +163,7 @@ func endSeen(c *inspect.Checker, from, to *ssa.BasicBlock) (seenEnd, bool) {
 		return end, true
 	case *ssa.Select:
 		for b := from; b.Idom() != nil; b = b.Idom() {
-			if sel, st := engine.Selected(b.Idom(), b); st != nil && sel == x {
+			if sel, st := selectedReceive(b.Idom(), b); st != nil && sel == x {
 				end.receive, end.source, end.pos = x, inspect.ContextValue(st.Chan), st.Pos
 				return end, true
 			}

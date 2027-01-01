@@ -54,7 +54,7 @@ var leaksRules = []RuleInfo{
 		Module:      ModuleLeaks,
 		Severity:    SeverityWarning,
 		Summary:     "HTTP response body is not closed on a return path",
-		Finds:       "An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request. It is correct if the function reads the body to its end, as in `io.ReadAll(resp.Body)`: this releases the connection. It is also correct if the function cancels the context of the request when it returns, as in `defer cancel()`: this closes the connection. But in a loop, the connections accumulate until the function returns",
+		Finds:       "An `*http.Response.Body` that is not closed on a successful return path. Also the `Body` of an object that the code gets from S3. A helper function, also one of a different package, can send the request. A function of the same package that only examines the status or the headers of the response does not close the body. It is correct if the function reads the body to its end, as in `io.ReadAll(resp.Body)`: this releases the connection. It is also correct if the function cancels the context of the request when it returns, as in `defer cancel()`: this closes the connection. But in a loop, the connections accumulate until the function returns",
 		Cause:       "An unclosed *http.Response.Body leaks connections, memory, and transport goroutines.",
 		Fix:         "Call defer resp.Body.Close() immediately after checking err == nil.",
 		Consequence: ConsequenceLeak,
