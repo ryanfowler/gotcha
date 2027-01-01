@@ -54,15 +54,15 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 	newChannel := func(instr ssa.Instruction) bool { return instr == ch }
 	loops := func(instr ssa.Instruction) bool { return engine.Reaches(instr, instr, newChannel, nil) }
 	r := u.receivers[0]
+	getsValue := len(u.sends)+len(u.sent) > 0 // possibly before the return
 	var ends []ssa.Instruction
 	var ended []inspect.Edge
 	wait, need, fix := "for a close of", "a close", "defer the close of the channel before the first return"
 	if r.sel != nil {
 		wait, need, fix = "for", "a send or a close", "select on context cancellation, or close the channel on each path"
-		if r.chExits {
-			ends = append(ends, u.closes...)
-			ends = append(ends, u.sends...)
-			ended = append(ended, u.sent...)
+		ends, ended = u.endings(r.exits)
+		if r.exits == afterClose {
+			need = "a close"
 		}
 		// Any alternative local channel whose select case can exit the worker
 		// can also unblock and terminate it.
@@ -77,8 +77,9 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 			if au.escapes {
 				return
 			}
-			if alt.exits {
-				altEnds := append(slices.Clone(au.closes), au.sends...)
+			getsValue = getsValue || len(au.sends)+len(au.sent) > 0
+			if alt.exits != never {
+				altEnds, altEnded := au.endings(alt.exits)
 				beforeAlt := func(instr ssa.Instruction) bool { return engine.MayPrecede(instr, r.start, alt.ch) }
 				loopsAlt := func(instr ssa.Instruction) bool {
 					return engine.Reaches(instr, instr, func(x ssa.Instruction) bool { return x == alt.ch }, nil)
@@ -87,7 +88,7 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 					return
 				}
 				ends = append(ends, altEnds...)
-				ended = append(ended, au.sent...)
+				ended = append(ended, altEnded...)
 			}
 		}
 	} else {
@@ -118,16 +119,40 @@ func checkStuckReceiver(c *inspect.Checker, fn *ssa.Function, ch *ssa.MakeChan) 
 		{Pos: r.start.Pos(), Label: "goroutine started here"},
 		{Pos: r.waitPos(), Label: "goroutine waits " + wait + " the channel here", Kind: report.StepConflict},
 	}
-	left.addDoubts(c, c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
+	f := c.Emit(fn, report.RuleGoroutineLeak, r.waitPos(), "goroutine-leak",
 		"goroutine leaks on a channel receive",
 		fmt.Sprintf("goroutine started at %s waits forever %s the channel created at %s if the caller returns%s without %s; %s",
 			c.At(r.start.Pos()), wait, c.At(ch.Pos()), where, need, fix),
-		append(evidence, returns...)))
+		append(evidence, returns...))
+	left.addDoubts(c, f)
+	if f != nil && getsValue && inspect.Repeats(r.wait()) && mayEnd(c, r.wait(), true) {
+		f.Assume(doubtEnd)
+	}
+}
+
+// loopEnd tells when the select statement of a goroutine stops its loop after it receives from a channel.
+type loopEnd int
+
+const (
+	never      loopEnd = iota
+	afterClose         // only after a close of the channel
+	afterValue         // possibly also after a value
+)
+
+// endings returns the instructions, and the steps after a select statement, that can end a goroutine whose select statement has the channel.
+func (u *feed) endings(e loopEnd) (ends []ssa.Instruction, ended []inspect.Edge) {
+	if e >= afterClose {
+		ends = slices.Clone(u.closes)
+	}
+	if e == afterValue {
+		ends, ended = append(ends, u.sends...), slices.Clone(u.sent)
+	}
+	return ends, ended
 }
 
 type altChan struct {
 	ch    *ssa.MakeChan
-	exits bool // true if receiving from ch in the select can exit the goroutine
+	exits loopEnd
 }
 
 // receiver is a goroutine that only receives from a channel (directly or via
@@ -136,7 +161,7 @@ type receiver struct {
 	start    *ssa.Go
 	receive  *ssa.UnOp
 	sel      *ssa.Select
-	chExits  bool // for sel: true if the primary channel's select case can exit
+	exits    loopEnd // for sel: the case of the primary channel
 	altChans []altChan
 	// untilClose is true if the goroutine continues until a close of the
 	// channel. If it is false, then one value is sufficient.
@@ -313,35 +338,41 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 	if len(receives) == 0 && len(selects) == 1 {
 		sel := selects[0]
 		selLoops := inspect.Repeats(sel)
-		caseCanExit := func(caseIdx int) bool {
+		closed := closedEdges(sel)
+		onlyOpen := func(from, to *ssa.BasicBlock) bool { return slices.Contains(closed, inspect.Edge{from, to}) }
+		exitsOf := func(caseIdx int) loopEnd {
 			if !selLoops {
-				return true
+				return afterValue
 			}
 			from, to := engine.CaseEdge(sel, caseIdx)
 			if from == nil {
 				// Conservatively assume exit if we cannot identify case entry block.
-				return true
+				return afterValue
 			}
 			stopAtSel := func(instr ssa.Instruction) bool { return instr == sel }
 			if len(to.Instrs) == 0 || inspect.UnreachableBlock(to) {
-				return false
+				return never
 			}
 			startInstr := to.Instrs[0]
-			if _, isRet := startInstr.(*ssa.Return); isRet {
-				return true
-			}
+			found := never
 			for _, b := range fn.Blocks {
 				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-				if ok && !inspect.UnreachableBlock(b) && engine.Reaches(startInstr, ret, stopAtSel, nil) {
-					return true
+				if !ok || inspect.UnreachableBlock(b) {
+					continue
+				}
+				if startInstr == ret || engine.Reaches(startInstr, ret, stopAtSel, onlyOpen) {
+					return afterValue
+				}
+				if engine.Reaches(startInstr, ret, stopAtSel, nil) {
+					found = afterClose
 				}
 			}
-			return false
+			return found
 		}
 		// Every alternative in the blocking select must be a receive from a
 		// local channel created in u.fn (no external ctx.Done(), no timer, no
 		// sends).
-		chExits := false
+		chExits := never
 		altIndex := make(map[*ssa.MakeChan]int)
 		var alts []altChan
 		for i, st := range sel.States {
@@ -349,9 +380,9 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 				u.escapes = true
 				return
 			}
-			exits := caseCanExit(i)
+			exits := exitsOf(i)
 			if slices.Contains(values, st.Chan) {
-				chExits = chExits || exits
+				chExits = max(chExits, exits)
 				continue
 			}
 			alt := resolveLocalMakeChan(u.fn, start, st.Chan)
@@ -360,7 +391,7 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 				return
 			}
 			if idx, ok := altIndex[alt]; ok {
-				alts[idx].exits = alts[idx].exits || exits
+				alts[idx].exits = max(alts[idx].exits, exits)
 			} else {
 				altIndex[alt] = len(alts)
 				alts = append(alts, altChan{ch: alt, exits: exits})
@@ -369,7 +400,7 @@ func (u *feed) start(start *ssa.Go, fn *ssa.Function, ch ssa.Value) {
 		u.receivers = append(u.receivers, receiver{
 			start:      start,
 			sel:        sel,
-			chExits:    chExits,
+			exits:      chExits,
 			altChans:   alts,
 			untilClose: false,
 		})
@@ -511,11 +542,8 @@ func onlyClosesChan(fn *ssa.Function, ch ssa.Value) bool {
 	return closed
 }
 
-// closedEdges returns the edges on which the receive found a closed channel.
-func closedEdges(receive *ssa.UnOp) []inspect.Edge {
-	if !receive.CommaOk {
-		return nil
-	}
+// closedEdges returns the edges on which the receive, or the select statement, found a closed channel.
+func closedEdges(receive ssa.Value) []inspect.Edge {
 	var edges []inspect.Edge
 	for _, ref := range *receive.Referrers() {
 		ok, isExtract := ref.(*ssa.Extract)

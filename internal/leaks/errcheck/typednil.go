@@ -241,7 +241,8 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 		return false
 	}
 	if gives.OnlyFor != "" {
-		if k, ok := call.Call.Args[gives.Param].(*ssa.Const); ok && k.Value != nil && k.Value.ExactString() != gives.OnlyFor {
+		arg := call.Call.Args[gives.Param]
+		if k, ok := arg.(*ssa.Const); ok && k.Value != nil && k.Value.ExactString() != gives.OnlyFor || isOther(arg, gives.OnlyFor, call) {
 			return false
 		}
 	}
@@ -252,6 +253,30 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 		arg = inspect.BeforeInterface(arg) // the parameter can have the type any
 		return (inspect.IsError(arg.Type()) || isErrorPointer(arg.Type())) && !isUnexamined(arg, call)
 	})
+}
+
+// isOther reports whether the conditions around call show that arg is not equal to the constant with the exact text value:
+//
+//	if code == http.StatusOK {
+//		return nil
+//	}
+//	return newStatus(code)
+func isOther(arg ssa.Value, value string, call *ssa.Call) (is bool) {
+	engine.Conditions(call, func(branch *ssa.If, holds bool) {
+		compare, ok := branch.Cond.(*ssa.BinOp)
+		if !ok || compare.X != arg && compare.Y != arg {
+			return
+		}
+		k, ok := compare.Y.(*ssa.Const)
+		if !ok {
+			k, ok = compare.X.(*ssa.Const)
+		}
+		if ok && k.Value != nil {
+			isEqual := k.Value.ExactString() == value
+			is = is || compare.Op == token.EQL && isEqual != holds || compare.Op == token.NEQ && isEqual == holds
+		}
+	})
+	return is
 }
 
 // examinesReceiver reports whether call runs only for one result of a different method of the same object, which can show

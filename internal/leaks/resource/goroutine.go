@@ -262,7 +262,14 @@ func checkLocalChanLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, 
 	if isUnclear && f != nil {
 		f.Assume("The function can return before it receives all the values.")
 	}
-	doubtReturn(c, f, step, send)
+	// The count has the sends of all these goroutines, so none of them can end early.
+	var waits []ssa.Instruction
+	for _, g := range leaking {
+		for _, site := range g.sends {
+			waits = append(waits, site.send, site.wait())
+		}
+	}
+	doubtReturn(c, f, step, waits...)
 }
 
 func emitSendLeak(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, goInstr *ssa.Go, send *ssa.Send, rets []*ssa.Return, chanCap, numSenders, totalSends, gotRecvs int) *claim.Finding {
@@ -328,11 +335,7 @@ func showReturns(c *inspect.Checker, rets []*ssa.Return, how string) (where stri
 //		ch <- v
 //	}()
 func checkSend(c *inspect.Checker, fn *ssa.Function, mc *ssa.MakeChan, g chanGoSender, site chanSendSite, recvs map[ssa.Instruction]bool, recvEdges map[cfgEdge]bool) bool {
-	wait := ssa.Instruction(site.send)
-	if site.deferInstr != nil {
-		wait = site.deferInstr
-	}
-	left := leavesWaiting(c, fn, g.goInstr, wait,
+	left := leavesWaiting(c, fn, g.goInstr, site.wait(),
 		func(instr ssa.Instruction) bool { return recvs[instr] },
 		func(from, to *ssa.BasicBlock) bool { return recvEdges[cfgEdge{from, to}] })
 	if left == nil {
@@ -359,28 +362,10 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 	if needsCaller(fn, start, wait) || !c.Outcomes().Runs(start) || !c.Outcomes().Runs(wait) {
 		return nil
 	}
-	signals, signalEdges := signalsWithout(fn, start, wait)
-	conditions := conditionsBefore(start, wait)
-	d := &departure{start: start, wait: wait, stop: func(instr ssa.Instruction) bool { return signals[instr] || stop(instr) }}
-	// isExcluded reports whether the goroutine did not get to wait if fn takes the step.
-	isExcluded := func(from, to *ssa.BasicBlock) bool {
-		branch, holds := branchOf(from, to)
-		return blocked(from, to) || signalEdges[cfgEdge{from, to}] || branch != nil && slices.ContainsFunc(conditions, func(cond condition) bool {
-			value, holds := engine.PeelNot(branch.Cond, holds)
-			return cond.holds != holds && isSameValue(cond.value, value)
-		})
-	}
-	mayBeExcluded := func(from, to *ssa.BasicBlock) bool {
-		branch, holds := branchOf(from, to)
-		return isExcluded(from, to) || branch != nil && slices.ContainsFunc(conditions, func(cond condition) bool {
-			return c.Outcomes().MayExclude(cond.value, cond.holds, branch.Cond, holds)
-		})
-	}
-	for _, b := range fn.Blocks {
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			d.rets = append(d.rets, ret)
-		}
-	}
+	w := waitingFor(c, start, wait)
+	d := &departure{start: start, wait: wait, rets: returnsOf(fn), stop: func(instr ssa.Instruction) bool { return w.signals[instr] || stop(instr) }}
+	isExcluded := func(from, to *ssa.BasicBlock) bool { return blocked(from, to) || w.excludes(from, to) }
+	mayBeExcluded := func(from, to *ssa.BasicBlock) bool { return blocked(from, to) || w.mayExclude(from, to) }
 	find := func(blocked func(from, to *ssa.BasicBlock) bool) bool {
 		rets, step := c.Outcomes().WayToReturn(start, d.rets, d.stop, blocked)
 		if len(rets) > 0 {
@@ -391,7 +376,7 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 	if find(mayBeExcluded) {
 		return d
 	}
-	if len(conditions) == 0 || !find(isExcluded) {
+	if len(w.conditions) == 0 || !find(isExcluded) {
 		return nil
 	}
 	// Block each open step without which a way to the same return stays. The other ones are then on each way that stays.
@@ -410,6 +395,52 @@ func leavesWaiting(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, wait ssa
 		}
 	}
 	return d
+}
+
+func returnsOf(fn *ssa.Function) (rets []*ssa.Return) {
+	for _, b := range fn.Blocks {
+		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			rets = append(rets, ret)
+		}
+	}
+	return rets
+}
+
+// waiting is what the function that starts a goroutine can know while the goroutine waits.
+type waiting struct {
+	c           *inspect.Checker
+	conditions  []condition
+	signals     map[ssa.Instruction]bool // the receives that do not end, see signalsWithout
+	signalEdges map[cfgEdge]bool
+}
+
+// waitingFor returns the knowledge about the goroutine of start while it is at the first of waits. Each of the others is the call of the
+// function that has the one before it, and the last one is in the function that start runs.
+func waitingFor(c *inspect.Checker, start *ssa.Go, waits ...ssa.Instruction) waiting {
+	last := len(waits) - 1
+	w := waiting{c: c, conditions: conditionsBefore(start, waits[last])}
+	for i, wait := range waits[:last] {
+		w.conditions = append(w.conditions, conditionsBefore(waits[i+1].(ssa.CallInstruction), wait)...)
+	}
+	w.signals, w.signalEdges = signalsWithout(start.Parent(), start, waits[last])
+	return w
+}
+
+// excludes reports whether the goroutine surely does not wait if its starter takes the step.
+func (w waiting) excludes(from, to *ssa.BasicBlock) bool {
+	branch, holds := branchOf(from, to)
+	return w.signalEdges[cfgEdge{from, to}] || branch != nil && slices.ContainsFunc(w.conditions, func(cond condition) bool {
+		step := conditionOf(branch.Cond, holds)
+		return cond.holds != step.holds && isSameValue(cond.value, step.value)
+	})
+}
+
+// mayExclude reports whether the goroutine possibly does not wait if its starter takes the step.
+func (w waiting) mayExclude(from, to *ssa.BasicBlock) bool {
+	branch, holds := branchOf(from, to)
+	return w.excludes(from, to) || branch != nil && slices.ContainsFunc(w.conditions, func(cond condition) bool {
+		return w.c.Outcomes().MayExclude(cond.value, cond.holds, branch.Cond, holds)
+	})
 }
 
 // addDoubts adds the assumptions of f, a finding about the departure. f can be nil.
@@ -465,21 +496,50 @@ type condition struct {
 	holds bool
 }
 
-// conditionsBefore returns the conditions that lead to wait in the goroutine of start. If a condition reads a parameter, the result also has the
-// argument, because the function that starts the goroutine can examine it too.
-func conditionsBefore(start *ssa.Go, wait ssa.Instruction) (conditions []condition) {
-	engine.Conditions(wait, func(branch *ssa.If, holds bool) {
-		value, holds := engine.PeelNot(branch.Cond, holds)
-		conditions = append(conditions, condition{value, holds})
-		values := []ssa.Value{value}
-		if compared, ok := value.(*ssa.BinOp); ok {
-			values = append(values, compared.X, compared.Y)
+// conditionOf returns the condition for the result holds of v. A negation, or a comparison of a bool with a constant, such as ok == false, gives the
+// condition of the bool.
+func conditionOf(v ssa.Value, holds bool) condition {
+	for {
+		v, holds = engine.PeelNot(v, holds)
+		test, ok := v.(*ssa.BinOp)
+		if !ok || test.Op != token.EQL && test.Op != token.NEQ {
+			return condition{v, holds}
 		}
-		for _, v := range values {
-			param, ok := v.(*ssa.Parameter)
-			if i := slices.Index(wait.Parent().Params, param); ok && i >= 0 && i < len(start.Call.Args) {
-				conditions = append(conditions, condition{start.Call.Args[i], holds})
+		value := test.X
+		k, ok := inspect.BoolConstVal(test.Y)
+		if !ok {
+			value = test.Y
+			if k, ok = inspect.BoolConstVal(test.X); !ok {
+				return condition{v, holds}
 			}
+		}
+		v, holds = value, holds == ((test.Op == token.EQL) == k)
+	}
+}
+
+// conditionsBefore returns the conditions that lead to wait in the function that start calls. If a condition reads a parameter, the result also has
+// the condition with the argument, because the function that has the call can examine it too.
+func conditionsBefore(start ssa.CallInstruction, wait ssa.Instruction) (conditions []condition) {
+	argument := func(v ssa.Value) ssa.Value {
+		param, ok := v.(*ssa.Parameter)
+		if i := slices.Index(wait.Parent().Params, param); ok && i >= 0 && i < len(start.Common().Args) {
+			return start.Common().Args[i]
+		}
+		return v
+	}
+	engine.Conditions(wait, func(branch *ssa.If, holds bool) {
+		cond := conditionOf(branch.Cond, holds)
+		conditions = append(conditions, cond)
+		given := argument(cond.value)
+		if compared, ok := cond.value.(*ssa.BinOp); ok {
+			if x, y := argument(compared.X), argument(compared.Y); x != compared.X || y != compared.Y {
+				test := *compared
+				test.X, test.Y = x, y
+				given = &test
+			}
+		}
+		if given != cond.value {
+			conditions = append(conditions, conditionOf(given, cond.holds))
 		}
 	})
 	return conditions
@@ -558,18 +618,21 @@ func usedBefore(ch ssa.Value, wait ssa.Instruction) bool {
 	})
 }
 
-// doubtReturn adds an assumption to f if step, a step to the return, is not nil, or if the goroutine possibly ends before wait. f can be nil.
-func doubtReturn(c *inspect.Checker, f *claim.Finding, step *outcome.Open, wait ssa.Instruction) {
+// doubtReturn adds an assumption to f if step, a step to the return, is not nil, or if a goroutine possibly ends before one of waits. f can be
+// nil.
+func doubtReturn(c *inspect.Checker, f *claim.Finding, step *outcome.Open, waits ...ssa.Instruction) {
 	if f == nil {
 		return
 	}
 	if step != nil {
 		f.Assume(outcome.Doubt(c.Pass.Fset, step))
 	}
-	if mayEndBefore(c, wait) {
-		f.Assume("The goroutine does not end with runtime.Goexit, or with a panic that it recovers, before it waits.")
+	if slices.ContainsFunc(waits, func(wait ssa.Instruction) bool { return mayEndBefore(c, wait) }) {
+		f.Assume(doubtEnd)
 	}
 }
+
+const doubtEnd = "The goroutine does not end with runtime.Goexit, or with a panic that it recovers, before it waits."
 
 // goexits has the functions that end only their goroutine.
 var goexits = engine.NewFuncSet(map[string]string{
@@ -590,13 +653,19 @@ var goexits = engine.NewFuncSet(map[string]string{
 //		return 0
 //	}
 func mayEndBefore(c *inspect.Checker, wait ssa.Instruction) bool {
+	return mayEnd(c, wait, false)
+}
+
+// mayEnd is mayEndBefore. If worked is true, the goroutine waits in a loop, and it got a value before. Then the work for this value can also
+// end it, because each value can cause a panic.
+func mayEnd(c *inspect.Checker, wait ssa.Instruction, worked bool) bool {
 	fn := wait.Parent()
-	ends := c.Outcomes().CanStop(fn.Blocks[0].Instrs[0], wait)
+	ends := worked || c.Outcomes().CanStop(fn.Blocks[0].Instrs[0], wait)
 	exits, recovers := false, false
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
-			exits = exits || goexits.HasFunc(engine.CalleeOf(&x.Call)) && !engine.Dominates(wait, x)
+			exits = exits || goexits.HasFunc(engine.CalleeOf(&x.Call)) && (worked || !engine.Dominates(wait, x))
 		case *ssa.Panic:
 			ends = ends || !engine.Dominates(wait, x)
 		case *ssa.Defer:
@@ -791,6 +860,14 @@ func soleIndex(values []ssa.Value, v ssa.Value) int {
 type chanSendSite struct {
 	send       *ssa.Send
 	deferInstr *ssa.Defer // nil for direct sends in goFn
+}
+
+// wait returns the instruction of goFn that makes the send: the send, or the defer statement that causes it.
+func (s chanSendSite) wait() ssa.Instruction {
+	if s.deferInstr != nil {
+		return s.deferInstr
+	}
+	return s.send
 }
 
 // findChanSends verifies that ch does not escape or get received

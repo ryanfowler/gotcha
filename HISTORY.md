@@ -3957,6 +3957,29 @@ Known gaps, all without a finding. The first four have no finding in one package
 - The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
   that the first function can wait for anything.
 
+## Goroutines that end before they wait, and workers that only a close ends
+
+Three parts of `goroutine-leak` and one of `typed-nil-error` did not compare the conditions of two functions.
+
+- A stopped ticker or timer: the rule did not ask if the goroutine waits in the run that stops the timer. `if d <= 0 { return }; <-t.C` in the goroutine
+  and `if d <= 0 { t.Stop() }` in its starter gave a false proof. Now the rule uses the knowledge that the other waits already use: the conditions before the
+  wait, the channels that the goroutine signals only if it does not wait, and an early end with `runtime.Goexit` or a recovered panic.
+- A goroutine gets a value as a parameter: the rule compared the argument itself, with the result of the complete comparison. For `b == false` this was
+  the opposite condition, so it hid a real leak and also gave a false proof. Now the rule puts the argument into the comparison. This also applies to
+  the waits for a channel, and it makes the result exact for pointers and numbers.
+- Two goroutines that send to one channel: the rule asked only for the last one if it can end before its send. Now it asks for each send that it counts.
+- A worker with a `select` in a loop: `case j, ok := <-jobs: if !ok { return }` ends only after a close. The rule assumed that a sent value can also end
+  it, so it was silent if the function sends a value and then returns without a close. Now it makes the same difference as for a single receive. If the
+  worker recovers a panic, the finding has an assumption, because the work for the value can end the goroutine.
+- `typed-nil-error`: a helper returns nil only for one constant, such as `http.StatusOK`. The rule now sees that the caller excludes this constant
+  before the call.
+
+No finding changed in consul, moby, nats-server and the etcd server, or in the packages with such code of kubernetes, vault, caddy, prometheus,
+syncthing, pebble and VictoriaMetrics. So the worker form is rare in reviewed code, and no real project has confirmed it.
+
+Not changed: `defer-in-loop` still has a finding for a retry loop whose counter a deferred literal reads. This counter is a variable in memory. A safe
+examination of its start, its step and its limit needs about 60 lines for a rare form.
+
 ## A deferred release of an earlier round
 
 `resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,

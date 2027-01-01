@@ -73,7 +73,80 @@ func LeakLoopingSelectJobSentNoDone() {
 	jobs <- 1
 }
 
+// Looping select: only a close ends the worker, and the caller sent a value.
+func LeakClosedOnly(ctx context.Context, list []int) error {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select { // want "waits forever for the channel .* without a close"
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok {
+					return
+				}
+				println(j)
+			}
+		}
+	}()
+	for _, j := range list {
+		select {
+		case jobs <- j:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	close(jobs)
+	return nil
+}
+
 // --- Negatives ---
+
+// Safe: a value can also end the worker.
+func SafeEndValue(fail bool) error {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok || j < 0 {
+					return
+				}
+			}
+		}
+	}()
+	jobs <- -1
+	if fail {
+		return errEarly
+	}
+	close(done)
+	return nil
+}
+
+// Safe: one value is sufficient without a loop.
+func SafeClosedOnce(fail bool) error {
+	jobs := make(chan int)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case j, ok := <-jobs:
+			if ok {
+				println(j)
+			}
+		}
+	}()
+	jobs <- 1
+	if fail {
+		return errEarly
+	}
+	close(done)
+	return nil
+}
 
 // Safe: buffered non-blocking send on alternative channel unblocks single-shot select.
 func SafeSelectBufferedNonBlockingSend() {
