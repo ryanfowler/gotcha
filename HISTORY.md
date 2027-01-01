@@ -3414,3 +3414,12 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## A deferred release of an earlier round
+
+`resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,
+because the next round comes after the `defer` statement. So a return between the call and its `defer` had no finding.
+
+Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values come from this call. It still
+counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
+a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.

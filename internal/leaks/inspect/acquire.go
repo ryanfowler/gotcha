@@ -238,6 +238,72 @@ func (c *Checker) Doubts(w *leakWitness) []string {
 	return []string{outcome.Doubt(c.Pass.Fset, w.Open)}
 }
 
+// releasedByEarlier reports whether d, a deferred release, can run before the call of a and then also release the value of this call. In a loop,
+// the release of an earlier round does not do this, if it has only values of its own round:
+//
+//	for _, name := range names {
+//		f, err := os.Open(name)
+//		...
+//		if name == last {
+//			return nil // only the files of the earlier rounds are closed
+//		}
+//		defer f.Close()
+//	}
+func (a *Acquisition) releasedByEarlier(d *ssa.Defer) bool {
+	if !engine.MayPrecede(d, a.Call, nil) {
+		return false
+	}
+	if !engine.Dominates(a.Call, d) {
+		return true
+	}
+	values := d.Call.Args
+	if closure, ok := d.Call.Value.(*ssa.MakeClosure); ok {
+		values = append(slices.Clip(values), closure.Bindings...)
+	} else if d.Call.IsInvoke() {
+		values = append(slices.Clip(values), d.Call.Value)
+	}
+	return slices.ContainsFunc(values, func(v ssa.Value) bool { return !a.isOfRound(v, d) })
+}
+
+// isOfRound reports whether v, a value that the deferred call d keeps, comes from the last call of a before d, and does not change with the next
+// call. The address of a variable changes with it if the variable lives longer than the round.
+func (a *Acquisition) isOfRound(v ssa.Value, d *ssa.Defer) bool {
+	variable, isAddress := v.(*ssa.Alloc)
+	if isAddress && engine.MayPrecede(d, a.Call, variable) {
+		return false
+	}
+	return a.gives(v)
+}
+
+// gives reports whether v is the result of the call of a, a part of it, or a variable that holds it.
+func (a *Acquisition) gives(v ssa.Value) bool {
+	for range engine.MaxSteps {
+		switch x := v.(type) {
+		case *ssa.Call:
+			return x == a.Call
+		case *ssa.Extract:
+			v = x.Tuple
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.UnOp:
+			v = x.X
+		case *ssa.Alloc:
+			store := SoleAllocStore(x.Parent(), x)
+			if store == nil {
+				return false
+			}
+			v = store.Val
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // leakOutcome describes either a proven leaking return or the reason the
 // candidate was suppressed (distinguishing disproven vs unknown facts).
 type leakOutcome struct {
@@ -269,7 +335,7 @@ func (a Acquisition) AnalyzeLeak(fn *ssa.Function) leakOutcome {
 	//	f, err = os.Open(name)
 	for _, r := range a.Releases {
 		if r.scope == nil {
-			if _, ok := r.Instr.(*ssa.Defer); ok && engine.MayPrecede(r.Instr, a.Call, nil) {
+			if d, ok := r.Instr.(*ssa.Defer); ok && a.releasedByEarlier(d) {
 				return leakOutcome{Suppress: "disproven: deferred release registered", Pos: r.Instr.Pos()}
 			}
 		}
