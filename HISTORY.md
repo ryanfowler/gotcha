@@ -3280,7 +3280,7 @@ assignment, the finding still names the assignment, so the earlier findings stay
 value, or that a deferred function literal captures. This is true for the error of the test, and for the error that the called function returns, as in
 `all = errors.Join(all, err)` in a loop. Each possible value must be nil or a new error, or the rule stays silent. The search examines a value only one
 time, and it does not look into the arguments of a call, so a variable that gets its own value does not give a search without an end. The rule also stays silent
-if a function that is not deferred can change the variable, such as the body of a loop over a function.
+if a goroutine, or a function that is not deferred, can change the variable, such as the body of a loop over a function.
 
 ## Findings that changed between two runs
 

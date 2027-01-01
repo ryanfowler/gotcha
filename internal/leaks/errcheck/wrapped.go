@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -172,10 +173,23 @@ func possibleErrors(v ssa.Value) (values []ssa.Value) {
 	return values
 }
 
-// storesBefore returns the stores that can give a local variable the value that load reads. ok is false if other code can also change it.
+// storesBefore returns the stores that can give a local variable the value that load reads. ok is false if other code can also change it, such
+// as a goroutine or a function that gets its address.
 func storesBefore(load *ssa.UnOp) (stores []*ssa.Store, ok bool) {
 	variable, ok := load.X.(*ssa.Alloc)
 	if !ok || load.Op != token.MUL {
+		return nil, false
+	}
+	isShared := slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Val == variable
+		case *ssa.MakeClosure:
+			return !engine.OnlyReads(x, variable) && !engine.OnlyDeferred(x)
+		}
+		return !engine.OnlyLoads(ref)
+	})
+	if isShared {
 		return nil, false
 	}
 	changes := engine.ChangesOf(variable)

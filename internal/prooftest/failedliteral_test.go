@@ -90,6 +90,7 @@ func work() error { return os.Chdir(".") }
 		{name: "print", body: "println(f, err != nil); f.close()", shows: "panic"},
 		{name: "mustafter", body: "f.close(); must(err)", shows: "panic"},
 		{name: "mustother", before: "other := work()", body: "must(other); f.close()", shows: "panic", missed: true},
+		{name: "usebetween", body: "defer f.close(); println(len(f.data)); must(err)", shows: "panic"},
 		{name: "panicnested", body: "defer f.close(); mustPanic(err)", shows: "panic"},
 		{name: "notenested", body: "defer f.close(); note(err)", shows: "panic"},
 	} {

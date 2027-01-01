@@ -303,6 +303,32 @@ func GoodChanged(name string) bool {
 	return err == os.ErrNotExist
 }
 
+func GoodGoroutine(name string) bool {
+	err := join(name)
+	go func() { err = os.ErrNotExist }()
+	return err == os.ErrNotExist
+}
+
+// The goroutine can change the variable after the assignment.
+func GoodEarlierGoroutine(name string) bool {
+	var err error
+	go func() { err = os.ErrNotExist }()
+	err = join(name)
+	return err == os.ErrNotExist
+}
+
+func GoodGoroutineAddress(name string) bool {
+	err := join(name)
+	go change(&err)
+	return err == os.ErrNotExist
+}
+
+func BadReadingGoroutine(name string) bool {
+	err := join(name)
+	go func() { fmt.Println(err) }()
+	return err == os.ErrNotExist // want "never finds its error"
+}
+
 func GoodAddress(name string) bool {
 	err := join(name)
 	change(&err)

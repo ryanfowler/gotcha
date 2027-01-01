@@ -38,7 +38,7 @@ func failedUse(outcomes *outcome.Results, instr ssa.Instruction, v ssa.Value) ni
 			}
 			continue
 		case use.deferred && outcomes.MayExitAfter(inner, nil):
-			return nilUse{}
+			continue // a later use in the literal can still run
 		}
 		use.instr, use.deferred = instr, true
 		return use
