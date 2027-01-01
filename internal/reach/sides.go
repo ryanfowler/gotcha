@@ -163,33 +163,57 @@ type way struct {
 	// sides has the if statements around each function that runs once: in, and those that lead to it.
 	sides map[string]string
 	tests engine.FieldTests // the results of tests that this needs, in all these functions
+	// value is the function that leads to all the functions of sides, if the program uses it as a value. The code does not show how often it
+	// runs, as for the function of a command. The functions of sides run once for each of its runs. It is "" if the program runs them once.
+	value string
 }
 
-// startsBoth tells if one run of the program can start both of the runs a and b. isSure is false if this is possible only for values that
-// the conditions around the two starts possibly exclude.
-func (p *Program) startsBoth(a, b arrival) (can, isSure bool) {
+// startsBoth tells if one run of the program can start both of the runs a and b. doubt is the assumption that this needs, or "".
+func (p *Program) startsBoth(a, b arrival) (can bool, doubt string) {
 	for _, x := range p.waysTo(startOf(a)) {
 		for _, y := range p.waysTo(startOf(b)) {
-			fits, sure := p.fit(x, y)
-			if can = can || fits; fits && sure {
-				return true, true
+			fits, needs := p.fit(x, y)
+			if fits && needs == "" {
+				return true, ""
+			}
+			if fits && !can {
+				can, doubt = true, needs
 			}
 		}
 	}
-	return can, false
+	return can, doubt
 }
 
 // fit is startsBoth for two ways to start a run.
-func (p *Program) fit(a, b way) (can, isSure bool) {
-	isSure = !a.tests.Differ(b.tests)
+func (p *Program) fit(a, b way) (can bool, doubt string) {
+	if a.in != b.in && !p.commandsOf(a.in).meets(p.commandsOf(b.in)) {
+		return false, ""
+	}
+	isSure := !a.tests.Differ(b.tests)
 	for fn, sides := range a.sides {
 		if contradict(sides, b.sides[fn]) {
-			return false, false
+			if a.value == "" {
+				return false, ""
+			}
+			return true, "The program runs the function " + shortName(a.value) + " more than one time."
 		}
 		isSure = isSure && !p.mayContradict(fn, sides, b.sides[fn])
 	}
-	return a.in == b.in || p.commandsOf(a.in).meets(p.commandsOf(b.in)), isSure
+	switch {
+	case p.isOption(a.value) && p.isOption(b.value) && !around(a.value, b.value) && !around(b.value, a.value):
+		return true, "One run of the program runs the two functions " + shortName(min(a.value, b.value)) + " and " + shortName(max(a.value, b.value)) + "."
+	case !isSure:
+		return true, "The conditions around the starts of the two runs can be true together."
+	}
+	return true, ""
 }
+
+// isOption reports whether the program possibly selects the function value from others, such as the function of a command. The program usually
+// calls a method of an interface for each of its objects.
+func (p *Program) isOption(value string) bool { return value != "" && !p.privacy.hidden[value] }
+
+// around reports whether literal is the function fn, or a function literal in it.
+func around(fn, literal string) bool { return fn == literal || strings.HasPrefix(literal, fn+"$") }
 
 // waysTo returns the ways to start a run.
 func (p *Program) waysTo(start startKey) []way {
@@ -205,10 +229,12 @@ func (p *Program) waysTo(start startKey) []way {
 	var out []way
 	for _, e := range here(p, entries, func(e entry) string { return e.In }) {
 		w := way{in: e.In, sides: make(map[string]string)}
-		for fn, sides, tests := e.In, e.Sides, e.Tests; p.runsOnce(fn); {
+		isKnown := false
+		w.value, isKnown = p.valueBehind(e.In)
+		for fn, sides, tests := e.In, e.Sides, e.Tests; isKnown; {
 			w.sides[fn], w.tests = sides, w.tests.With(tests)
 			calls := p.callsOf(fn)
-			if len(calls) == 0 {
+			if len(calls) == 0 || fn == w.value {
 				break
 			}
 			fn, sides, tests = calls[0].Caller, calls[0].Sides, calls[0].Tests
@@ -217,6 +243,31 @@ func (p *Program) waysTo(start startKey) []way {
 	}
 	p.ways[start] = out
 	return out
+}
+
+// valueBehind returns the function that leads to fn and that the program uses as a value or a method of an interface; see way. ok is false if the
+// code shows that fn possibly runs again, or does not show who calls it.
+func (p *Program) valueBehind(fn string) (value string, ok bool) {
+	for seen := make(map[string]bool); !seen[fn]; {
+		if p.runsOnce(fn) {
+			return value, true
+		}
+		seen[fn] = true
+		calls := p.callsOf(fn)
+		isKept := len(calls) == 1 && calls[0].Kept
+		isValue := p.passed[fn] || p.privacy.hidden[fn] || isKept
+		if isValue && value == "" {
+			value = fn
+		}
+		switch known := len(calls) + p.initial[fn]; {
+		case known > 1 || len(calls) == 1 && (calls[0].Again || calls[0].Often):
+			return "", false
+		case len(calls) == 0 || isKept:
+			return value, isValue && !p.runsAgain(value)
+		}
+		fn = calls[0].Caller
+	}
+	return "", false
 }
 
 // commandSet is a set of commands of the program. All the commands after the first ones have one element.

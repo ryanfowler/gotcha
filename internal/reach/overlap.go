@@ -110,10 +110,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 // doubts returns the assumptions about the conditions on the ways of two runs that meet to their accesses. Each run has its own way: the
 // two ways do not need the same results of conditions about one request.
 func (p *Program) doubts(m meeting, use, change claim.Access) []string {
-	started := ""
-	if _, isSure := p.startsBoth(m.a, m.b); !isSure {
-		started = "The conditions around the starts of the two runs can be true together."
-	}
+	_, started := p.startsBoth(m.a, m.b)
 	var out []string
 	for _, text := range []string{p.syms.str(m.a.from.doubt), use.Doubt, p.syms.str(m.b.from.doubt), change.Doubt, started} {
 		if text != "" && !slices.Contains(out, text) {
