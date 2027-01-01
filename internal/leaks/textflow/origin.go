@@ -148,6 +148,7 @@ type search struct {
 	flow    *Flow
 	seen    map[visit]bool
 	origins []Origin
+	exact   bool // the search ignores the changes that are only a guess
 }
 
 type visit struct {
@@ -196,7 +197,11 @@ func (o Origin) isChanged() bool {
 }
 
 func (f *Flow) search(v ssa.Value, path Path, at ssa.Instruction) search {
-	s := search{flow: f, seen: make(map[visit]bool)}
+	return f.searchFrom(search{flow: f}, v, path, at)
+}
+
+func (f *Flow) searchFrom(s search, v ssa.Value, path Path, at ssa.Instruction) search {
+	s.seen = make(map[visit]bool)
 	s.follow(v, path, at, &step{instr: at})
 	return s
 }
@@ -496,6 +501,7 @@ type write struct {
 	path  Path      // the place of the text in from
 	all   bool      // the instruction surely replaces the text
 	other bool      // other code possibly changes the text
+	guess bool      // only the name of a field tells that the instruction changes the text
 }
 
 // startOf returns the instruction after which the code can change the text in v without a new value for v, or nil. This is so for a
@@ -527,6 +533,9 @@ func isList(t types.Type) bool {
 // never reads this text.
 func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, steps *step) (first *step, ok bool) {
 	writes := s.flow.writesTo(v, path, 0)
+	if s.exact {
+		writes = slices.DeleteFunc(writes, func(w write) bool { return w.guess })
+	}
 	if len(writes) == 0 {
 		return steps, true
 	}
@@ -655,26 +664,95 @@ func (f *Flow) writesOf(call *ssa.Call, arg, addr ssa.Value, path Path, depth in
 	if callee == nil || callee.Pkg() == nil || !strings.Contains(callee.Pkg().Path(), ".") && callee.Pkg() != f.pass.Pkg {
 		return nil // the standard library does not change a struct of the program without a decoder
 	}
-	changes := func(i int) bool {
-		return slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) })
-	}
-	if fn := call.Call.StaticCallee(); fn != nil && callee.Pkg() == f.pass.Pkg && len(fn.Blocks) > 0 {
-		changes = func(i int) bool {
-			return path == "" && len(f.writesTo(fn.Params[i], "", depth+1)) > 0 || path != "" && storesInField(fn, path)
-		}
-	} else if inspect.IsLogCall(call) {
+	fn := call.Call.StaticCallee()
+	isOwn := fn != nil && callee.Pkg() == f.pass.Pkg && len(fn.Blocks) > 0
+	if !isOwn && inspect.IsLogCall(call) {
 		return nil
 	}
-	change := []write{{instr: call, other: true}}
 	if !slices.Contains(call.Call.Args, arg) {
-		return change // arg is the receiver of a method of an interface
+		return []write{{instr: call, other: true}} // arg is the receiver of a method of an interface
 	}
 	for i, other := range call.Call.Args { // more than one parameter can get arg
-		if other == arg && changes(i) {
-			return change
+		switch {
+		case other != arg:
+		case isOwn:
+			if writes := f.writesIn(call, fn, i, path); len(writes) > 0 {
+				return writes
+			}
+			if path == "" && len(f.writesTo(fn.Params[i], "", depth+1)) > 0 || path != "" && storesInField(fn, path) {
+				return []write{{instr: call, other: true, guess: true}}
+			}
+		case slices.ContainsFunc(f.partsOf(callee, i), func(part string) bool { return path.overlaps(Path(part)) }):
+			return []write{{instr: call, other: true}}
 		}
 	}
 	return nil
+}
+
+// writesIn returns the changes of the text at path in the argument of call with the index i, if fn, the function that call runs, replaces
+// this text in each run. It returns nil if a client can select the text so that fn does not change it, or stores another text of a request.
+func (f *Flow) writesIn(call *ssa.Call, fn *ssa.Function, i int, path Path) (writes []write) {
+	for _, from := range f.replacementsOf(fn, i, path) {
+		if from.param < 0 {
+			return []write{{instr: call, other: true}}
+		}
+		writes = append(writes, write{instr: call, from: call.Call.Args[from.param], path: from.path, all: true})
+	}
+	return writes
+}
+
+// A replacement is the place of the text that a function stores: the index of a parameter and the path in it. param is -1 for a text that
+// comes from no parameter without a check.
+type replacement struct {
+	param int
+	path  Path
+}
+
+// A paramPart is a part of a parameter of a function.
+type paramPart struct {
+	fn    *ssa.Function
+	param int
+	path  Path
+}
+
+// replacementsOf returns the texts that fn stores at path in the parameter with the index i in place of the old text. It returns nil if the
+// old text can stay there.
+func (f *Flow) replacementsOf(fn *ssa.Function, i int, path Path) (all []replacement) {
+	at := paramPart{fn, i, path}
+	if known, ok := f.replaced[at]; ok {
+		return known
+	}
+	f.replaced[at] = nil // for a function that calls itself
+	param := fn.Params[i]
+	changes := slices.ContainsFunc(f.writesTo(param, path, 0), func(w write) bool { return !w.guess })
+	if !changes {
+		return nil
+	}
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover {
+			continue
+		}
+		found := f.searchFrom(search{flow: f, exact: true}, param, path, ret)
+		if len(found.seen) == maxValues {
+			return nil // not known
+		}
+		for _, origin := range found.origins {
+			if !origin.IsFree() {
+				continue // the function possibly corrects the text
+			}
+			from := slices.IndexFunc(fn.Params, func(p *ssa.Parameter) bool { return origin.source == ssa.Value(p) })
+			if from < 0 || origin.isRequest() || from == i && origin.path.overlaps(path) {
+				return nil
+			}
+			all = append(all, replacement{from, origin.path})
+		}
+	}
+	if all == nil {
+		all = []replacement{{param: -1}}
+	}
+	f.replaced[at] = all
+	return all
 }
 
 func isZero(v ssa.Value) bool {
