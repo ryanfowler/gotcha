@@ -855,12 +855,13 @@ func (u *resourceUses) classifyHelperCall(callee *ssa.Function, call *ssa.Call, 
 	return effect
 }
 
-// effectIn tells what call, a call of the function callee, does with the parameter a.Value of callee. The actions of a must be known.
+// effectIn tells what call, a call or a defer statement of the function callee, does with the parameter a.Value of callee. The actions of a must be known.
 // possiblyEnds is true if callee can also end the ownership without an action. A release on only some of the paths is unknown.
-func (a *Acquisition) effectIn(callee *ssa.Function, call *ssa.Call, possiblyEnds bool) helperEffect {
+func (a *Acquisition) effectIn(callee *ssa.Function, call ssa.CallInstruction, possiblyEnds bool) helperEffect {
 	releases := possiblyEnds || len(a.Releases) > 0
 	// A function that only returns the value does not keep it if the caller ignores the result.
-	returned := a.HasTransfers() && (releases || len(*call.Referrers()) > 0)
+	result := call.Value() // nil for a defer statement
+	returned := a.HasTransfers() && (releases || result != nil && len(*result.Referrers()) > 0)
 	switch {
 	case a.HasUnknowns() || returned:
 		return helperUnknown

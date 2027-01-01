@@ -299,16 +299,16 @@ type responseSearch struct {
 	isBody  bool            // the value is the body, and not the response
 }
 
-// helperCall records in acq what x, a call that gets v, does with v: a response, or its body if isBody is true. It follows only a function of
+// helperCall records in acq what x, a call or a defer statement that gets v, does with v: a response, or its body if isBody is true. It follows only a function of
 // the same package. A function that possibly reads a part of the body is unknown, because it can read the body to its end.
-func (s responseSearch) helperCall(x *ssa.Call, v ssa.Value, isBody bool, acq *Acquisition, scope *phiScope) {
-	callee := x.Call.StaticCallee()
+func (s responseSearch) helperCall(x ssa.CallInstruction, v ssa.Value, isBody bool, acq *Acquisition, scope *phiScope) {
+	callee := x.Common().StaticCallee()
 	if callee == nil || len(callee.Blocks) == 0 || callee.Pkg != s.callers[0].Pkg || len(s.callers) > maxHelperDepth || slices.Contains(s.callers, callee) {
 		acq.AddUnknown(x, scope)
 		return
 	}
 	effect := helperBorrow
-	for i, arg := range x.Call.Args {
+	for i, arg := range x.Common().Args {
 		if arg != v {
 			continue
 		}
@@ -333,6 +333,8 @@ func (s responseSearch) helperCall(x *ssa.Call, v ssa.Value, isBody bool, acq *A
 	switch {
 	case effect == helperRelease:
 		acq.AddRelease(x, scope)
+	case x.Value() == nil:
+		// A deferred function runs when the function returns, so it tells nothing about the body before this.
 	case isBody || canTellNoBody(callee):
 		acq.AddUnknown(x, scope)
 	}
@@ -369,8 +371,10 @@ func canTellNoBody(fn *ssa.Function) bool {
 	})
 }
 
-// canFindEmptyStatus reports whether use, which loads the status of a response, gives it to code that can look for a status without a body. A
-// message, a comparison with a different constant, and the class of the status, as in resp.StatusCode/100 != 2, do not.
+// canFindEmptyStatus reports whether use, which loads the status of a response, gives it to code that can look for a status without a body: 204
+// or 304. Two comparisons with the numbers next to it also find it, as in code > 203 && code < 205. A message, a comparison with a different
+// constant, and the class of the status, as in resp.StatusCode/100 != 2, do not. The client gives only one status below 200 to the code: 101,
+// whose body is the connection.
 func canFindEmptyStatus(use ssa.Instruction) bool {
 	load, ok := use.(*ssa.UnOp)
 	return !ok || slices.ContainsFunc(*load.Referrers(), func(ref ssa.Instruction) bool {
@@ -379,7 +383,8 @@ func canFindEmptyStatus(use ssa.Instruction) bool {
 			return false
 		case *ssa.BinOp:
 			n, known := IntConst(x.Y)
-			return !known || n == http.StatusNoContent || n == http.StatusNotModified
+			isNear := func(status int64) bool { return status-1 <= n && n <= status+1 }
+			return !known || isNear(http.StatusNoContent) || isNear(http.StatusNotModified)
 		case *ssa.Call:
 			return !engine.SSAFuncIs(x.Call.StaticCallee(), "net/http.StatusText")
 		}
@@ -493,7 +498,7 @@ func inspectResponse(resp ssa.Value, acq *Acquisition, search responseSearch) (b
 					acq.AddRelease(x, activePhi)
 					continue
 				}
-				acq.AddUnknown(x, activePhi)
+				search.helperCall(x, v, true, acq, activePhi)
 			case *ssa.Store:
 				if x.Val == v && x.Parent() == fn {
 					if alloc, ok := x.Addr.(*ssa.Alloc); ok && SoleAllocStore(fn, alloc) == x {
@@ -573,6 +578,8 @@ func inspectResponse(resp ssa.Value, acq *Acquisition, search responseSearch) (b
 						continue
 					}
 				}
+				search.helperCall(x, v, false, acq, activePhi)
+			case *ssa.Defer:
 				search.helperCall(x, v, false, acq, activePhi)
 			case *ssa.Store:
 				if x.Val == v && !search.inSlice && responseStaysInSlice(fn, x) {

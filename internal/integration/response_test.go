@@ -55,7 +55,7 @@ var functions = map[string]func(string){
 	"inSlice": inSlice, "inSliceClosed": inSliceClosed, "inSliceRead": inSliceRead,
 	"methodValue": methodValue, "ignoredGet": ignoredGet, "ignoredHead": ignoredHead, "ignoredCanceled": ignoredCanceled, "ignoredBackground": ignoredBackground,
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
-	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "closedByDefer": closedByDefer, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
+	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
 }
 
@@ -1502,6 +1502,15 @@ func lentAndClosedOnPath(url string) { // likely: can be false
 	}
 }
 
+// The pair shows that the rule examines a deferred function: only closeResponse closes the body.
+func lentByDefer(url string) { // proven
+	resp, err := http.Get(url)
+	if err != nil {
+		return
+	}
+	defer statusError(resp)
+}
+
 func closedByDefer(url string) { // none
 	resp, err := http.Get(url)
 	if err != nil {
@@ -1540,6 +1549,27 @@ func lentNoLength(url string) { // none
 func lentNoBody(url string) { // none
 	resp, err := http.Get(url + "/none")
 	if err != nil || hasNoBody(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+func isBetween(resp *http.Response) bool { return resp.StatusCode > 203 && resp.StatusCode < 205 }
+
+func lentBetween(url string) { // none
+	resp, err := http.Get(url + "/none")
+	if err != nil || isBetween(resp) {
+		return
+	}
+	resp.Body.Close()
+}
+
+// The client gives no other status below 200 to the code, and the body of this one is the connection.
+func isInformational(resp *http.Response) bool { return resp.StatusCode < http.StatusOK }
+
+func lentSwitched(url string) { // likely: can be true
+	resp, err := http.Get(url + "/switch")
+	if err != nil || isInformational(resp) {
 		return
 	}
 	resp.Body.Close()
@@ -1777,6 +1807,11 @@ func TestConnections(t *testing.T) {
 				switch r.URL.Path {
 				case "/none":
 					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/switch":
+					w.Header().Set("Upgrade", "test")
+					w.Header().Set("Connection", "Upgrade")
+					w.WriteHeader(http.StatusSwitchingProtocols)
 					return
 				case "/short":
 					w.Header().Set("Content-Length", "1000")

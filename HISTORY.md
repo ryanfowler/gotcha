@@ -3429,4 +3429,7 @@ that sends a request and then calls `checkStatus` was no helper for its callers.
   paths, or that possibly reads only a part of it.
 
 The first version also had findings in correct code: after `if isEmpty(resp) { return }`, there is no body to close. So a function is also unknown if it can
-tell this to its caller: it compares the response with nil, uses the body or the length, or compares the status with 204, 304, or a value that is not a constant.
+tell this to its caller: it compares the response with nil, uses the body or the length, or compares the status with 204, 304, a number next to
+one of them, or a value that is not a constant. A status below 200 is no such case: `net/http` gives only 101 to the code, and its body is the connection.
+A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
+still counts as one that tells nothing about the body.
