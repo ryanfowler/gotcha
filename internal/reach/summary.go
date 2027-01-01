@@ -310,6 +310,12 @@ type call struct {
 	Held []lockGate `json:"hl,omitempty"`
 }
 
+// entry returns the entry for the function fn, which runs because of the call. frame has the objects behind the parameters of fn. Each entry
+// comes from here, because all of them need what the call knows about its place.
+func (c call) entry(fn string, frame []root) entry {
+	return entry{Func: fn, Frame: frame, In: c.Caller, Sides: c.Sides, Tests: c.Tests, Doubt: c.Doubt, Open: c.Open}
+}
+
 // handedBack tells how a function returns an object: as a result, or in the field Path of a new object that it returns. Type is the type of
 // the object that the caller gets. In is the index of the object, among the arguments or the results of a call. Out is the index of the result.
 type handedBack struct {

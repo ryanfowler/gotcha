@@ -366,6 +366,11 @@ func (t FieldTests) Differ(o FieldTests) bool {
 	return false
 }
 
+// Equal reports whether t and o have the same results of the same tests.
+func (t FieldTests) Equal(o FieldTests) bool {
+	return maps.EqualFunc(t, o, slices.Equal[[]string])
+}
+
 // NilField returns the address of the field that must be nil for cond to have the result holds.
 func NilField(cond ssa.Value, holds bool) (*ssa.FieldAddr, bool) {
 	cond, holds = PeelNot(cond, holds)

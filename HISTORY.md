@@ -3440,6 +3440,25 @@ lock, and `Enter` was not. Now the lock summary of the function tells which lock
 - A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
 - Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
 
+## A helper that releases the lock of its caller
+
+`func (s *S) step(held bool)` releases the lock if the caller holds it, and takes and releases it for other callers. gotcha thought that the caller
+still has the lock after `step(true)`. This gave false findings of `missing-unlock` and `self-deadlock`, and it hid a write without the lock.
+
+The cause was the join of two paths. A path that takes the lock again never continues if the caller holds it, but it still counted for such a caller.
+The lock state now tells which paths occur if the caller holds the lock, and a join uses only those.
+
+- A path with a second `RLock` can continue. It thus still counts, and the lock of the caller is then only possibly held.
+- It is not enough to change `||` to `&&` for the old flag. In `if !held { mu.Lock() }; ...; if !held { mu.Unlock() }`, the release would then read as a
+  release of the lock of the caller, and real deadlocks go away. If only some paths took the lock, its release is now doubtful, and the other paths
+  tell what happens to the lock of the caller. If all paths release it, the caller possibly still has it, and there is no finding.
+- An early visit of the code after a loop does not know yet that the loop takes the lock. The dataflow now calculates the states of such a function
+  again from the last states only. It does this only if some paths of the function hold its lock and others do not.
+- Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
+- The facts tell this about a helper of another package too. `goroutine-race` uses them: after `step(&mu, true)` the lock is free, and after a helper that
+  takes the lock for some callers and releases it for others, a lock that the caller held is only possible.
+- Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
@@ -3494,21 +3513,16 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
-## A helper that releases the lock of its caller
+## Goroutines of other packages in one mode of a program
 
-`func (s *S) step(held bool)` releases the lock if the caller holds it, and takes and releases it for other callers. gotcha thought that the caller
-still has the lock after `step(true)`. This gave false findings of `missing-unlock` and `self-deadlock`, and it hid a write without the lock.
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
 
-The cause was the join of two paths. A path that takes the lock again never continues if the caller holds it, but it still counted for such a caller.
-The lock state now tells which paths occur if the caller holds the lock, and a join uses only those.
-
-- A path with a second `RLock` can continue. It thus still counts, and the lock of the caller is then only possibly held.
-- It is not enough to change `||` to `&&` for the old flag. In `if !held { mu.Lock() }; ...; if !held { mu.Unlock() }`, the release would then read as a
-  release of the lock of the caller, and real deadlocks go away. If only some paths took the lock, its release is now doubtful, and the other paths
-  tell what happens to the lock of the caller. If all paths release it, the caller possibly still has it, and there is no finding.
-- An early visit of the code after a loop does not know yet that the loop takes the lock. The dataflow now calculates the states of such a function
-  again from the last states only. It does this only if some paths of the function hold its lock and others do not.
-- Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
-- The facts tell this about a helper of another package too. `goroutine-race` uses them: after `step(&mu, true)` the lock is free, and after a helper that
-  takes the lock for some callers and releases it for others, a lock that the caller held is only possible.
-- Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
