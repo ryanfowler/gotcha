@@ -430,8 +430,8 @@ func waitingFor(c *inspect.Checker, start *ssa.Go, waits ...ssa.Instruction) wai
 func (w waiting) excludes(from, to *ssa.BasicBlock) bool {
 	branch, holds := branchOf(from, to)
 	return w.signalEdges[cfgEdge{from, to}] || branch != nil && slices.ContainsFunc(w.conditions, func(cond condition) bool {
-		value, holds := engine.PeelNot(branch.Cond, holds)
-		return cond.holds != holds && isSameValue(cond.value, value)
+		step := conditionOf(branch.Cond, holds)
+		return cond.holds != step.holds && isSameValue(cond.value, step.value)
 	})
 }
 
@@ -496,21 +496,50 @@ type condition struct {
 	holds bool
 }
 
-// conditionsBefore returns the conditions that lead to wait in the function that start calls. If a condition reads a parameter, the result also has
-// the argument, because the function that has the call can examine it too.
-func conditionsBefore(start ssa.CallInstruction, wait ssa.Instruction) (conditions []condition) {
-	engine.Conditions(wait, func(branch *ssa.If, holds bool) {
-		value, holds := engine.PeelNot(branch.Cond, holds)
-		conditions = append(conditions, condition{value, holds})
-		values := []ssa.Value{value}
-		if compared, ok := value.(*ssa.BinOp); ok {
-			values = append(values, compared.X, compared.Y)
+// conditionOf returns the condition for the result holds of v. A negation, or a comparison of a bool with a constant, such as ok == false, gives the
+// condition of the bool.
+func conditionOf(v ssa.Value, holds bool) condition {
+	for {
+		v, holds = engine.PeelNot(v, holds)
+		test, ok := v.(*ssa.BinOp)
+		if !ok || test.Op != token.EQL && test.Op != token.NEQ {
+			return condition{v, holds}
 		}
-		for _, v := range values {
-			param, ok := v.(*ssa.Parameter)
-			if i := slices.Index(wait.Parent().Params, param); ok && i >= 0 && i < len(start.Common().Args) {
-				conditions = append(conditions, condition{start.Common().Args[i], holds})
+		value := test.X
+		k, ok := inspect.BoolConstVal(test.Y)
+		if !ok {
+			value = test.Y
+			if k, ok = inspect.BoolConstVal(test.X); !ok {
+				return condition{v, holds}
 			}
+		}
+		v, holds = value, holds == ((test.Op == token.EQL) == k)
+	}
+}
+
+// conditionsBefore returns the conditions that lead to wait in the function that start calls. If a condition reads a parameter, the result also has
+// the condition with the argument, because the function that has the call can examine it too.
+func conditionsBefore(start ssa.CallInstruction, wait ssa.Instruction) (conditions []condition) {
+	argument := func(v ssa.Value) ssa.Value {
+		param, ok := v.(*ssa.Parameter)
+		if i := slices.Index(wait.Parent().Params, param); ok && i >= 0 && i < len(start.Common().Args) {
+			return start.Common().Args[i]
+		}
+		return v
+	}
+	engine.Conditions(wait, func(branch *ssa.If, holds bool) {
+		cond := conditionOf(branch.Cond, holds)
+		conditions = append(conditions, cond)
+		given := argument(cond.value)
+		if compared, ok := cond.value.(*ssa.BinOp); ok {
+			if x, y := argument(compared.X), argument(compared.Y); x != compared.X || y != compared.Y {
+				test := *compared
+				test.X, test.Y = x, y
+				given = &test
+			}
+		}
+		if given != cond.value {
+			conditions = append(conditions, conditionOf(given, cond.holds))
 		}
 	})
 	return conditions

@@ -264,10 +264,14 @@ func (n nilErrors) calls(call *ssa.Call) bool {
 func isOther(arg ssa.Value, value string, call *ssa.Call) (is bool) {
 	engine.Conditions(call, func(branch *ssa.If, holds bool) {
 		compare, ok := branch.Cond.(*ssa.BinOp)
-		if !ok || compare.X != arg {
+		if !ok || compare.X != arg && compare.Y != arg {
 			return
 		}
-		if k, ok := compare.Y.(*ssa.Const); ok && k.Value != nil {
+		k, ok := compare.Y.(*ssa.Const)
+		if !ok {
+			k, ok = compare.X.(*ssa.Const)
+		}
+		if ok && k.Value != nil {
 			isEqual := k.Value.ExactString() == value
 			is = is || compare.Op == token.EQL && isEqual != holds || compare.Op == token.NEQ && isEqual == holds
 		}

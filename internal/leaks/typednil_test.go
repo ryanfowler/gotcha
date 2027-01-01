@@ -665,6 +665,13 @@ func GoodReturn(code int) error {
 	return newStatus(code)
 }
 
+func GoodReversed(code int) error {
+	if 200 == code {
+		return nil
+	}
+	return newStatus(code)
+}
+
 func GoodOther(code int) error {
 	if code == 404 {
 		return newStatus(code)

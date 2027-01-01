@@ -278,4 +278,347 @@ func Wait(d time.Duration) {
 	}
 }
 `},
+	// The goroutine compares a bool with a constant. Its starter examines the argument.
+	{name: "tickerfalse", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func(b bool) {
+		if b == false {
+			return
+		}
+		<-t.C
+	}(ok)
+	if ok {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickernottrue", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func(b bool) {
+		if b != true {
+			return
+		}
+		<-t.C
+	}(ok)
+	if ok == true {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickerfalseunused", code: `
+func demo() { Wait(false) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func(b bool) {
+		if b == false {
+			return
+		}
+		<-t.C
+	}(ok)
+	if !ok {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickernegated", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(false) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func(b bool) {
+		if false == b {
+			return
+		}
+		<-t.C
+	}(!ok)
+	if !ok {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickernegatedunused", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func(b bool) {
+		if b == false {
+			return
+		}
+		<-t.C
+	}(!ok)
+	if ok {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickerpointer", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(new(int)) }
+
+func Wait(p *int) {
+	t := time.NewTimer(time.Hour)
+	go func(q *int) {
+		if q == nil {
+			return
+		}
+		<-t.C
+	}(p)
+	if p != nil {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickerpointerunused", code: `
+func demo() { Wait(nil) }
+
+func Wait(p *int) {
+	t := time.NewTimer(time.Hour)
+	go func(q *int) {
+		if q == nil {
+			return
+		}
+		<-t.C
+	}(p)
+	if p == nil {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickernumber", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(5) }
+
+func Wait(n int) {
+	t := time.NewTimer(time.Hour)
+	go func(m int) {
+		if m <= 0 {
+			return
+		}
+		<-t.C
+	}(n)
+	if n > 3 {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickernumberunused", code: `
+func demo() { Wait(0) }
+
+func Wait(n int) {
+	t := time.NewTimer(time.Hour)
+	go func(m int) {
+		if m <= 0 {
+			return
+		}
+		<-t.C
+	}(n)
+	if n <= 0 {
+		t.Stop()
+	}
+}
+`},
+	{name: "tickerequalunused", code: `
+func demo() { Wait(1, 1) }
+
+func Wait(a, b int) {
+	t := time.NewTimer(time.Hour)
+	go func(x, y int) {
+		if x == y {
+			return
+		}
+		<-t.C
+	}(a, b)
+	if a == b {
+		t.Stop()
+	}
+}
+`},
+	// The same for a channel.
+	{name: "channelfalse", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	in := make(chan int)
+	go func(b bool) {
+		if b == false {
+			return
+		}
+		<-in
+	}(ok)
+	if ok {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelnottrue", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	in := make(chan int)
+	go func(b bool) {
+		if b != true {
+			return
+		}
+		<-in
+	}(ok)
+	if ok == true {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelfalseunused", code: `
+func demo() { Wait(false) }
+
+func Wait(ok bool) {
+	in := make(chan int)
+	go func(b bool) {
+		if b == false {
+			return
+		}
+		<-in
+	}(ok)
+	if !ok {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelpointer", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(new(int)) }
+
+func Wait(p *int) {
+	in := make(chan int)
+	go func(q *int) {
+		if q == nil {
+			return
+		}
+		<-in
+	}(p)
+	if p != nil {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelpointerunused", code: `
+func demo() { Wait(nil) }
+
+func Wait(p *int) {
+	in := make(chan int)
+	go func(q *int) {
+		if q == nil {
+			return
+		}
+		<-in
+	}(p)
+	if p == nil {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelnumber", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(5) }
+
+func Wait(n int) {
+	in := make(chan int)
+	go func(m int) {
+		if m <= 0 {
+			return
+		}
+		<-in
+	}(n)
+	if n > 3 {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "channelnumberunused", code: `
+func demo() { Wait(0) }
+
+func Wait(n int) {
+	in := make(chan int)
+	go func(m int) {
+		if m <= 0 {
+			return
+		}
+		<-in
+	}(n)
+	if n <= 0 {
+		return
+	}
+	close(in)
+}
+`},
+	{name: "tickerfalsehelper", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(true) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func() { receive(t, ok) }()
+	if ok {
+		t.Stop()
+	}
+}
+
+func receive(t *time.Timer, b bool) {
+	if b == false {
+		return
+	}
+	<-t.C
+}
+`},
+	// The deferred receive also runs after the return.
+	{name: "tickerdeferredreceive", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait(false) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		defer func() { <-t.C }()
+		if !ok {
+			return
+		}
+		println(ok)
+	}()
+	t.Stop()
+}
+`},
+	{name: "tickerdeferredexit", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Wait() }
+
+func Wait() {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		defer func() { <-t.C }()
+		runtime.Goexit()
+	}()
+	t.Stop()
+}
+`},
+	{name: "tickerdeferredunused", code: `
+func demo() { Wait(false) }
+
+func Wait(ok bool) {
+	t := time.NewTimer(time.Hour)
+	go func() {
+		if !ok {
+			return
+		}
+		defer func() { <-t.C }()
+	}()
+	if !ok {
+		t.Stop()
+	}
+}
+`},
 }
