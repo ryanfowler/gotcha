@@ -3515,6 +3515,29 @@ one of them, or a value that is not a constant. A status below 200 is no such ca
 A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
 still counts as one that tells nothing about the body.
 
+## The order around a callback of a different package
+
+Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
+callback:
+
+- A signal after the callback, as in `defer wg.Done(); fn()`.
+- A wait before the callback, if a `go` statement calls the function: `go lib.AfterWait(ch, fn)`.
+- A wait for a context or a lock, in a goroutine that the function starts.
+
+The fact now has the same two masks for a callback that it has for an access: what the goroutine can avoid before the callback, and what it can signal
+after it. The masks do not tell the object. So the fact also names the parameters for which the function waits. With them, a race stays proven if the
+wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
+The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
+
+Known gaps, all without a finding. The first four have no finding in one package either:
+
+- The function waits in a helper, or for an object in a field, and the wait ends early.
+- The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
+- The function signals only in some runs, and a different goroutine also gives the signal.
+- A timeout ends the context before the access of the starter.
+- The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
+  that the first function can wait for anything.
+
 ## A deferred release of an earlier round
 
 `resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,

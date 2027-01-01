@@ -305,7 +305,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			s.spawns = append(s.spawns, spawn{
 				at: call, pos: g.pos, inner: g.steps(engine.Location{}), body: g.body, ctx: g.ctx, starts: everySignal, leaves: everySignal,
 				quiet: g.quiet, how: g.how, once: movedOnce(g.once, nil, move),
-				outer:    append(slices.Clone(g.outer), launch{inner.fn, g.at}),
+				outer:    append(slices.Clone(g.outer), launch{fn: inner.fn, at: g.at}),
 				accesses: accesses,
 			})
 		}
