@@ -3837,6 +3837,11 @@ Such a helper is now a handoff again if it can run in a goroutine that did not t
 and stops at a call for which the caller took the lock. So `go work()` with `mu.Lock(); worker(true)` in `work` hides no deadlock. A function that
 the package gives to other code, as in `time.AfterFunc(d, func() { worker(true) })`, possibly runs in a different goroutine.
 
+- One use of a function value in other code is sufficient, also if a local function calls the same value. The search follows the value through the
+  parameters and the local variables of the package. A value in a field, a list, or a package variable counts as given to other code.
+- A function that releases the lock for a short time, as in `mu.Unlock(); <-done; mu.Lock()`, has no effect in its summary. So its starter also had a
+  wrong proof. Such a release now counts under the same condition, if the function cannot have taken the lock itself before it.
+- A function literal in `sync.Once.Do` runs in the goroutine of its function, so it alone is no handoff.
 - A helper that always takes the lock first is no handoff, although a call of unknown code can make its summary doubtful. Without this rule, moby lost
   its real deadlock in `SafePath.Close`, because a test gives a function literal that calls `Close` to `t.Run`.
 - Accepted limit: a library that calls such a function in the same goroutine, as `slices.SortFunc` does, also makes the helper a handoff. Then the

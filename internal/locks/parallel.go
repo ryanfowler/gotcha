@@ -490,18 +490,13 @@ func (s *schedule) runsApart(fn *ssa.Function, key engine.LockKey) bool {
 			return false
 		}
 		seen[r] = true
-		sites := s.callers[r.fn]
 		if len(s.starts[r.fn]) > 0 || s.dynamicStart(r.fn) {
 			return true
 		}
-		isGiven := s.values[r.fn.Object()]
-		if r.fn.Parent() != nil {
-			isGiven = !runsInFrame(r.fn)
-		}
-		if isGiven && !slices.ContainsFunc(sites, func(site *lockset.CallSite) bool { return site.Instr.Common().StaticCallee() != r.fn }) {
+		if r.fn.Parent() != nil && len(s.callers[r.fn]) == 0 && apart(run{r.fn.Parent(), r.key, r.named}) { // as for sync.Once.Do
 			return true
 		}
-		return slices.ContainsFunc(sites, func(site *lockset.CallSite) bool {
+		return s.isGiven(r.fn) || slices.ContainsFunc(s.callers[r.fn], func(site *lockset.CallSite) bool {
 			caller := run{fn: site.Caller}
 			if r.named {
 				caller.key, caller.named = lockset.KeyInCaller(r.key, site.Instr.Common(), r.fn, site.Caller)
@@ -510,6 +505,70 @@ func (s *schedule) runsApart(fn *ssa.Function, key engine.LockKey) bool {
 		})
 	}
 	return apart(run{fn, key, true})
+}
+
+// isGiven reports whether some use of the function fn as a value possibly gives it to code that the analysis does not see. Parameters and local
+// variables of the package are not such code: the calls of their functions are in callers.
+func (s *schedule) isGiven(fn *ssa.Function) bool {
+	seen := make(map[ssa.Value]bool)
+	var leaves func(v ssa.Value, use ssa.Instruction) bool
+	anyLeaves := func(v ssa.Value) bool {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+		return v.Referrers() == nil || slices.ContainsFunc(*v.Referrers(), func(use ssa.Instruction) bool { return leaves(v, use) })
+	}
+	leaves = func(v ssa.Value, use ssa.Instruction) bool {
+		switch x := use.(type) {
+		case *ssa.DebugRef, *ssa.BinOp:
+			return false
+		case ssa.CallInstruction:
+			if call, ok := x.(*ssa.Call); ok && fn.Parent() != nil {
+				if _, _, runsHere := isOnceDoCall(call); runsHere {
+					return false
+				}
+			}
+			callee := engine.Declared(x.Common().StaticCallee())
+			for i, arg := range x.Common().Args {
+				if arg == v && (s.infos[callee] == nil || i >= len(callee.Params) || anyLeaves(callee.Params[i])) {
+					return true
+				}
+			}
+			return false
+		case *ssa.MakeClosure: // of fn, or of a literal that captures v
+			i := slices.Index(x.Bindings, v)
+			return i < 0 && anyLeaves(x) || i >= 0 && anyLeaves(x.Fn.(*ssa.Function).FreeVars[i])
+		case *ssa.Store:
+			variable, ok := engine.Variable(x.Addr)
+			_, isLocal := variable.(*ssa.Alloc)
+			return x.Addr != v && (!ok || !isLocal || anyLeaves(variable))
+		case *ssa.UnOp, *ssa.Phi, *ssa.ChangeType:
+			return anyLeaves(use.(ssa.Value))
+		}
+		return true
+	}
+	var operands []*ssa.Value
+	usedIn := func(user *ssa.Function) bool {
+		return engine.AnyInstr(user, func(instr ssa.Instruction) bool {
+			operands = instr.Operands(operands[:0])
+			return slices.ContainsFunc(operands, func(op *ssa.Value) bool {
+				used, ok := (*op).(*ssa.Function)
+				return ok && engine.DeclaredMethod(used) == fn && leaves(used, instr)
+			})
+		})
+	}
+	if fn.Parent() != nil {
+		return usedIn(fn.Parent())
+	}
+	if s.values[fn.Object()] {
+		for user := range s.infos {
+			if usedIn(user) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // calledFromOutside reports whether code that the analysis does not see can

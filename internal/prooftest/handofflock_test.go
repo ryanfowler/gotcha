@@ -169,6 +169,197 @@ func demo() {
 	s.mu.Unlock()
 }
 `},
+	// A local function calls the helper, and the timer also runs it.
+	{name: "handofftwouses", code: `
+var mu sync.Mutex
+var held bool
+
+func worker() {
+	if !held {
+		mu.Lock()
+	}
+	mu.Unlock()
+}
+
+func run(f func()) { f() }
+
+func demo() {
+	run(worker)
+	held = true
+	mu.Lock()
+	time.AfterFunc(time.Millisecond, worker)
+	mu.Lock()
+	mu.Unlock()
+}
+`},
+	{name: "handofftwousesliteral", code: worker + `
+func run(f func()) { f() }
+
+func demo() {
+	cb := func() { worker(true) }
+	mu.Lock()
+	run(cb)
+	mu.Lock()
+	time.AfterFunc(time.Millisecond, cb)
+	mu.Lock()
+	mu.Unlock()
+}
+`},
+	{name: "handofftwousespassed", code: worker + `
+func run(f func()) { f() }
+
+func later(f func()) {
+	f()
+	mu.Lock()
+	time.AfterFunc(time.Millisecond, func() { f() })
+}
+
+func demo() {
+	cb := func() { worker(true) }
+	mu.Lock()
+	later(cb)
+	mu.Lock()
+	mu.Unlock()
+}
+`},
+	// The goroutine releases the lock for a short time. Then the second lock of demo gets it.
+	{name: "handoffshort", code: `
+var mu sync.Mutex
+
+func wait(done chan bool) {
+	mu.Unlock()
+	<-done
+	mu.Lock()
+}
+
+func demo() {
+	done := make(chan bool)
+	mu.Lock()
+	go wait(done)
+	mu.Lock()
+	mu.Unlock()
+	close(done)
+}
+`},
+	{name: "handoffshortloop", code: `
+var mu sync.Mutex
+
+func wait(done chan bool) {
+	for range 2 {
+		mu.Unlock()
+		<-done
+		mu.Lock()
+	}
+}
+
+func demo() {
+	done := make(chan bool)
+	mu.Lock()
+	go wait(done)
+	mu.Lock()
+	mu.Unlock()
+	close(done)
+}
+`},
+	{name: "handoffshortcallback", code: `
+var mu sync.Mutex
+
+func releaseThenLock(done chan bool, cb func()) {
+	mu.Unlock()
+	<-done
+	mu.Lock()
+	if cb != nil {
+		cb()
+	}
+	time.Sleep(0)
+}
+
+func demo() {
+	done := make(chan bool)
+	mu.Lock()
+	go releaseThenLock(done, nil)
+	mu.Lock()
+	mu.Unlock()
+	close(done)
+}
+`},
+	{name: "handoffshortonce", code: `
+var mu sync.Mutex
+
+func demo() {
+	done := make(chan bool)
+	mu.Lock()
+	go func() {
+		new(sync.Once).Do(func() {
+			mu.Unlock()
+			<-done
+			mu.Lock()
+		})
+	}()
+	mu.Lock()
+	mu.Unlock()
+	close(done)
+}
+`},
+	{name: "nohandoffshortonce", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func demo() {
+	mu.Lock()
+	new(sync.Once).Do(func() {
+		mu.Unlock()
+		println("free")
+		mu.Lock()
+	})
+	mu.Unlock()
+	again()
+}
+`},
+	// The goroutine has its own lock when it releases it for a short time.
+	{name: "nohandoffshort", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func pause() {
+	mu.Unlock()
+	println("free")
+	mu.Lock()
+}
+
+func work() {
+	mu.Lock()
+	defer mu.Unlock()
+	pause()
+}
+
+func demo() {
+	go work()
+	again()
+}
+`},
+	// Each release is for the lock of the goroutine.
+	{name: "nohandoffsamecondition", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func step(held bool) {
+	if !held {
+		mu.Lock()
+	}
+	println("step")
+	if !held {
+		mu.Unlock()
+	}
+}
+
+func demo() {
+	go step(false)
+	again()
+}
+`},
+	{name: "nohandoffpassed", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
+func run(f func()) { f() }
+func pass(f func()) { run(f) }
+
+func demo() {
+	cb := func() { worker(true) }
+	mu.Lock()
+	pass(cb)
+	again()
+}
+`},
 	// The helper runs only in the goroutine of its caller.
 	{name: "nohandoff", rule: report.RuleSelfDeadlock, shows: "deadlock", code: worker + `
 func demo() {

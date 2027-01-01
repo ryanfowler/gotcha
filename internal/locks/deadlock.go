@@ -106,6 +106,12 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 				}
 			}
 		}
+		// A release for a short time, as in mu.Unlock(); f(); mu.Lock(), is not in the summary.
+		for _, rel := range fi.Releases {
+			if id, _, ok := engine.CanonicalLockID(fi.Fn, rel.Key); ok && !ds.handoffLocks[id] && releasesFirst(fi, rel) && ds.r.sched.runsApart(fi.Fn, rel.Key) {
+				ds.handoffLocks[id] = true
+			}
+		}
 		for _, b := range fi.Fn.Blocks {
 			for _, instr := range b.Instrs {
 				switch x := instr.(type) {
@@ -150,6 +156,14 @@ func (ds *deadlockState) scanSelfDeadlockGuards() {
 			}
 		}
 	}
+}
+
+// releasesFirst reports whether some run of fi does rel before it takes the lock itself. The second unlock in mu.Lock(); mu.Unlock(); mu.Unlock()
+// is a different defect.
+func releasesFirst(fi *lockset.FuncInfo, rel *lockset.LockRelease) bool {
+	return !rel.HeldState().MayLocal(rel.Key) && !slices.ContainsFunc(fi.Acquires, func(acq *lockset.LockAcquire) bool {
+		return acq.Key == rel.Key && engine.Dominates(acq.Instr, rel.At)
+	})
 }
 
 // takesFirst reports whether each complete run of fi takes the lock key before it can release it. It then never releases a lock of its starter,
