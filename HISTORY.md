@@ -4162,3 +4162,5 @@ each analysis, or a real bug with a finding that was too low or missing.
 - The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
   the function and can set the field. The function must not compare the two pointers, copy them, give both to one call, or change the field before.
 - Accepted limits: such fields without an exported name, and a function that first asks `a != b`, still have a `likely` finding.
+- The search for package variables that always have an error read its own results in the random order of a map. With `var errOld = errNew`, a finding was
+  proven in one analysis and `likely` in the next one. The search now repeats until it finds no other variable.
