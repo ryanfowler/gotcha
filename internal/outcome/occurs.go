@@ -470,7 +470,8 @@ func (t integerType) limits() interval {
 // interval has the integers from low up to end, but not end itself.
 type interval struct{ low, end constant.Value }
 
-// and returns the numbers that are in both intervals. o can be nil for each number.
+// and returns the numbers that are in both intervals. o can be nil for each number. If there is no such number, the low end is still not
+// below that of i and o, and the high end not above.
 func (i interval) and(o *interval) *interval {
 	if o != nil {
 		if constant.Compare(o.low, token.GTR, i.low) {
@@ -481,6 +482,14 @@ func (i interval) and(o *interval) *interval {
 		}
 	}
 	return &i
+}
+
+// isLess reports whether o has more numbers than i. nil has each number.
+func (i *interval) isLess(o *interval) bool {
+	if i == nil || o == nil {
+		return i != nil
+	}
+	return constant.Compare(constant.BinaryOp(i.end, token.SUB, i.low), token.LSS, constant.BinaryOp(o.end, token.SUB, o.low))
 }
 
 // converted returns numbers that a conversion of the numbers in i to the type t surely can give.
@@ -674,6 +683,9 @@ func anyOf(t types.Type, want []test) source {
 		}
 		isTruth = isTruth || w.value.Kind() == constant.Bool
 		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
+			if w.op == token.GTR && n == math.MaxInt64 && !isUnsigned(t) {
+				return give(Unclear) // no such number
+			}
 			nums = nums.and(numbersFor(w.op, n))
 		} else if isInteger(t) {
 			if w.value.Kind() != constant.Int || constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
@@ -706,8 +718,16 @@ func anyIn(reach *interval, t types.Type, want []test) source {
 	return anyOf(t, want)
 }
 
-// numbersFor returns the numbers x for which x op n is true.
+// numbersFor returns the numbers x for which x op n is true. For math.MaxInt64, a number too many is possible; see numbers.
 func numbersFor(op token.Token, n int64) numbers {
+	if n == math.MaxInt64 { // it also stands for the larger numbers
+		switch op {
+		case token.GTR:
+			return numbers{{n, n}}
+		case token.LEQ:
+			return allNumbers
+		}
+	}
 	switch op {
 	case token.NEQ:
 		return compared(token.EQL, n).others()
@@ -2112,17 +2132,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		if !known && !(s.getsOutside(x) && s.from(x)) && len(calls) == 0 {
 			return false
 		}
-		for _, call := range calls {
-			args := call.Common().Args
-			if len(args) != len(x.Parent().Params) {
-				return false
-			}
-			arg := args[slices.Index(x.Parent().Params, x)]
-			if !s.isWideAt(held{arg, call, s.startOf(call.Parent())}, seen) {
-				return false
-			}
-		}
-		return true
+		return s.wideArgument(x, calls, !known && s.getsOutside(x), seen)
 	case *ssa.FreeVar:
 		bound, ok := engine.CapturedValue(x)
 		return ok && in(s, s.outer(x.Parent()), func() bool { return is(bound) })
@@ -2245,12 +2255,75 @@ func (s *sources) isWideAt(h held, seen map[ssa.Value]bool) bool {
 	})
 }
 
+// wideArgument reports whether each of the calls gives the parameter x a value from outside. isOpen tells that other code also calls the
+// function, with each number.
+//
+// The run has only one call. Its numbers are sufficient if x is the only integer that the function gets. Else a different condition possibly
+// needs a different call, and only the numbers of all calls are sure.
+func (s *sources) wideArgument(x *ssa.Parameter, calls []ssa.CallInstruction, isOpen bool, seen map[ssa.Value]bool) bool {
+	params := x.Parent().Params
+	var common *interval
+	reaches := make([]*interval, len(calls))
+	for i, call := range calls {
+		args := call.Common().Args
+		if len(args) != len(params) {
+			return false
+		}
+		reach, ok := s.reached(func() bool {
+			return s.isWideAt(held{args[slices.Index(params, x)], call, s.startOf(call.Parent())}, seen)
+		})
+		if !ok {
+			return false
+		}
+		if reaches[i] = reach; reach != nil {
+			common = reach.and(common)
+		}
+	}
+	if isOpen || common == nil {
+		return true
+	}
+	if !slices.ContainsFunc(params, func(p *ssa.Parameter) bool { return p != x && isInteger(p.Type()) }) {
+		for i, call := range calls {
+			if common.isLess(reaches[i]) && s.passable(call).can == Possible {
+				common = reaches[i]
+			}
+			if common == nil {
+				return true
+			}
+		}
+	}
+	s.reach = common.and(s.reach)
+	return true
+}
+
+// widest reports whether isWide is true for one of the alternatives, and keeps the numbers of the one that has the most. Each alternative is
+// possible in a run of its own, or at a different time. The numbers of two alternatives can have a gap between them, so it does not join them.
+func widest[T any](s *sources, alternatives []T, isWide func(T) bool) bool {
+	var best *interval
+	found, before, needs := false, s.needs, s.needs
+	for _, x := range alternatives {
+		s.needs = before
+		reach, ok := s.reached(func() bool { return isWide(x) })
+		if !ok || found && !best.isLess(reach) {
+			continue
+		}
+		found, best, needs = true, reach, s.needs
+		if best == nil {
+			break
+		}
+	}
+	if s.needs = needs; best != nil {
+		s.reach = best.and(s.reach)
+	}
+	return found
+}
+
 // wideResult reports whether one of the callees can return a value from outside as the result with the index.
 func (s *sources) wideResult(call *ssa.Call, callees []*ssa.Function, index int, seen map[ssa.Value]bool) bool {
-	return slices.ContainsFunc(callees, func(callee *ssa.Function) bool {
+	return widest(s, callees, func(callee *ssa.Function) bool {
 		calls, ok := s.enter(call, callee)
 		return ok && in(s, calls, func() bool {
-			return slices.ContainsFunc(callee.Blocks, func(b *ssa.BasicBlock) bool {
+			return widest(s, callee.Blocks, func(b *ssa.BasicBlock) bool {
 				ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 				return ok && b != callee.Recover && index < len(ret.Results) && (!s.exact && s.wide(engine.ReturnedValue(ret, index), seen) || s.exact && s.isWideAt(held{engine.ReturnedValue(ret, index), ret, calls}, seen)) &&
 					s.fitsOthers(ret, s.siblings(call, index), index, nil) && s.passable(ret).can == Possible
@@ -2297,7 +2370,7 @@ func (s *sources) hasEachValue(key engine.FieldKey, load ssa.Value, seen map[ssa
 
 // wideStore reports whether a store gives the place a value from outside.
 func (s *sources) wideStore(place any, seen map[ssa.Value]bool) bool {
-	return slices.ContainsFunc(s.r.uses().stores[place], func(store *ssa.Store) bool {
+	return widest(s, s.r.uses().stores[place], func(store *ssa.Store) bool {
 		if !in(s, s.startOf(store.Parent()), func() bool { return s.wide(store.Val, seen) }) || s.passable(store).can != Possible {
 			return false
 		}

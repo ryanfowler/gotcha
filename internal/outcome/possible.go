@@ -686,6 +686,13 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 	if _, list := iterationOf(cond); list != nil {
 		return s.lengthAfter(p, list, token.GTR, earlier).can
 	}
+	if text := textOfLoop(cond); text != nil {
+		known, ok := s.after(p, text, earlier)
+		if !ok {
+			return Unclear
+		}
+		return s.value(text, append(known, test{op: token.NEQ, value: constant.MakeString("")})).can
+	}
 	holds := isTrue == (iteration == 0)
 	if x, ok := cond.(*ssa.BinOp); ok {
 		b := branch.Block()
@@ -714,7 +721,7 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 // neverStarts returns the step to the first iteration of the loop with the branch, and reports whether no run takes it.
 func (s *sources) neverStarts(p *relations, branch *ssa.If) (step int, never bool) {
 	// A range statement that always leaves in its first iteration has no way back to its condition, thus loopStep does not know it.
-	if _, list := iterationOf(branch.Cond); list == nil && branch.Block().Succs[0].Comment != "rangeint.body" {
+	if _, list := iterationOf(branch.Cond); list == nil && textOfLoop(branch.Cond) == nil && branch.Block().Succs[0].Comment != "rangeint.body" {
 		isLoop := false
 		if step, isLoop = s.r.loopStep(branch); !isLoop {
 			return 0, false
@@ -722,6 +729,16 @@ func (s *sources) neverStarts(p *relations, branch *ssa.If) (step int, never boo
 	}
 	starts := s.startsLoop(p, branch, step, "")
 	return step, starts == Impossible
+}
+
+// textOfLoop returns the text for the condition of a statement such as for range text, or nil.
+func textOfLoop(cond ssa.Value) ssa.Value {
+	if x, ok := cond.(*ssa.Extract); ok && x.Index == 0 {
+		if next, ok := x.Tuple.(*ssa.Next); ok && next.IsString {
+			return next.Iter.(*ssa.Range).X
+		}
+	}
+	return nil
 }
 
 // lengthAfter tells if the length of the list can have the relation op to 0 after the earlier branches of the way.
@@ -762,7 +779,7 @@ func implies(nums numbers, known, want []test) bool {
 			return false
 		}
 		n, exact := constant.Int64Val(constant.ToInt(t.value))
-		if !exact {
+		if !exact || n == math.MaxInt64 {
 			return false
 		}
 		if i < len(known) {

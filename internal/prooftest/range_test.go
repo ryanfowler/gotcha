@@ -11,7 +11,9 @@ import (
 type rangeCase struct {
 	name string
 	// isReal is true if the condition is true in the run of the demo.
-	isReal       bool
+	isReal bool
+	// isKnown is true if gotcha knows that the condition is false, and gives no finding.
+	isKnown      bool
 	params       string
 	condition    string
 	demo         string
@@ -38,8 +40,11 @@ func rangeCases() []pathCase {
 	var cases []pathCase
 	for _, c := range ranges {
 		tc := pathCase{name: "range" + c.name, rule: report.RuleResourceLeak, code: fmt.Sprintf(rangeFile, c.declarations, c.demo, c.params, c.condition)}
-		if c.isReal {
+		switch {
+		case c.isReal:
 			tc.shows = "file"
+		case c.isKnown:
+			tc.rule = ""
 		}
 		cases = append(cases, tc)
 	}
@@ -110,6 +115,40 @@ func (s *store) Trim() { s.list = s.list[:len(s.list)] }`},
 	{name: "lengtharguments", condition: "len(os.Args) < limit", demo: "Work()", declarations: "var limit = 1"},
 	{name: "lengthargumentsreal", isReal: true, condition: "len(os.Args) > limit", demo: "Work()", declarations: "var limit = 0"},
 	{name: "lengthsplit", params: "s string", condition: `len(strings.Split(s, ",")) < limit`, demo: `Work("")`, declarations: "var limit = 1"},
+	// The widest one of the alternatives decides.
+	{name: "storedead", isReal: true, params: "n int", condition: "number > limit", demo: "Full(2000); Work(0)", declarations: `var limit = 1000
+var number int
+func Dead(b byte) { if false { number = int(b) } }
+func Full(n int) { number = n }`},
+	{name: "storeboth", isReal: true, params: "n int", condition: "number > limit", demo: "Full(2000); Work(0)", declarations: `var limit = 1000
+var number int
+func Small(b byte) { number = int(b) }
+func Full(n int) { number = n }`},
+	{name: "storesmall", params: "n int", condition: "number > limit", demo: "Small(255); Other(1); Work(0)", declarations: `var limit = 1000
+var number int
+func Small(b byte) { number = int(b) }
+func Other(n int8) { number = int(n) }`},
+	{name: "storefulldead", params: "n int", condition: "number > limit", demo: "Small(255); Full(2000); Work(0)", declarations: `var limit = 1000
+var number int
+func Small(b byte) { number = int(b) }
+func Full(n int) { if false { number = n } }`},
+	{name: "returned", isReal: true, params: "b byte, n int, small bool", condition: "pick(b, n, small) > limit", demo: "Work(0, 2000, false)", declarations: `var limit = 1000
+func pick(b byte, n int, small bool) int { if small { return int(b) }; return n }`},
+	{name: "returneddead", isReal: true, params: "b byte, n int", condition: "pick(b, n) > limit", demo: "Work(0, 2000)", declarations: `var limit = 1000
+func pick(b byte, n int) int { if false { return int(b) }; return n }`},
+	{name: "variable", params: "b byte, n int", condition: "first(b, n) > limit", demo: "Work(255, 2000)", declarations: `var limit = 1000
+func first(b byte, n int) int { v := int(b); f := func() { v = n }; r := v; f(); return r }`},
+	// No number is above the highest one of its type.
+	{name: "overlocal", params: "n int64", condition: "above(n)", demo: "Work(1<<63 - 1)", declarations: "func above(n int64) bool { var limit int64 = 1<<63 - 1; return n > limit }"},
+	{name: "overconstant", params: "n int64", condition: "n > 1<<63-1", demo: "Work(1<<63 - 1)"},
+	{name: "overnot", params: "n int64", condition: "!(n <= 1<<63-1)", demo: "Work(1<<63 - 1)"},
+	{name: "overequal", isReal: true, params: "n int64", condition: "n >= 1<<63-1", demo: "Work(1<<63 - 1)"},
+	{name: "overunsigned", isReal: true, params: "n uint64", condition: "n > 1<<63-1", demo: "Work(1<<63)"},
+	{name: "overless", isReal: true, params: "n int64", condition: "n <= 1<<63-1", demo: "Work(5)"},
+	{name: "overlessunsigned", isReal: true, params: "n uint64", condition: "n <= 1<<63-1", demo: "Work(5)"},
+	{name: "overhighest", params: "n uint64", condition: "n > 1<<64-1", demo: "Work(1<<64 - 1)"},
+	{name: "underlowest", isKnown: true, params: "n int64", condition: "n < -1<<63", demo: "Work(-1<<63)"},
+	{name: "underequal", isReal: true, params: "n int64", condition: "n <= -1<<63", demo: "Work(-1<<63)"},
 	// No number is below the lowest one of its type.
 	{name: "lowest", params: "u uint", condition: "u < limit", demo: "Work(0)", declarations: "var limit uint = 0"},
 	{name: "lowestreal", isReal: true, params: "u uint", condition: "u < limit", demo: "Work(0)", declarations: "var limit uint = 1"},
@@ -128,4 +167,50 @@ func (s *store) Trim() { s.list = s.list[:len(s.list)] }`},
 	{name: "shift", params: "n uint16", condition: "n>>8 > limit", demo: "Work(1<<16 - 1)", declarations: "var limit uint16 = 300"},
 	{name: "capacity", params: "s []int", condition: "cap(s) < limit", demo: "Work(nil)", declarations: "var limit = -1"},
 	{name: "least", params: "n int", condition: "min(n, 10) > limit", demo: "Work(99)", declarations: "var limit = 50"},
+}
+
+// callerRanges has a function that the package calls with numbers of different sizes. One call with a sufficient number is enough.
+const callerRange = `
+var limit, few = 1000, 0
+
+func demo() { %s }
+
+%s
+
+func work(%s) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if %s {
+		return nil
+	}
+	return f.Close()
+}
+`
+
+func callerRangeCases() []pathCase {
+	const calls = `
+func Small(b byte) { work(int(b)) }
+func Full(n int) { %s }`
+	var cases []pathCase
+	for _, c := range []struct {
+		name, demo, calls, params, condition string
+		isReal                               bool
+	}{
+		{"both", "Small(1); Full(2000)", fmt.Sprintf(calls, "work(n)"), "n int", "n > limit", true},
+		{"small", "Small(255); Full(1)", fmt.Sprintf(calls, "work(int(int8(n)))"), "n int", "n > limit", false},
+		{"dead", "Small(255); Full(2000)", fmt.Sprintf(calls, "if false { work(n) }"), "n int", "n > limit", false},
+		{"apart", "Parse(`-1`); Count()", "func Parse(s string) { n, _ := strconv.ParseInt(s, 10, 1); work(int(n)) }\nfunc Count() { work(len(os.Args)) }", "n int", "n > few", true},
+		// No call gives two large numbers.
+		{"two", "Left(1, 2000); Right(2000, 1)", "func Left(b byte, n int) { work(int(b), n) }\nfunc Right(n int, b byte) { work(n, int(b)) }", "n, m int",
+			"n > limit && m > limit", false},
+	} {
+		tc := pathCase{name: "callerrange" + c.name, rule: report.RuleResourceLeak, code: fmt.Sprintf(callerRange, c.demo, c.calls, c.params, c.condition)}
+		if c.isReal {
+			tc.shows = "file"
+		}
+		cases = append(cases, tc)
+	}
+	return cases
 }

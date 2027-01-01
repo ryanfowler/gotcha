@@ -248,6 +248,66 @@ func work(n int) error {
 	return nil
 }
 `},
+	{name: "leavinglooptext", rule: report.RuleResourceLeak, code: `
+func demo() { work("") }
+
+func work(s string) error {
+	for range s {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavinglooptextreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(""); work("a") }
+
+func work(s string) error {
+	for range s {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavinglooptextagain", rule: report.RuleResourceLeak, code: `
+func demo() { work("") }
+
+func work(s string) error {
+	for range s {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		if s == "b" { return nil }
+	}
+	return nil
+}
+`},
+	{name: "leavinglooptextagainreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work("a") }
+
+func work(s string) error {
+	for range s {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		if s == "a" { return nil }
+	}
+	return nil
+}
+`},
 }
 
 var emptyLoops = []emptyLoopCase{
@@ -273,6 +333,11 @@ var emptyLoops = []emptyLoopCase{
 	{name: "listappend", isReal: true, params: "l []string", loop: "for range l", demo: `work(append(make([]string, 0, 4), "a"))`},
 	{name: "map", params: "m map[string]int", loop: "for range m", demo: `work(nil)`},
 	{name: "mapreal", isReal: true, params: "m map[string]int", loop: "for range m", demo: `m := map[string]int{}; m["a"] = 1; work(m)`},
+	{name: "text", params: "s string", loop: "for range s", demo: `work("")`},
+	{name: "textreal", isReal: true, params: "s string", loop: "for range s", demo: `work(""); work("a")`},
+	{name: "textchecked", isReal: true, params: "s string", before: `if s == "" { return nil }`, loop: "for range s", demo: `work("a")`},
+	{name: "textexported", isReal: true, params: "s string", loop: "for range s", demo: `First("a")`, declarations: `
+func First(s string) { work(s) }`},
 	{name: "variadic", params: "l ...string", loop: "for range l", demo: `work()`},
 	{name: "variadicreal", isReal: true, params: "l ...string", loop: "for range l", demo: `work(); work("a")`},
 	{name: "levels", params: "n int", loop: "for i := 0; i < n; i++", demo: "first(0)", declarations: `
