@@ -9,5 +9,5 @@ import (
 // and for the first iteration of a loop.
 func TestValuesOccur(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(otherPointerCases, conversionCases, emptyLoopCases()))
+	checkPaths(t, slices.Concat(otherPointerCases, conversionCases, emptyLoopCases(), rangeCases(), callerRangeCases()))
 }

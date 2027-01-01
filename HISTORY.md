@@ -3540,6 +3540,46 @@ Three more forms of a deferred release hide a real leak. Corrections for them ex
 The measurement had 7 complete projects, among them moby, consul, and kubernetes, the packages of 5 more projects that load, and packages of the module
 cache that contain one of these forms. About 250 lines of code gave no new finding there. Many modules of the cache did not load, because their dependencies were not on the disk.
 
+## The limits of a value from outside
+
+A scan found wrong proofs for comparisons with a variable. The search took each value from outside as free: it can have each value of its type.
+
+**A value that has only some numbers of its type.** `int(b)` is never more than 255 for a byte `b`, and `len(s)` is never negative. Thus
+`if int(b) > limit` is never true with `var limit = 1000`. Now the search for a value from outside also tells which numbers it surely can have. A
+comparison asks if the other value fits these numbers. The same numbers decide a conversion of a conversion, such as `int32(int64(b)) < 0`. A number
+from `strconv.ParseInt(s, 10, 8)` and the length of `os.Args` or `strings.Split` also have such limits.
+
+**The limit of the type.** `if u < limit` is never true if `limit` is 0 and `u` has no sign. For a byte, `if b > limit` is never true if `limit` is 255.
+This is the same question, with the limits of the type. No text is less than `""`.
+
+- The proof stays if the other value fits: `int(b) > limit` with `limit = 254`, or `len(s) > limit` with `limit = 2`.
+- The length of a part of a list, as in `len(l[:n])`, is free only if `n` is free. Before, `len(l[:2]) > limit` was possible for each limit.
+- The results of `%`, `&`, `>>`, `cap`, and `min` were never free. Tests now keep this.
+- Accepted limit: if the search does not know the other value, a comparison at the limit has an assumption. An example is a field that it cannot follow.
+- If several stores or return statements give the value, the one with the most numbers decides. Each of them must be possible. The search does not join
+  the numbers of two of them, because there can be a gap between them.
+- If several calls give a parameter its value, one call is sufficient only if the function has no other integer parameter. Else two conditions could need
+  two different calls: `n > limit && m > limit` is never true with `work(int(b), n)` and `work(n, int(b))`. Then only the numbers of all calls are sure.
+- No `int64` is more than `math.MaxInt64`. The set of numbers took this condition as true for each number. A `uint64` can be more.
+- Accepted limit: for a negative `int8`, `uint64(n)` is a very large number. The search uses only the numbers that keep their value, so
+  `uint64(n) > limit` has an assumption. To know both parts, each value needs more than one range.
+- The findings in consul and moby are the same as before.
+
+## A loop that leaves in its first iteration
+
+`for _, item := range items { ...; return nil }` has no way back to its condition. So the search did not take it as a loop, and did not ask if the calls
+give it an element. A leak in such a loop was proven although the only call is `f(nil)`. Now each `range` statement over a list, a map, or a number asks
+this. In an outer loop, the search also took the wrong step as the first iteration, because only the other step has a way back. This is corrected too.
+
+A loop over a text, `for range s`, now also asks if a call gives it a text that is not empty.
+
+- Accepted limit: a loop over a function, `for x := range seq`, always counts as entered. The search does not ask if the function calls `yield`.
+
+## Empty parts of the memory of a string
+
+`readonly-mutation` knew only `b[:0]` as an empty part. `copy(b[2:2], src)` and `clear(b[n:n])` also write nothing. Now a part with the same start and
+end is empty, for equal constants and for one value.
+
 ## A value after a failed type assertion
 
 After `t, ok := x.(*T)`, the branch `if !ok` must not use `t`, because it is nil. The same is true for a map lookup that gives a nil pointer. `use-after-error`
