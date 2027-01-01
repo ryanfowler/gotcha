@@ -3414,3 +3414,14 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## Lock helpers of other packages
+
+`goroutine-race` gave a false proof for correct code that takes its lock in a function of a different package, as in
+`guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)`. A test that changes the form of a program, but not what it does, found this. gotcha knew such a
+function only by its name: `Lock` was a lock, and `Enter` was not. Now the lock summary of the function tells which lock it takes or releases.
+
+- A function that takes the lock only under a condition that the caller does not see is no evidence of a lock. A constant argument `true`, or a result
+  that the caller uses, as for `TryLock`, is.
+- Known gaps: a call through an interface still uses the name. So does a function with a name such as `Lock`: its lock has no name and no end, so a race
+  after `guard.Unlock` or with a different mutex stays hidden. Two different locks of variables that the caller does not name count as one.

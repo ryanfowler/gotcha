@@ -167,14 +167,18 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 			c.servesDefault = sync.OnceValue(func() bool { return prog.Serving().Default })
 			c.baseLocator = engine.Locator{Stable: c.stable, StableMap: c.stableMap, Result: c.resultLocation}
 			if cfg.FactsOnly {
-				for _, fa := range pass.ResultOf[lockset.AccessAnalyzer].(*lockset.Accesses).Funcs {
+				accesses := pass.ResultOf[lockset.AccessAnalyzer].(*lockset.Accesses)
+				c.foreignLocks = accesses.ForeignSummaries
+				for _, fa := range accesses.Funcs {
 					c.locks[fa.Fn] = fa
 				}
 			} else {
 				c.syntax = pass.ResultOf[syntaxAnalyzer].(*syntaxMeta)
 				c.outcomes = pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 				c.infos = make(map[*ssa.Function]*lockset.FuncInfo)
-				for _, fi := range pass.ResultOf[lockset.Analyzer].(*lockset.Result).Funcs {
+				locks := pass.ResultOf[lockset.Analyzer].(*lockset.Result)
+				c.foreignLocks = locks.ForeignSummaries
+				for _, fi := range locks.Funcs {
 					c.locks[fi.Fn], c.infos[fi.Fn] = &fi.FuncAccesses, fi
 				}
 			}
@@ -242,14 +246,16 @@ func NewAnalyzer(cfg Config) *analysis.Analyzer {
 
 // checker holds the state of one pass, grouped by subsystem.
 type checker struct {
-	pass     *analysis.Pass
-	cfg      Config
-	prog     *engine.Program
-	syntax   *syntaxMeta // nil if the pass makes only facts
-	locks    map[*ssa.Function]*lockset.FuncAccesses
-	infos    map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
-	orders   *orders
-	outcomes *outcome.Results // nil if the pass makes only facts
+	pass   *analysis.Pass
+	cfg    Config
+	prog   *engine.Program
+	syntax *syntaxMeta // nil if the pass makes only facts
+	locks  map[*ssa.Function]*lockset.FuncAccesses
+	infos  map[*ssa.Function]*lockset.FuncInfo // nil if the pass makes only facts
+	// foreignLocks has the lock summaries of the functions of other packages that the package calls.
+	foreignLocks map[*types.Func]*facts.LockSummary
+	orders       *orders
+	outcomes     *outcome.Results // nil if the pass makes only facts
 	// setters holds the functions that give each field a value; see setElsewhere. It is nil before the first use.
 	setters map[engine.FieldKey][]*ssa.Function
 

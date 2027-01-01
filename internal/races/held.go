@@ -17,6 +17,9 @@ import (
 type lockID struct {
 	root ssa.Value
 	path string
+	// hidden names the lock of a variable of another package, if the function does not name this variable itself. It then has no root. The
+	// variable can be a pointer to any lock.
+	hidden string
 }
 
 // newLockID returns the name of the lock at a location. It drops the
@@ -131,7 +134,9 @@ func (h heldLocks) renamed(move func(engine.Location) (engine.Location, bool)) h
 	out := make(heldLocks, len(h))
 	for id, exclusive := range h {
 		moved := unknownLock
-		if id.root != nil {
+		if id.hidden != "" {
+			moved = id
+		} else if id.root != nil {
 			if loc, ok := move(id.location()); ok {
 				moved = newLockID(loc)
 			}
@@ -365,8 +370,9 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		}
 		return nameLooksLikeLock(callee.Name())
 	}
-	var found bool
+	var found, changed bool
 	if staticCallee := common.StaticCallee(); staticCallee != nil {
+		changed = c.applyForeign(call, held, shared)
 		callee := c.prog.SoleCallee(call)
 		if callee == nil {
 			// Synthetic wrapper (e.g., bound method or promoted method wrapper).
@@ -386,7 +392,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 	} else {
 		found = common.IsInvoke() && nameLooksLikeLock(common.Method.Name())
 	}
-	return found && setHeld(held, shared, unknownLock, true)
+	return found && setHeld(held, shared, unknownLock, true) || changed
 }
 
 // localAcquiresLock reports whether a local callee can return holding a lock:
