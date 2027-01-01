@@ -72,8 +72,8 @@ type orders struct {
 	// writers holds the methods Write of the types of the package that
 	// implement http.ResponseWriter.
 	writers []*ssa.Function
-	// defers caches the *ssa.Defer instructions in each function that has
-	// RunDefers, avoiding repeated full-function scans.
+	// defers caches the *ssa.Defer instructions in each function that
+	// defers calls, avoiding repeated full-function scans.
 	defers map[*ssa.Function][]*ssa.Defer
 	// calls caches the order of the calls for which it cannot change
 	// anymore.
@@ -229,23 +229,8 @@ func (o *orders) of(instr ssa.Instruction) order {
 	case *ssa.Go:
 		return order{release: byCancel | bySignal} // the new goroutine can signal
 	case *ssa.RunDefers:
-		fn := x.Parent()
-		ds, ok := o.defers[fn]
-		if !ok {
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					if d, ok := instr.(*ssa.Defer); ok {
-						ds = append(ds, d)
-					}
-				}
-			}
-			if o.defers == nil {
-				o.defers = make(map[*ssa.Function][]*ssa.Defer)
-			}
-			o.defers[fn] = ds
-		}
 		var sum order
-		for _, d := range ds {
+		for _, d := range o.defersOf(x.Parent()) {
 			sum = sum.or(o.call(d))
 		}
 		return sum
@@ -253,6 +238,48 @@ func (o *orders) of(instr ssa.Instruction) order {
 		return o.call(x)
 	}
 	return order{}
+}
+
+// defersOf returns the defer statements of a function.
+func (o *orders) defersOf(fn *ssa.Function) []*ssa.Defer {
+	ds, ok := o.defers[fn]
+	if !ok {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if d, ok := instr.(*ssa.Defer); ok {
+					ds = append(ds, d)
+				}
+			}
+		}
+		if o.defers == nil {
+			o.defers = make(map[*ssa.Function][]*ssa.Defer)
+		}
+		o.defers[fn] = ds
+	}
+	return ds
+}
+
+// aroundDeferred returns the order of the other deferred calls that can run
+// before the call of d, and of those that can run after it. Deferred calls run
+// in the reverse order of their defer statements. In a loop, a call can run
+// both before and after another one.
+func (o *orders) aroundDeferred(d *ssa.Defer) (before, after order) {
+	for _, other := range o.defersOf(d.Parent()) {
+		if other == d {
+			continue
+		}
+		ord := o.call(other)
+		if ord == (order{}) {
+			continue
+		}
+		if engine.MayPrecede(d, other, nil) {
+			before = before.or(ord)
+		}
+		if engine.MayPrecede(other, d, nil) {
+			after = after.or(ord)
+		}
+	}
+	return before, after
 }
 
 // receive returns the order of a receive from a channel.

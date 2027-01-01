@@ -528,17 +528,9 @@ func translateSplitOn(a *access, move func(engine.Location) (engine.Location, bo
 }
 
 // addAtEnd adds the accesses of a deferred call. The call runs at the end
-// of the function. The order of multiple deferred calls is not known here:
-// each can come before and after the others.
+// of the function, between the other deferred calls.
 func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map[ssa.Instruction]heldLocks) {
-	var others order
-	for _, b := range s.fn.Blocks {
-		for _, instr := range b.Instrs {
-			if other, ok := instr.(*ssa.Defer); ok && other != d {
-				others = others.or(c.orders.call(other))
-			}
-		}
-	}
+	before, after := c.orders.aroundDeferred(d)
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, ok := instr.(*ssa.RunDefers); !ok || !engine.MayPrecede(d, instr, nil) {
@@ -546,8 +538,8 @@ func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map
 			}
 			for _, a := range accesses {
 				a.at, a.deferred = instr, d
-				a.enter &= without(others.acquire)
-				a.release |= others.release
+				a.enter &= without(before.acquire)
+				a.release |= after.release
 				a.held = a.held.union(held[instr])
 				s.add(c, a)
 			}
@@ -558,14 +550,7 @@ func (s *summary) addAtEnd(c *checker, d *ssa.Defer, accesses []access, held map
 // addSpawnAtEnd attaches a goroutine spawned by a deferred call to each
 // RunDefers instruction reachable from d.
 func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
-	var others order
-	for _, b := range s.fn.Blocks {
-		for _, instr := range b.Instrs {
-			if other, ok := instr.(*ssa.Defer); ok && other != d {
-				others = others.or(c.orders.call(other))
-			}
-		}
-	}
+	before, after := c.orders.aroundDeferred(d)
 	for _, b := range s.fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, ok := instr.(*ssa.RunDefers); !ok || !engine.MayPrecede(d, instr, nil) {
@@ -577,8 +562,8 @@ func (s *summary) addSpawnAtEnd(c *checker, d *ssa.Defer, g spawn) {
 			}
 			sp := g
 			sp.at, sp.deferred = instr, d
-			sp.starts &= without(others.acquire)
-			sp.leaves &= without(others.acquire)
+			sp.starts &= without(before.acquire)
+			sp.leaves &= without(after.acquire)
 			s.spawns = append(s.spawns, sp)
 		}
 	}

@@ -3447,3 +3447,13 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## The order of deferred calls in a race
+
+Deferred calls run in the reverse order of their `defer` statements. `goroutine-race` did not know this order. It assumed that each deferred call can come
+before and after the others. So it gave no finding if a goroutine has `defer func() { x = 1 }()` first and `defer wg.Done()` second, although `Done` runs
+before the write.
+
+Now only the deferred calls that can run after an access can signal after it, and only the ones that can run before it can wait before it. In a loop, both
+orders are possible, so the rule still gives no finding there. It also gives none in two other cases with a race: an access after a deferred `Unlock`,
+because the lock set does not know that the lock is free again, and an access in a goroutine with a `defer` statement in a condition.

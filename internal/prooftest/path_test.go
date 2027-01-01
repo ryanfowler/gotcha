@@ -3648,6 +3648,61 @@ func count() int {
 	return n
 }
 `},
+	// The deferred calls run in the reverse order of their statements.
+	{name: "signalbeforewrite", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count() }
+
+func count() {
+	var wg sync.WaitGroup
+	n := 0
+	wg.Add(1)
+	go func() {
+		defer func() { n++ }()
+		defer wg.Done()
+	}()
+	wg.Wait()
+	fmt.Println(n)
+	time.Sleep(10 * time.Millisecond)
+}
+`},
+	{name: "signalafterwrite", code: `
+func demo() { count() }
+
+func count() {
+	var wg sync.WaitGroup
+	n := 0
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() { n++ }()
+	}()
+	wg.Wait()
+	fmt.Println(n)
+	time.Sleep(10 * time.Millisecond)
+}
+`},
+	{name: "waitafterread", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() {
+	done := make(chan struct{})
+	n := 0
+	defer func() { <-done }()
+	defer func() { fmt.Println(n) }()
+	go func() { n++; close(done) }()
+}
+`},
+	{name: "waitbeforeread", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() {
+	done := make(chan struct{})
+	n := 0
+	defer func() { fmt.Println(n) }()
+	defer func() { <-done }()
+	go func() { n++; close(done) }()
+}
+`},
 	{name: "othermode", rule: report.RuleGoroutineRace, code: `
 type options struct{ async bool }
 
