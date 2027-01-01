@@ -18,6 +18,10 @@ const (
 	embedsRW          = "type T struct { sync.RWMutex; n int }\nfunc (s *T) count() { s.Lock(); defer s.Unlock(); s.n++ }\n"
 	hasPointer        = "type T struct { mu *sync.Mutex; n int }\nfunc (s *T) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }\n"
 	hasMutex          = "type T struct { mu sync.Mutex; n int }\nfunc (s *T) count() { s.mu.Lock(); defer s.mu.Unlock(); s.n++ }\n"
+	embedded          = "type T struct { sync.Mutex; n int }\nfunc (s *T) count() { s.Mutex.Lock(); defer s.Mutex.Unlock(); s.n++ }\n"
+	nestedPointer     = "type in struct { mu *sync.Mutex }\ntype T struct { in in; n int }\nfunc (s *T) count() { s.in.mu.Lock(); defer s.in.mu.Unlock(); s.n++ }\n"
+	twoMutexes        = "type T struct { sync.Mutex; other sync.Mutex; n int }\nfunc (s *T) count() { s.Mutex.Lock(); defer s.Mutex.Unlock(); s.n++ }\n"
+	ownUnlockDeep     = "type base struct{ sync.Mutex }\nfunc (b *base) Unlock() {}\ntype T struct { base; n int }\nfunc (s *T) count() { s.Mutex.Lock(); defer s.Mutex.Unlock(); s.n++ }\n"
 )
 
 // TestFreedLock checks code between two locks that changes which mutex is locked: a release through an interface such as sync.Locker, or a new
@@ -85,6 +89,39 @@ func TestFreedLock(t *testing.T) {
 		{"a changed copy of the owner with the same pointer", hasPointer, "s.mu.Lock(); t := *s; t.n = 1; *s = t; s.count()", "", true},
 		{"the old mutex comes back", hasMutex, "s.mu.Lock(); t := s.mu; s.mu = sync.Mutex{}; s.mu = t; s.count()", "", true},
 		{"the deferred call locks, a different object has the new mutex", hasMutex, "s.mu.Lock(); o.mu = sync.Mutex{}; defer s.mu.Lock()", "", true},
+		{"the type has its own Unlock without effect", embedded, "s.Mutex.Lock(); sync.Locker(s).Unlock(); s.count()", "func (s *T) Unlock() {}\n", true},
+		{"a helper calls the own Unlock without effect", embedded, "s.Mutex.Lock(); free(s); s.count()", "func (s *T) Unlock() {}\nfunc free(l sync.Locker) { l.Unlock() }\n", true},
+		{"the embedded struct has its own Unlock without effect", ownUnlockDeep, "s.Lock(); sync.Locker(s).Unlock(); s.count()", "", true},
+		{"the own Unlock releases a different mutex", twoMutexes, "s.Mutex.Lock(); sync.Locker(s).Unlock(); s.count()", "func (s *T) Unlock() { s.other.Unlock() }\n", true},
+		{"a helper calls the own Unlock for a different mutex", twoMutexes, "s.Mutex.Lock(); free(s); s.count()", "func (s *T) Unlock() { s.other.Unlock() }\nfunc free(l sync.Locker) { l.Unlock() }\n", true},
+		{"the own Unlock releases the mutex", embedded, "s.Mutex.Lock(); sync.Locker(s).Unlock(); s.count()", "func (s *T) Unlock() { s.Mutex.Unlock() }\n", false},
+		{"the own Unlock also counts", embedded, "s.Mutex.Lock(); sync.Locker(s).Unlock(); s.count()", "func (s *T) Unlock() { s.n++; s.Mutex.Unlock() }\n", false},
+		{"a helper stores the old pointer again", hasPointer, "s.mu.Lock(); old := s.mu; *s = T{mu: new(sync.Mutex)}; put(&s.mu, old); s.count()", "func put(p **sync.Mutex, m *sync.Mutex) { *p = m }\n", true},
+		{"the old mutex comes back after a helper", hasMutex, "s.mu.Lock(); old := s.mu; reset(&s.mu); s.mu = old; s.count()", "func reset(m *sync.Mutex) { *m = sync.Mutex{} }\n", true},
+		{"a deferred function literal stores the old mutex again", hasMutex, "s.mu.Lock(); tmp(s); s.count()", "func tmp(s *T) { old := s.mu; defer func() { s.mu = old }(); s.mu = sync.Mutex{} }\n", true},
+		{"the helper stores a new pointer", hasPointer, "s.mu.Lock(); put(&s.mu, new(sync.Mutex)); s.count()", "func put(p **sync.Mutex, m *sync.Mutex) { *p = m }\n", false},
+		{"the helper stores the same pointer", hasPointer, "s.mu.Lock(); put(&s.mu, s.mu); s.count()", "func put(p **sync.Mutex, m *sync.Mutex) { *p = m }\n", true},
+		{"only one branch gives the copy a new pointer", hasPointer, "s.mu.Lock(); t := *s; if c { t.mu = new(sync.Mutex) }; *s = t; s.count()", "", true},
+		{"the copy always gets a new pointer", hasPointer, "s.mu.Lock(); t := *s; t.mu = new(sync.Mutex); *s = t; s.count()", "", false},
+		{"the complete copy replaces the new pointer", hasPointer, "s.mu.Lock(); var t T; t.mu = new(sync.Mutex); t = *s; *s = t; s.count()", "", true},
+		{"only one branch gives the nested field a new pointer", nestedPointer, "s.in.mu.Lock(); t := *s; if c { t.in.mu = new(sync.Mutex) }; *s = t; s.count()", "", true},
+		{"only one branch replaces the nested struct", nestedPointer, "s.in.mu.Lock(); t := *s; if c { t.in = in{mu: new(sync.Mutex)} }; *s = t; s.count()", "", true},
+		{"the nested field always gets a new pointer", nestedPointer, "s.in.mu.Lock(); t := *s; t.in.mu = new(sync.Mutex); *s = t; s.count()", "", false},
+		{"only one branch gives the copy a new mutex", hasMutex, "s.mu.Lock(); t := *s; if c { t.mu = sync.Mutex{} }; *s = t; s.count()", "", true},
+		{"the helper waits for the lock before its deferred release", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Unlock(); l.Lock(); l.Unlock() }\n", true},
+		{"the helper releases, and a deferred call locks again", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); defer l.Lock() }\n", true},
+		{"the last deferred call releases, and the first one locks again", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Lock(); defer l.Unlock() }\n", true},
+		{"a deferred call of the helper releases", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Unlock(); println() }\n", false},
+		{"the helper locks again, and a deferred call releases", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); l.Lock(); defer l.Unlock() }\n", false},
+		{"the helper defers the release only in some runs", embedded, "s.Lock(); helper(s, c); s.count()", "func helper(l sync.Locker, c bool) { if c { defer l.Unlock() }; println() }\n", true},
+		{"two parameters are the same lock, the second one locks again", embedded, "s.Lock(); f(s, s); s.count()", "func f(a, b sync.Locker) { a.Unlock(); b.Lock() }\n", true},
+		{"two parameters are the same lock, the first one locks again", embedded, "s.Lock(); f(s, s); s.count()", "func f(a, b sync.Locker) { b.Unlock(); a.Lock() }\n", true},
+		{"two parameters of two helpers are the same lock", embedded, "s.Lock(); f(s, s); s.count()", "func f(a, b sync.Locker) { g(a, b) }\nfunc g(a, b sync.Locker) { a.Unlock(); b.Lock() }\n", true},
+		{"two parameters are different locks", embedded, "s.Lock(); f(s, o); s.count()", "func f(a, b sync.Locker) { a.Unlock(); b.Lock() }\n", false},
+		{"two parameters are the same lock, and it is free at the end", embedded, "s.Lock(); f(s, s); s.count()", "func f(a, b sync.Locker) { a.Unlock(); b.Lock(); a.Unlock() }\n", false},
+		{"a copy of the locked mutex comes back after the release", embedded, "s.Lock(); t := *s; sync.Locker(s).Unlock(); *s = t; s.count()", "", true},
+		{"a copy of the free mutex", embedded, "s.Lock(); sync.Locker(s).Unlock(); t := *s; t.n = 1; *s = t; s.count()", "", false},
+		{"a copy from before the lock", embedded, "t := *s; s.Lock(); *s = t; s.count()", "", false},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for i, tc := range cases {
