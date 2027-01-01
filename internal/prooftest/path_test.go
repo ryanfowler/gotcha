@@ -3898,6 +3898,62 @@ func count(o *options) {
 }
 `},
 
+	{name: "unlockforcaller", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { s := &store{}; s.step(false); s.work(true); s.work(false) }
+
+func (s *store) step(held bool) {
+	if !held {
+		s.mu.Lock()
+		s.n++
+		s.mu.Unlock()
+	} else {
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) work(early bool) {
+	s.mu.Lock()
+	if early {
+		s.mu.Unlock()
+		return
+	}
+	s.step(true)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
+	{name: "unlockown", rule: report.RuleSelfDeadlock, shows: "deadlock", unproven: true, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { s := &store{}; s.step(false); s.work() }
+
+func (s *store) step(held bool) {
+	if !held {
+		s.mu.Lock()
+	}
+	s.n++
+	if !held {
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) work() {
+	s.mu.Lock()
+	s.step(true)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
 	{name: "unlockerror", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
 type store struct {
 	mu   sync.Mutex
@@ -4218,7 +4274,7 @@ func (s *store) remove(mode string) {
 }
 `},
 	// The helper releases the lock of its caller.
-	{name: "lockreleased", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleased", code: `
 type store struct {
 	mu sync.Mutex
 	n  int
@@ -4243,7 +4299,7 @@ func (s *store) remove(name string) {
 	s.mu.Unlock()
 }
 `},
-	{name: "lockreleasedearly", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleasedearly", code: `
 type store struct {
 	mu sync.Mutex
 	n  int

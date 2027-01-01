@@ -40,16 +40,18 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	exit := fa.exit
 	for _, k := range slices.SortedFunc(maps.Keys(exit.locks), facts.CompareLockKeys) {
 		st := exit.locks[k]
-		switch bits := st.netBits(); {
-		case bits&facts.MustIfFree != 0:
+		bits := st.netBits()
+		takes := st.took && bits&facts.MustIfHeld == 0
+		switch {
+		case !takes && bits&facts.MustIfFree != 0:
 			sum.Acquires = append(sum.Acquires, facts.LockTransition{Lock: k, Mode: st.mode})
-		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
+		case !takes && (bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn)):
 			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
 		case bits != facts.EffectIdentity:
 			params, sure := fa.changesIf(k)
-			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: params, Sure: sure, Result: fa.tellingResult(k)})
+			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: params, Sure: sure, Result: fa.tellingResult(k), Takes: takes})
 		}
-		if bits := st.netBits(); bits != facts.EffectIdentity && fa.pkg.isDirect(k) {
+		if bits != facts.EffectIdentity && fa.pkg.isDirect(k) {
 			sum.Direct = append(sum.Direct, k)
 		}
 	}
@@ -397,7 +399,7 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 }
 
 // inFrame returns the effect in a different frame. translate gives the key of a lock there. An effect on a lock without a key becomes an
-// effect on an unnamed lock.
+// effect on an unnamed lock. If the function also takes the lock itself, the release is not known to be one of the caller's lock.
 func (e Effect) inFrame(translate func(engine.LockKey) (engine.LockKey, bool)) Effect {
 	locks := e.Locks
 	e.Locks = nil
@@ -411,7 +413,7 @@ func (e Effect) inFrame(translate func(engine.LockKey) (engine.LockKey, bool)) E
 			e.UnknownAcquired = true
 			e.UnknownPossible = e.UnknownPossible && le.Bits&facts.MustIfFree == 0
 		}
-		if le.Bits&facts.MustIfHeld == 0 {
+		if le.Bits&facts.MustIfHeld == 0 && !le.Takes {
 			e.UnknownReleased = true
 		}
 	}

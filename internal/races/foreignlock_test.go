@@ -57,6 +57,14 @@ func PerhapsLeave(mu *sync.Mutex) { if on { mu.Unlock() } }
 func EnterIf(mu *sync.Mutex, really bool) { if really { mu.Lock() } }
 func LeaveIf(mu *sync.Mutex, really bool) { if really { mu.Unlock() } }
 
+// These functions release the lock of a caller that holds it, and take it themselves for other callers.
+func Step(mu *sync.Mutex, held bool) { if !held { mu.Lock(); mu.Unlock() } else { mu.Unlock() } }
+func Toggle(mu *sync.Mutex, held bool) { if held { mu.Unlock() } else { mu.Lock() } }
+func Finish(mu *sync.Mutex, held bool) { if !held { mu.Lock() }; mu.Unlock() }
+
+// This one releases only its own lock.
+func Within(mu *sync.Mutex, held bool) { if !held { mu.Lock() }; if !held { mu.Unlock() } }
+
 func Attempt(mu *sync.Mutex) bool { return mu.TryLock() }
 
 func EnterAll() { all.Lock() }
@@ -203,6 +211,14 @@ func TestForeignLockHelpers(t *testing.T) {
 		{"asked", "", "guard.EnterIf(&s.mu, true); s.n++; guard.LeaveIf(&s.mu, true)", ""},
 		{"attempt", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if guard.Attempt(&s.mu) { s.n++; guard.Leave(&s.mu) }"},
 		{"far", "", "s.far.Add()", ""},
+		{"step", "", "s.mu.Lock(); s.n++; guard.Step(&s.mu, true)", ""},
+		{"stepfree", "", "guard.Step(&s.mu, false); s.mu.Lock(); s.n++; s.mu.Unlock()", ""},
+		{"stepother", "", "s.mu.Lock(); guard.Step(&s.other, false); s.n++; s.mu.Unlock()", ""},
+		{"stepkeeps", "", "s.mu.Lock(); guard.Within(&s.mu, true); s.n++; s.mu.Unlock()", ""},
+		{"toggle", "", "guard.Toggle(&s.mu, false); s.n++; guard.Toggle(&s.mu, true)", ""},
+		{"stepafter", report.ConfidenceProven, "s.mu.Lock(); guard.Step(&s.mu, true); s.n++", ""},
+		{"toggleafter", report.ConfidenceLikely, "s.mu.Lock(); guard.Toggle(&s.mu, true); s.n++", ""},
+		{"finishafter", report.ConfidenceLikely, "s.mu.Lock(); guard.Finish(&s.mu, true); s.n++", ""},
 
 		{"nolock", report.ConfidenceProven, "s.n++", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)"},
 		{"after", report.ConfidenceProven, "guard.Enter(&s.mu); guard.Leave(&s.mu); s.n++", ""},

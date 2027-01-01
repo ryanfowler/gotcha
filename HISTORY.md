@@ -3496,6 +3496,26 @@ lock, and `Enter` was not. Now the lock summary of the function tells which lock
 - A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
 - Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
 
+## A helper that releases the lock of its caller
+
+`func (s *S) step(held bool)` releases the lock if the caller holds it, and takes and releases it for other callers. gotcha thought that the caller
+still has the lock after `step(true)`. This gave false findings of `missing-unlock` and `self-deadlock`, and it hid a write without the lock.
+
+The cause was the join of two paths. A path that takes the lock again never continues if the caller holds it, but it still counted for such a caller.
+The lock state now tells which paths occur if the caller holds the lock, and a join uses only those.
+
+- A path with a second `RLock` can continue. It thus still counts, and the lock of the caller is then only possibly held.
+- It is not enough to change `||` to `&&` for the old flag. In `if !held { mu.Lock() }; ...; if !held { mu.Unlock() }`, the release would then read as a
+  release of the lock of the caller, and real deadlocks go away. If only some paths took the lock, its release is now doubtful, and the other paths
+  tell what happens to the lock of the caller. If all paths release it, the caller possibly still has it, and there is no finding.
+- An early visit of the code after a loop does not know yet that the loop takes the lock. The dataflow now calculates the states of such a function
+  again from the last states only. It does this only if some paths of the function hold its lock and others do not.
+- Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
+- The facts tell this about a helper of another package too. `goroutine-race` uses them: after `step(&mu, true)` the lock is free, and after a helper that
+  takes the lock for some callers and releases it for others, a lock that the caller held is only possible.
+- Two programs of the path tests, `lockreleased` and `lockreleasedearly`, had such a wrong finding of `self-deadlock`. They now need no finding.
+- Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
