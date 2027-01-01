@@ -3899,6 +3899,9 @@ The fact now has each condition that compares a parameter, or the result of a ca
 
 An argument that is possibly not nil is sufficient for a condition such as `p != nil`, because a caller usually gives a value.
 
+A function of the same package had the same wrong proof for a callback such as `func() bool { return false }`, if a different call gives a callback that
+permits the start, or if the callback gives an error. gotcha now examines the callback of the call that the finding is about.
+
 A check of an error before the callback keeps the proof if the call can succeed for all arguments, as `os.MkdirAll` can. All other conditions make the
 race likely: a field of an argument, a part of `a || b`, or a helper that refuses some arguments. gotcha does not know what the caller did with them.
 
@@ -3908,7 +3911,6 @@ Known gaps:
 
 - A race is likely, and not silent, if a helper before the callback always fails, or if the code around the call already excludes the argument.
 - A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
-- A function of the same package that gets a callback such as `func() bool { return false }` still has a wrong proof.
 
 ## The order around a callback of a different package
 

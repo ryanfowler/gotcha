@@ -75,6 +75,7 @@ func TestCallbackNeeds(t *testing.T) {
 		{"Accepted", "lib.Check(func() bool { return true }, " + set, proven},
 		{"GoAccepted", "go lib.Check(func() bool { return true }, " + set, proven},
 		{"PossiblyAccepted", "lib.Check(func() bool { return n > 3 }, " + set, likely},
+		{"NotInitialized", "lib.Init(func() error { return errors.New(\"no\") }, " + set, never},
 		{"Initialized", "lib.Init(func() error { return nil }, " + set, proven},
 
 		// More than one condition.
@@ -186,6 +187,81 @@ func RunFalse(p *int) { lib.Run(false, func() { *p = 1 }) }
 	for _, tc := range cases {
 		if got[tc.name+":x"] != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got[tc.name+":x"], tc.want)
+		}
+	}
+}
+
+// TestCallbackNeedsInPackage is TestCallbackNeeds for functions of the same package, if the result of a callback decides. Each case is in
+// its own package with a second call, which has the callback other: the function alone then does not tell if the first callback permits the
+// start.
+func TestCallbackNeedsInPackage(t *testing.T) {
+	t.Parallel()
+	const (
+		yes    = "func() bool { return true }"
+		no     = "func() bool { return false }"
+		works  = "func() error { return nil }"
+		fails  = "func() error { return errors.New(\"no\") }"
+		likely = report.ConfidenceLikely
+		proven = report.ConfidenceProven
+	)
+	cases := []struct{ name, call, callback, other, want string }{
+		{"False", "run", no, yes, ""},
+		{"GoFalse", "go run", no, yes, ""},
+		{"GoNever", "go run", "never", yes, ""},
+		{"GoTrue", "go run", yes, no, proven},
+		{"GoArguments", "go run", "func() bool { return len(os.Args) > 3 }", no, proven},
+		{"GoCheck", "go run", "check", yes, likely},
+		{"Fails", "start", fails, works, ""},
+		{"GoFails", "go start", fails, works, ""},
+		{"GoFailing", "go start", "failing", works, ""},
+		{"Succeeds", "start", works, fails, proven},
+		{"GoSucceeds", "go start", works, fails, proven},
+		{"Removes", "start", "func() error { return os.Remove(\"lock\") }", fails, proven},
+		{"Init", "start", "init", works, likely},
+		{"GoInit", "go start", "init", works, likely},
+		{"GoSmall", "go above", "func() int { return 2 }", "func() int { return 5 }", ""},
+		{"GoLarge", "go above", "func() int { return 5 }", "func() int { return 2 }", proven},
+		{"GoCount", "go above", "count", "func() int { return 5 }", likely},
+		{"Context", "after", "ctx", "context.Background()", proven},
+	}
+	files := make(map[string]string)
+	var packages []string
+	for _, tc := range cases {
+		packages = append(packages, tc.name)
+		files[tc.name+"/a.go"] = fmt.Sprintf(`package %s
+
+import (
+	"context"
+	"errors"
+	"os"
+)
+
+var _, _ = errors.New, os.Args
+
+func after(ctx context.Context, fn func()) { if ctx.Err() != nil { return }; go fn() }
+func run(check func() bool, fn func())   { if !check() { return }; go fn() }
+func start(init func() error, fn func()) { if err := init(); err != nil { return }; go fn() }
+func above(count func() int, fn func())  { if count() > 3 { go fn() } }
+
+func never() bool    { return false }
+func failing() error { return errors.New("no") }
+
+func Test(ctx context.Context, check func() bool, init func() error, count func() int) int { x := 0; %s(%s, func() { x = 1 }); return x }
+func Other() int { y := 0; _ = context.Background; %s(%s, func() { y = 1 }); return y }
+`, tc.name, tc.call, tc.callback, tc.call, tc.other)
+	}
+	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})
+	got := make(map[string]string)
+	for _, r := range analyzertest.Run(discard{t}, analyzertest.WriteFiles(t, files), analyzer, packages...) {
+		for _, f := range r.Result.(*races.Result).Findings {
+			if f.Symbol == "Test:x" {
+				got[r.Pass.Pkg.Name()] = f.Confidence
+			}
+		}
+	}
+	for _, tc := range cases {
+		if got[tc.name] != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got[tc.name], tc.want)
 		}
 	}
 }

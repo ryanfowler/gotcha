@@ -235,7 +235,8 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Ins
 	return asked, given
 }
 
-// fulfils tells whether v fulfils the condition need. Only a constant, or a function that returns one, gives a clear answer.
+// fulfils tells whether v fulfils the condition need. Only a constant, a function that returns one, or a function that
+// always gives an error has a clear answer.
 func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 	if !need.Called {
 		k, ok := v.(*ssa.Const)
@@ -250,6 +251,9 @@ func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {
 	fn := engine.FuncValue(engine.Origin(v))
 	if fn == nil || !c.isLocal(fn) {
 		return asksMaybe
+	}
+	if _, isError := engine.TellsSuccess(fn.Signature.Results().At(0).Type()); isError && need.Holds == (need.Op == token.EQL) && c.outcomes.AlwaysFails(fn) {
+		return asksNot
 	}
 	result, first := asksMaybe, true
 	for _, b := range fn.Blocks {

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/outcome"
 )
 
@@ -61,7 +62,52 @@ func (c *checker) doubtOf(step *accessStep) *doubt {
 	if !found {
 		return neverRuns
 	}
+	if called := c.doubtOfCallback(step); called != nil {
+		return called
+	}
 	return cmp.Or(inner, d)
+}
+
+// doubtOfCallback returns the doubt that the call of the step gets to its inner step, or nil, if a callback that the call gives decides this:
+//
+//	go run(func() bool { return false }, func() { n++ })
+//
+//	func run(check func() bool, fn func()) {
+//		if check() {
+//			go fn()
+//		}
+//	}
+//
+// A different call of run can have a callback that permits the start, so the conditions in run alone do not tell it.
+func (c *checker) doubtOfCallback(step *accessStep) *doubt {
+	call, ok := step.at.(ssa.CallInstruction)
+	if !ok || step.inner == nil || step.inner.at == nil {
+		return nil
+	}
+	fn, args := step.inner.at.Parent(), call.Common().Args
+	if call.Common().StaticCallee() != fn {
+		return nil
+	}
+	needs, _ := c.callbackNeeds(fn, func(ssa.Value) bool { return false }, step.inner.at)
+	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return !need.Called })
+	if asked, _ := c.asksFor(needs, args, call); asked == asksNot {
+		return neverRuns
+	}
+	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return isContext(args[need.Param].Type()) })
+	if len(needs) == 0 {
+		return nil
+	}
+	// The search takes it that a function that gives an error can succeed.
+	if slices.ContainsFunc(needs, func(need facts.RaceNeed) bool { return engine.FuncValue(engine.Origin(args[need.Param])) == nil }) {
+		return &doubt{}
+	}
+	switch open, possible := c.outcomes.WayThrough(call, step.inner.at); {
+	case !possible:
+		return neverRuns
+	case open != nil:
+		return &doubt{open}
+	}
+	return nil
 }
 
 // needsSet reports whether instr runs only after a receive from, or a send to, a channel that no code sets. This operation never ends:

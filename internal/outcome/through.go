@@ -24,8 +24,13 @@ import (
 // function of the step after it, possibly through a function that gets this function, as sync.Once.Do does. The caller must know that a run gets to
 // the first step. The results are the same as for Together.
 func (r *Results) Through(way ...ssa.Instruction) (assumptions []string, possible bool) {
-	open, possible := r.through(way, 0)
+	open, possible := r.WayThrough(way...)
 	return r.assumptionsFor(open), possible
+}
+
+// WayThrough is Through, but returns the step that possibly no run takes, or nil.
+func (r *Results) WayThrough(way ...ssa.Instruction) (open *Open, possible bool) {
+	return r.through(way, 0)
 }
 
 // maxThroughCallers is the number of calls before the first step of Through for which the search looks.
