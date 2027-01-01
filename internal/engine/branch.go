@@ -164,6 +164,47 @@ func PeelNot(cond ssa.Value, holds bool) (ssa.Value, bool) {
 	}
 }
 
+// NilTest returns the value that cond compares to nil, and whether it is nil if cond has the result holds.
+func NilTest(cond ssa.Value, holds bool) (v ssa.Value, isNil, ok bool) {
+	cond, holds = PeelNot(cond, holds)
+	test, ok := cond.(*ssa.BinOp)
+	if !ok || test.Op != token.EQL && test.Op != token.NEQ {
+		return nil, false, false
+	}
+	isNil = holds == (test.Op == token.EQL)
+	switch {
+	case IsNilConst(test.Y):
+		return test.X, isNil, true
+	case IsNilConst(test.X):
+		return test.Y, isNil, true
+	}
+	return nil, false, false
+}
+
+// SuccessTest returns the value that tells whether a call was successful, if cond tests such a value: a boolean value, or an error. success is
+// true if the call was successful when cond has the result holds.
+func SuccessTest(cond ssa.Value, holds bool) (v ssa.Value, success bool) {
+	if err, isNil, ok := NilTest(cond, holds); ok {
+		return err, isNil
+	}
+	return PeelNot(cond, holds)
+}
+
+// ResultOf returns the call that v is a result of, and the index of the result. The call is nil if v is something else.
+func ResultOf(v ssa.Value) (call *ssa.Call, i int) {
+	if x, ok := v.(*ssa.Extract); ok {
+		v, i = x.Tuple, x.Index
+	}
+	call, _ = v.(*ssa.Call)
+	return call, i
+}
+
+// TellsSuccess reports whether a result of type t can tell that a call was successful: it is a boolean value or an error.
+func TellsSuccess(t types.Type) (isBool, isError bool) {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.Bool, types.Identical(t, types.Universe.Lookup("error").Type())
+}
+
 // OtherValue returns the type for which instr runs only with a value that is none of the declared constants, as in the default branch of a
 // switch over all of them. It returns nil if there is no such type. The last of the numbers can be missing in the switch, because it is often
 // only the number of the constants:
@@ -392,6 +433,43 @@ func isAfterPanic(instr ssa.Instruction) bool {
 		}
 	})
 	return found
+}
+
+// Recovers reports whether a deferred call of fn can recover from a panic. The function can then return although it panicked. Only the
+// deferred function itself can recover, and not a function that it calls. A function whose code is not known possibly does.
+func Recovers(fn *ssa.Function) bool {
+	if AnyInstr(fn, func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		return ok && mayRecover(deferred)
+	}) {
+		return true
+	}
+	// A defer statement in the body of a loop over a function belongs to fn.
+	return slices.ContainsFunc(fn.AnonFuncs, func(body *ssa.Function) bool {
+		return body.Synthetic == "range-over-func yield" && Recovers(body)
+	})
+}
+
+func mayRecover(deferred *ssa.Defer) bool {
+	if _, ok := deferred.Call.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	fn := FuncValue(deferred.Call.Value)
+	if fn == nil {
+		return true
+	}
+	if len(fn.Blocks) == 0 || fn.Synthetic != "" {
+		obj := Declared(fn).Object()
+		return obj == nil || obj.Pkg() == nil || !IsStdlibPkg(obj.Pkg().Path())
+	}
+	return AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		builtin, ok := call.Call.Value.(*ssa.Builtin)
+		return ok && builtin.Name() == "recover"
+	})
 }
 
 // LastValue returns the value that v loads, if the block of v stores this value before the load, and nothing between them can change

@@ -104,6 +104,12 @@ type LockEffect struct {
 	// If has a bit for each boolean parameter that is true when the function changes the lock, as in
 	// func (db *DB) Txn(write bool). Bit 0 is the receiver, if there is one.
 	If uint64
+	// Sure is true if the function makes this change each time that all parameters of If are true. Without it, there can be a different
+	// condition too.
+	Sure bool
+	// Result is the number of the result, from 1, that tells that the function took the lock: it is true, or an error that is nil. It is 0
+	// if no result tells this.
+	Result int
 }
 
 func (e LockEffect) String() string { return e.Lock.String() }
@@ -145,6 +151,10 @@ type LockSummary struct {
 	Releases     []LockTransition // locks not held on return in any case
 	Uncertain    []LockEffect     // locks whose state on return depends on the path
 	FieldTouches []FieldTouch
+
+	// Direct lists the locks of the effects that are in a package variable, with no pointer between the variable and the lock. Two of them
+	// are two locks. A caller cannot see this, because it does not know the type of a variable that is not exported.
+	Direct []engine.LockKey
 
 	// UnknownAcquired is true if the function may return while it holds
 	// a lock that the summary cannot name, such as locks[key].

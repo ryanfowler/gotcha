@@ -3420,6 +3420,26 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
 
+## Lock helpers of other packages
+
+`goroutine-race` gave a false proof for correct code that takes its lock in a function of a different package, as in
+`guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)`. The test of equivalent programs found this. gotcha knew such a function only by its name: `Lock` was a
+lock, and `Enter` was not. Now the lock summary of the function tells which lock it takes or releases.
+
+- It is not always sure that a function takes or keeps a lock: a condition can be hidden, or the caller can ignore the result of an attempt. Such a lock
+  does not hide the race, but it is no proof either: the finding is `likely`, with an assumption.
+- A constant argument decides a condition, as in `guard.EnterIf(&s.mu, true)`, if the function has no other one. A result decides an attempt, as in
+  `if guard.Attempt(&s.mu)`, if the source of the function shows that this result means success,
+  and if no code can release the lock between the attempt and the test of the result.
+- The name `Lock` counts only if the facts do not tell all that the function does, as for a lock with a compare-and-swap. It also counts for a method
+  `Lock` with a hidden condition: the user can disable such a lock.
+- Two mutexes in two package variables are two locks, also if the caller does not know the variables. A variable with a pointer can have the mutex of a
+  different one.
+- A function that releases an element of a list, as in `guard.LeaveIndexed(locks, i)`, makes the other locks of the caller possible only if the list has
+  pointers to locks and is an argument. Otherwise, correct code with one lock for each part of a map would get findings.
+- A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
+- Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
@@ -3447,6 +3467,32 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## A lock that is free because the mutex is a different one
+
+Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the
+first one, `sync.Locker(s).Unlock()` releases the mutex that `s` embeds. The lock state named this lock `s`, and not `s.Mutex`. In the second one,
+`*s.mu = sync.Mutex{}` or `*s = Store{}` stores a new mutex between the two locks.
+
+`self-deadlock` now looks for a run that gets from the first lock to the second one without such a step. It compares the names of the objects, so the
+same step for a different object changes nothing. If only one branch has the step, the finding stays. It also stays if the code stores the same
+mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is a finding, and the lock state of the other rules is the same.
+
+- Rejected: a correction of the name in the lock state. A release in only one branch then hides the deadlock in the other branch.
+- A review found real deadlocks that the first version hid. The search now follows the state of the lock to the return of a helper: deferred calls run
+  there, two parameters can be the same lock, and the old mutex can come back. If the answer is not sure, the finding stays and is only `likely`.
+- Only a sure release hides the finding. After a release, a call that possibly takes the lock again is a possible start of the deadlock: a helper
+  with a condition, or `TryLock`. If a branch examines the result of `TryLock`, the lock is taken only on its side.
+- A type with its own `Unlock` hides the method of the mutex that it embeds. The search looks at the method that the code really calls.
+- The search keeps its result for each function and lock. An artificial program with 12 calls in each of 8 levels of helpers and 100 lock steps in one
+  function needs about 36 % more processor time (3.4 s to 4.7 s).
+- Accepted limits: a new mutex through a parameter of a function literal, a struct, a list, or a goroutine, or one that two branches store in a copy
+  of the owner. The finding is still `likely` there.
+- Accepted limit: a helper that waits for its own lock through an interface has no finding in the helper itself. The finding is at a later lock of the
+  caller, if there is one. A helper that the search is too deep to examine can also hide such a wait.
+- Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
+  at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
+- An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
 
 ## The order around a callback of a different package
 

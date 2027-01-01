@@ -263,7 +263,7 @@ func (w *view) findsFailure(call *ssa.Call) bool {
 	}
 	return len(w.passed) == 0 && w.enters(call, func(s *runs) bool {
 		// After a panic, a function that recovers gives no error.
-		return (s.fn.Recover == nil || !Recovers(s.fn)) && s.findFailure()
+		return (s.fn.Recover == nil || !engine.Recovers(s.fn)) && s.findFailure()
 	}) || w.isPart(call.Call.Value, func(v ssa.Value) bool {
 		if call.Call.IsInvoke() {
 			return w.fails(v, "", call.Call.Method.Name())

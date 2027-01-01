@@ -587,7 +587,11 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 		Open:      a.open,
 	}
 	locks, unknown := encodeLocks(fn, retObjs, a.held.union(a.around))
-	ra.Locks, ra.UnknownLock = locks, len(unknown) > 0
+	ra.Locks = locks
+	for id := range unknown {
+		ra.PossibleLock = ra.PossibleLock || id.possible
+		ra.UnknownLock = ra.UnknownLock || !id.possible
+	}
 	return ra, true
 }
 
@@ -595,9 +599,9 @@ func encodeAccess(fn *ssa.Function, retObjs map[ssa.Value]int, a access, enter s
 func encodeLocks(fn *ssa.Function, retObjs map[ssa.Value]int, held heldLocks) (locks []facts.RaceLock, unknown heldLocks) {
 	for id, excl := range held {
 		if lp, ok := id.root.(*ssa.Parameter); ok && lp.Parent() == fn {
-			locks = append(locks, facts.RaceLock{ParamIdx: slices.Index(fn.Params, lp), Path: id.path, Exclusive: excl})
+			locks = append(locks, facts.RaceLock{ParamIdx: slices.Index(fn.Params, lp), Path: id.path, Exclusive: excl, Possible: id.possible})
 		} else if ridx, ok := retObjs[id.root]; ok {
-			locks = append(locks, facts.RaceLock{ParamIdx: ridx, IsResult: true, Path: id.path, Exclusive: excl})
+			locks = append(locks, facts.RaceLock{ParamIdx: ridx, IsResult: true, Path: id.path, Exclusive: excl, Possible: id.possible})
 		} else {
 			unknown = unknown.union(heldLocks{id: excl})
 		}
@@ -609,9 +613,20 @@ func encodeLocks(fn *ssa.Function, retObjs map[ssa.Value]int, held heldLocks) (l
 		return l.ParamIdx
 	}
 	slices.SortFunc(locks, func(a, b facts.RaceLock) int {
-		return cmp.Or(cmp.Compare(root(a), root(b)), strings.Compare(a.Path, b.Path))
+		return cmp.Or(cmp.Compare(root(a), root(b)), strings.Compare(a.Path, b.Path), comparePossible(a, b))
 	})
 	return locks, unknown
+}
+
+// comparePossible puts a lock that is sure before the same lock that is only possible.
+func comparePossible(a, b facts.RaceLock) int {
+	switch {
+	case a.Possible == b.Possible:
+		return 0
+	case b.Possible:
+		return -1
+	}
+	return 1
 }
 
 // encodeOnce returns the form of a sync.Once for a fact of fn.
@@ -767,6 +782,7 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 					id = newLockID(loc)
 				}
 			}
+			id.possible = rl.Possible
 			held = held.union(heldLocks{id: rl.Exclusive})
 		}
 		return held
@@ -798,6 +814,9 @@ func (c *checker) importForeignFact(s *summary, call ssa.CallInstruction, held m
 			aHeld := callHeld.union(decodeLocks(ra.Locks))
 			if ra.UnknownLock {
 				aHeld = aHeld.union(heldLocks{unknownLock: true})
+			}
+			if ra.PossibleLock {
+				aHeld = aHeld.union(heldLocks{{possible: true}: true})
 			}
 			a := access{
 				at:        call,

@@ -69,6 +69,8 @@ type RaceAccess struct {
 	Maybe       bool
 	Split       bool
 	UnknownLock bool
+	// PossibleLock is true if it is not sure that the function holds such a lock.
+	PossibleLock bool
 	// Claimed is true if possibly only one of several goroutines makes the access; see engine.Program.Claimed.
 	Claimed bool
 }
@@ -95,6 +97,7 @@ type RaceLock struct {
 	IsResult  bool
 	Path      string
 	Exclusive bool
+	Possible  bool // it is not sure that the function holds the lock
 }
 
 // RaceSpawn is one goroutine started by an exported function.
