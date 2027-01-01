@@ -188,6 +188,41 @@ func Start(w *watcher, dir string) error {
 	return socket.Close()
 }
 `},
+	// The return statement sets the named result.
+	{name: "returnedlater", rule: report.RuleDeferredNilError, shows: "panic", code: `
+func demo() { remove("/no/such/file") }
+
+func done(err error) {
+	if err == nil {
+		panic("no error")
+	}
+}
+
+func remove(name string) (err error) {
+	defer done(err)
+	if e := os.Remove(name); e != nil {
+		return e
+	}
+	return errors.New("the file exists")
+}
+`},
+	{name: "returnednil", code: `
+func demo() { remove("/no/such/file") }
+
+func done(err error) {
+	if err != nil {
+		panic("an error")
+	}
+}
+
+func remove(name string) (err error) {
+	defer done(err)
+	if e := os.Remove(name); e != nil {
+		fmt.Println(e)
+	}
+	return nil
+}
+`},
 	// minio cmd/ftp-server-driver.go:445: the path has no bucket.
 	{name: "possibletextempty", rule: report.RuleDeferredNilError, shows: "panic", code: `
 func demo() { Remove("/") }

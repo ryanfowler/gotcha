@@ -564,3 +564,70 @@ func fakeFinish(w http.ResponseWriter, r *http.Request) {
 `,
 	}, "p")
 }
+
+// TestRedirectCheckOrder checks that the finding for a check is always at the same redirect. One call keeps the address in several cookies.
+func TestRedirectCheckOrder(t *testing.T) {
+	t.Parallel()
+	runFiles(t, report.RuleWeakRedirectCheck, map[string]string{
+		"github.com/gin-gonic/gin/gin.go": `package gin
+
+type Context struct{}
+
+func (c *Context) Query(key string) string            { return "" }
+func (c *Context) Cookie(name string) (string, error) { return "", nil }
+func (c *Context) Redirect(code int, location string) {}
+func (c *Context) SetCookie(name, value string, maxAge int, path, domain string, secure, httpOnly bool) {
+}
+`,
+		"p/p.go": `package p
+
+import (
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+func safe(next string) string {
+	if strings.HasPrefix(next, "/") {
+		return next
+	}
+	return "/"
+}
+
+func keep(c *gin.Context, name, next string) { c.SetCookie(name, next, 60, "/", "", true, true) }
+
+func start(c *gin.Context) {
+	next := safe(c.Query("next"))
+	keep(c, "e", next)
+	keep(c, "d", next)
+	keep(c, "c", next)
+	keep(c, "b", next)
+	keep(c, "a", next)
+}
+
+func finishA(c *gin.Context) {
+	next, _ := c.Cookie("a")
+	c.Redirect(302, next) // want "safe for the text that Query gives accepts"
+}
+
+func finishB(c *gin.Context) {
+	next, _ := c.Cookie("b")
+	c.Redirect(302, next)
+}
+
+func finishC(c *gin.Context) {
+	next, _ := c.Cookie("c")
+	c.Redirect(302, next)
+}
+
+func finishD(c *gin.Context) {
+	next, _ := c.Cookie("d")
+	c.Redirect(302, next)
+}
+
+func finishE(c *gin.Context) {
+	next, _ := c.Cookie("e")
+	c.Redirect(302, next)
+}
+`}, "p")
+}

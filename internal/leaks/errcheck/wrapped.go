@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -91,23 +92,33 @@ func errorVariable(v ssa.Value) string {
 	return ""
 }
 
-// alwaysWraps returns the position of a call that adds a text to an error, if err comes from a function of this
-// package whose errors all come from such calls.
+// alwaysWraps returns the position of a call that puts an error in a new one, if each possible value of err is nil or comes from a
+// function of this package whose errors are all new.
 func alwaysWraps(err ssa.Value) token.Pos {
-	result := 0
-	if extract, ok := err.(*ssa.Extract); ok {
-		err, result = extract.Tuple, extract.Index
+	wrap := token.NoPos
+	for _, v := range possibleErrors(err) {
+		result := 0
+		if extract, ok := v.(*ssa.Extract); ok {
+			v, result = extract.Tuple, extract.Index
+		}
+		call, ok := v.(*ssa.Call)
+		if !ok {
+			return token.NoPos
+		}
+		if wrap = wrapIn(call.Call.StaticCallee(), result); !wrap.IsValid() {
+			return token.NoPos
+		}
 	}
-	call, ok := err.(*ssa.Call)
-	if !ok {
-		return token.NoPos
-	}
-	callee := call.Call.StaticCallee()
-	if callee == nil {
+	return wrap
+}
+
+// wrapIn returns the position of a call in fn that puts an error in a new one, if the given result of fn is always nil or a new error.
+func wrapIn(fn *ssa.Function, result int) token.Pos {
+	if fn == nil {
 		return token.NoPos
 	}
 	wrap := token.NoPos
-	for _, b := range callee.Blocks {
+	for _, b := range fn.Blocks {
 		if inspect.UnreachableBlock(b) || len(b.Instrs) == 0 {
 			continue
 		}
@@ -115,28 +126,103 @@ func alwaysWraps(err ssa.Value) token.Pos {
 		if !ok {
 			continue
 		}
-		value := engine.ReturnedValue(ret, result)
-		if k, ok := value.(*ssa.Const); ok && k.IsNil() {
-			continue
-		}
-		made, ok := value.(*ssa.Call)
-		if !ok || engine.ChangesAfterReturn(ret, result) {
+		errs := possibleErrors(engine.ReturnedValue(ret, result))
+		if len(errs) > 0 && engine.ChangesAfterReturn(ret, result) {
 			return token.NoPos
 		}
-		maker := engine.CalleeOf(&made.Call)
-		switch {
-		case maker == nil:
-			return token.NoPos
-		case engine.FuncIs(maker, "errors.New"):
-		case engine.FuncIs(maker, "fmt.Errorf") || wrapsError.HasFunc(maker):
-			wrap = made.Pos()
-		default:
-			return token.NoPos
+		for _, err := range errs {
+			inner, ok := newError(err)
+			if !ok {
+				return token.NoPos
+			}
+			if inner.IsValid() {
+				wrap = inner
+			}
 		}
 	}
 	return wrap
 }
 
+// possibleErrors returns the values that v can have, without nil. If v is a local variable that only deferred function literals capture, or
+// that changes in a branch or a loop, these are the values that the code gives it. A value that the search does not know is its own value.
+func possibleErrors(v ssa.Value) (values []ssa.Value) {
+	seen := make(map[ssa.Value]bool) // the value of a variable in a loop can come from itself
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		if seen[v] || engine.IsNilConst(v) {
+			return
+		}
+		seen[v] = true
+		switch x := v.(type) {
+		case *ssa.Phi:
+			for _, edge := range x.Edges {
+				visit(edge)
+			}
+			return
+		case *ssa.UnOp:
+			if stores, ok := storesBefore(x); ok {
+				for _, store := range stores {
+					visit(store.Val)
+				}
+				return
+			}
+		}
+		values = append(values, v)
+	}
+	visit(v)
+	return values
+}
+
+// storesBefore returns the stores that can give a local variable the value that load reads. ok is false if other code can also change it, such
+// as a goroutine or a function that gets its address.
+func storesBefore(load *ssa.UnOp) (stores []*ssa.Store, ok bool) {
+	variable, ok := load.X.(*ssa.Alloc)
+	if !ok || load.Op != token.MUL {
+		return nil, false
+	}
+	isShared := slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Val == variable
+		case *ssa.MakeClosure:
+			return !engine.OnlyReads(x, variable) && !engine.OnlyDeferred(x)
+		}
+		return !engine.OnlyLoads(ref)
+	})
+	if isShared {
+		return nil, false
+	}
+	changes := engine.ChangesOf(variable)
+	isUnknown := engine.AnyInstr(load.Parent(), func(instr ssa.Instruction) bool {
+		if !changes(instr) || !engine.Reaches(instr, load, changes, nil) {
+			return false
+		}
+		store, isStore := instr.(*ssa.Store)
+		if !isStore || store.Addr != variable {
+			return true
+		}
+		stores = append(stores, store)
+		return false
+	})
+	return stores, !isUnknown
+}
+
+// newError reports whether v is the result of a call that gives a new error or nil. wrap is the position of the call if it puts a
+// different error in the new one.
+func newError(v ssa.Value) (wrap token.Pos, ok bool) {
+	made, ok := v.(*ssa.Call)
+	if !ok {
+		return token.NoPos, false
+	}
+	maker := engine.CalleeOf(&made.Call)
+	switch {
+	case maker == nil:
+		return token.NoPos, false
+	case engine.FuncIs(maker, "errors.New"):
+		return token.NoPos, true
+	}
+	return made.Pos(), engine.FuncIs(maker, "fmt.Errorf", "errors.Join") || wrapsError.HasFunc(maker)
+}
 func reportWrapped(c *inspect.Checker, fn *ssa.Function, test ssa.Instruction, wrap token.Pos, how, remedy string) {
 	c.Emit(fn, report.RuleWrappedErrorTest, engine.PosOf(test), engine.Frame(fn).RelString(c.Pass.Pkg),
 		"the test does not find the error inside a different error",

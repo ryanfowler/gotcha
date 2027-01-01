@@ -157,7 +157,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 		if !ignored && usesValue(instr, a.Err) {
 			return
 		}
-		use := panicsOnNil(instr, a.Value)
+		use := failedUse(c.Outcomes(), instr, a.Value)
 		if use.pos.IsValid() && what == plainValue && !use.shown {
 			continue
 		}
@@ -188,7 +188,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 			switch {
 			case !c.Outcomes().CouldFail(call):
 				f.Confirm(assumesFailure)
-			case c.Outcomes().CanStop(call, use.instr):
+			case c.Outcomes().CanStop(call, use.instr) || use.deferred && c.Outcomes().MayExitAfter(use.instr, succeeds):
 				f.Confirm(assumesReturn)
 			default:
 				f.Confirm()
@@ -252,7 +252,7 @@ type nilUse struct {
 	shown bool
 }
 
-// panicsOnNil returns the code of instr that panics if v is nil when instr runs.
+// panicsOnNil returns the code of instr that panics if v is nil when instr runs. It does not look into a function literal; see failedUse.
 func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 	if field, ok := instr.(*ssa.FieldAddr); ok && holds(field.X, v) {
 		return nilUse{instr: instr, pos: field.Pos(), shown: true}
@@ -273,14 +273,6 @@ func panicsOnNil(instr ssa.Instruction, v ssa.Value) nilUse {
 	_, deferred := instr.(*ssa.Defer)
 	if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil && len(common.Args) > 0 && holds(common.Args[0], v) {
 		return nilUse{instr: instr, pos: call.Pos(), deferred: deferred, shown: readsReceiver(common)}
-	}
-	if closure, ok := common.Value.(*ssa.MakeClosure); ok && deferred {
-		for _, inner := range closure.Fn.(*ssa.Function).Blocks[0].Instrs {
-			if use := panicsOnNil(inner, v); use.pos.IsValid() {
-				use.instr, use.deferred = instr, true
-				return use
-			}
-		}
 	}
 	return nilUse{}
 }

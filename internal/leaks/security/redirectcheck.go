@@ -445,9 +445,16 @@ type redirectRun struct {
 	targets map[any]redirectTarget
 }
 
-// keys returns the keys of the targets in the order of the source code.
+// keys returns the keys of the targets in the order of the source code. One call in a helper can keep the address in different cookies;
+// they are in the order of their names.
 func (r redirectRun) keys() []any {
-	return slices.SortedFunc(maps.Keys(r.targets), func(a, b any) int { return cmp.Compare(r.targets[a].at.Pos(), r.targets[b].at.Pos()) })
+	cookie := func(key any) string {
+		place, _ := key.(textPlace)
+		return place.cookie
+	}
+	return slices.SortedFunc(maps.Keys(r.targets), func(a, b any) int {
+		return cmp.Or(cmp.Compare(r.targets[a].at.Pos(), r.targets[b].at.Pos()), cmp.Compare(cookie(a), cookie(b)))
+	})
 }
 
 type redirectTarget struct {

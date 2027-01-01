@@ -84,6 +84,17 @@ func (r *Results) RunsDeferred(d ssa.Instruction, blocked func(from, to *ssa.Bas
 	return runs || !exits
 }
 
+// MayExitAfter reports whether a call after the defer statement d possibly ends the process, so that the deferred call never runs. This can
+// also be a later deferred call, because it runs first. The search takes no blocked step. A call for which the code shows a panic, or the end
+// of the goroutine, does not count: the deferred call then runs.
+func (r *Results) MayExitAfter(d ssa.Instruction, blocked func(from, to *ssa.BasicBlock) bool) bool {
+	return engine.AnyInstr(d.Parent(), func(instr ssa.Instruction) bool {
+		call, ok := instr.(ssa.CallInstruction)
+		return ok && instr != d && r.mayStop(call) != nil && !r.Unwinds(instr) &&
+			engine.Reaches(d, instr, func(ssa.Instruction) bool { return false }, blocked)
+	})
+}
+
 // exits reports whether instr is a call that surely ends the process. The name of a method of an interface is not sufficient.
 func (r *Results) exits(instr ssa.Instruction) bool {
 	call, ok := instr.(*ssa.Call)
@@ -196,6 +207,9 @@ func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
 
 // standard reports whether the package is one of the standard library.
 func (r *Results) standard() bool { return engine.IsStdlibPkg(r.pass.Pkg.Path()) }
+
+// MayStop reports whether call possibly does not return.
+func (r *Results) MayStop(call ssa.CallInstruction) bool { return r.mayStop(call) != nil }
 
 // mayStop returns the fact about the function that call runs, or nil if the call surely returns. The fact has only the conditions
 // that the arguments do not exclude. A function that this package does not know, such as a method of an interface or a function
