@@ -394,6 +394,43 @@ func isAfterPanic(instr ssa.Instruction) bool {
 	return found
 }
 
+// Recovers reports whether a deferred call of fn can recover from a panic. The function can then return although it panicked. Only the
+// deferred function itself can recover, and not a function that it calls. A function whose code is not known possibly does.
+func Recovers(fn *ssa.Function) bool {
+	if AnyInstr(fn, func(instr ssa.Instruction) bool {
+		deferred, ok := instr.(*ssa.Defer)
+		return ok && mayRecover(deferred)
+	}) {
+		return true
+	}
+	// A defer statement in the body of a loop over a function belongs to fn.
+	return slices.ContainsFunc(fn.AnonFuncs, func(body *ssa.Function) bool {
+		return body.Synthetic == "range-over-func yield" && Recovers(body)
+	})
+}
+
+func mayRecover(deferred *ssa.Defer) bool {
+	if _, ok := deferred.Call.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	fn := FuncValue(deferred.Call.Value)
+	if fn == nil {
+		return true
+	}
+	if len(fn.Blocks) == 0 || fn.Synthetic != "" {
+		obj := Declared(fn).Object()
+		return obj == nil || obj.Pkg() == nil || !IsStdlibPkg(obj.Pkg().Path())
+	}
+	return AnyInstr(fn, func(instr ssa.Instruction) bool {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		builtin, ok := call.Call.Value.(*ssa.Builtin)
+		return ok && builtin.Name() == "recover"
+	})
+}
+
 // LastValue returns the value that v loads, if the block of v stores this value before the load, and nothing between them can change
 // the variable. Otherwise, it returns v.
 func LastValue(v ssa.Value) ssa.Value { return lastValue(v, true) }
