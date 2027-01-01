@@ -12,7 +12,11 @@ import (
 
 const foreignGuard = `package guard
 
-import "sync"
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+)
 
 var (
 	on  bool
@@ -20,6 +24,10 @@ var (
 	Big = new(sync.Mutex)
 
 	One, Two sync.Mutex
+
+	other sync.Mutex
+	rw    sync.RWMutex
+	both  struct{ a, b sync.Mutex }
 
 	first  = new(sync.Mutex)
 	second = first
@@ -62,6 +70,73 @@ func LeaveFirst()  { first.Unlock() }
 func EnterSecond() { second.Lock() }
 func LeaveSecond() { second.Unlock() }
 
+func EnterOther()     { other.Lock() }
+func LeaveOther()     { other.Unlock() }
+func EnterAllRead()   { rw.RLock() }
+func LeaveAllRead()   { rw.RUnlock() }
+func EnterAllWrite()  { rw.Lock() }
+func LeaveAllWrite()  { rw.Unlock() }
+func EnterA()         { both.a.Lock() }
+func LeaveA()         { both.a.Unlock() }
+func EnterB()         { both.b.Lock() }
+func LeaveB()         { both.b.Unlock() }
+
+// These take the lock only if on is true too.
+func EnterIfOn(mu *sync.Mutex, really bool) { if really && on { mu.Lock() } }
+func LeaveIfOn(mu *sync.Mutex, really bool) { if really && on { mu.Unlock() } }
+
+func EnterUnless(mu *sync.Mutex, skip bool) { if skip { return }; mu.Lock() }
+func EnterSurely(mu *sync.Mutex) { EnterIf(mu, true) }
+func LeaveSurely(mu *sync.Mutex) { LeaveIf(mu, true) }
+
+var ErrBusy = errors.New("busy")
+
+func AttemptErr(mu *sync.Mutex) error { if !mu.TryLock() { return ErrBusy }; return nil }
+func AttemptValue(mu *sync.Mutex) (int, error) {
+	if !Attempt(mu) { return 0, errors.New("busy") }
+	return 1, nil
+}
+// The result tells nothing about the lock.
+func AttemptOdd(mu *sync.Mutex) bool { mu.TryLock(); return on }
+// The result tells that there is no lock.
+func AttemptBusy(mu *sync.Mutex) bool { return !mu.TryLock() }
+
+func EnterIndexed(locks []*sync.Mutex, i int) { locks[i].Lock() }
+func LeaveIndexed(locks []*sync.Mutex, i int) { locks[i].Unlock() }
+
+// The names below do not tell what the functions do.
+func LockNothing(mu *sync.Mutex)  {}
+func LockBrief(mu *sync.Mutex)    { mu.Lock(); mu.Unlock() }
+func Lock(mu *sync.Mutex)         { mu.Lock() }
+func Unlock(mu *sync.Mutex)       { mu.Unlock() }
+func TryLock(mu *sync.Mutex) bool { return mu.TryLock() }
+func RLock(mu *sync.RWMutex)      { mu.RLock() }
+func RUnlock(mu *sync.RWMutex)    { mu.RUnlock() }
+
+// Spin uses no lock of package sync.
+type Spin struct{ n atomic.Int32 }
+
+func (s *Spin) Lock()   { for !s.n.CompareAndSwap(0, 1) { } }
+func (s *Spin) Unlock() { s.n.Store(0) }
+
+// Optional has a lock that the user can disable.
+type Optional struct {
+	mu  sync.Mutex
+	off bool
+}
+
+func NewOptional(off bool) *Optional { return &Optional{off: off} }
+
+func (o *Optional) Lock()   { if !o.off { o.mu.Lock() } }
+func (o *Optional) Unlock() { if !o.off { o.mu.Unlock() } }
+
+type Handle struct{ mu *sync.Mutex }
+
+func NewHandle(mu *sync.Mutex) Handle { return Handle{mu} }
+
+func (h Handle) Enter() { h.mu.Lock() }
+func (h Handle) Leave() { h.mu.Unlock() }
+
 type Gate struct{ mu sync.Mutex }
 
 func (g *Gate) Enter() { g.mu.Lock() }
@@ -88,55 +163,99 @@ func (b *Box[T]) Leave() { b.mu.Unlock() }
 func TestForeignLockHelpers(t *testing.T) {
 	tests := []struct {
 		name string
-		race bool
+		want string // the confidence of the finding, or "" for correct code
 		// Each goroutine runs one of these.
 		a, b string
 	}{
-		{"function", false, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", ""},
-		{"deferred", false, "guard.Enter(&s.mu); defer guard.Leave(&s.mu); s.n++", ""},
-		{"direct", false, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.mu.Lock(); s.n++; s.mu.Unlock()"},
-		{"mixed", false, "guard.Enter(&s.mu); s.n++; s.mu.Unlock()", "s.mu.Lock(); s.n++; guard.Leave(&s.mu)"},
-		{"method", false, "s.gate.Enter(); s.n++; s.gate.Leave()", ""},
-		{"methodvalue", false, "enter := s.gate.Enter; enter(); s.n++; s.gate.Leave()", ""},
-		{"embedded", false, "s.Gate.Enter(); s.n++; s.Leave()", "s.Enter(); s.n++; s.Gate.Leave()"},
-		{"pointer", false, "s.ptr.Enter(); s.n++; s.ptr.Leave()", ""},
-		{"inner", false, "s.shared.Enter(); s.n++; s.shared.Leave()", ""},
-		{"generic", false, "s.box.Enter(); s.n++; s.box.Leave()", ""},
-		{"locker", false, "guard.EnterAny(&s.mu); s.n++; guard.LeaveAny(&s.mu)", ""},
-		{"hiddenvariable", false, "guard.EnterAll(); s.n++; guard.LeaveAll()", ""},
-		{"variable", false, "guard.EnterBig(); s.n++; guard.LeaveBig()", "guard.Big.Lock(); s.n++; guard.Big.Unlock()"},
-		{"samepointer", false, "guard.EnterFirst(); s.n++; guard.LeaveFirst()", "guard.EnterSecond(); s.n++; guard.LeaveSecond()"},
-		{"write", false, "guard.EnterWrite(&s.rw); s.n++; guard.LeaveWrite(&s.rw)", "guard.EnterRead(&s.rw); println(s.n); guard.LeaveRead(&s.rw)"},
-		{"asked", false, "guard.EnterIf(&s.mu, true); s.n++; guard.LeaveIf(&s.mu, true)", ""},
-		{"attempt", false, "if guard.Attempt(&s.mu) { s.n++; guard.Leave(&s.mu) }", ""},
-		{"far", false, "s.far.Add()", ""},
+		{"function", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", ""},
+		{"deferred", "", "guard.Enter(&s.mu); defer guard.Leave(&s.mu); s.n++", ""},
+		{"direct", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "s.mu.Lock(); s.n++; s.mu.Unlock()"},
+		{"mixed", "", "guard.Enter(&s.mu); s.n++; s.mu.Unlock()", "s.mu.Lock(); s.n++; guard.Leave(&s.mu)"},
+		{"method", "", "s.gate.Enter(); s.n++; s.gate.Leave()", ""},
+		{"methodvalue", "", "enter := s.gate.Enter; enter(); s.n++; s.gate.Leave()", ""},
+		{"embedded", "", "s.Gate.Enter(); s.n++; s.Leave()", "s.Enter(); s.n++; s.Gate.Leave()"},
+		{"pointer", "", "s.ptr.Enter(); s.n++; s.ptr.Leave()", ""},
+		{"inner", "", "s.shared.Enter(); s.n++; s.shared.Leave()", ""},
+		{"generic", "", "s.box.Enter(); s.n++; s.box.Leave()", ""},
+		{"locker", "", "guard.EnterAny(&s.mu); s.n++; guard.LeaveAny(&s.mu)", ""},
+		{"hiddenvariable", "", "guard.EnterAll(); s.n++; guard.LeaveAll()", ""},
+		{"variable", "", "guard.EnterBig(); s.n++; guard.LeaveBig()", "guard.Big.Lock(); s.n++; guard.Big.Unlock()"},
+		{"samepointer", "", "guard.EnterFirst(); s.n++; guard.LeaveFirst()", "guard.EnterSecond(); s.n++; guard.LeaveSecond()"},
+		{"write", "", "guard.EnterWrite(&s.rw); s.n++; guard.LeaveWrite(&s.rw)", "guard.EnterRead(&s.rw); println(s.n); guard.LeaveRead(&s.rw)"},
+		{"asked", "", "guard.EnterIf(&s.mu, true); s.n++; guard.LeaveIf(&s.mu, true)", ""},
+		{"attempt", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if guard.Attempt(&s.mu) { s.n++; guard.Leave(&s.mu) }"},
+		{"far", "", "s.far.Add()", ""},
 
-		{"nolock", true, "s.n++", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)"},
-		{"after", true, "guard.Enter(&s.mu); guard.Leave(&s.mu); s.n++", ""},
-		{"aftermixed", true, "s.mu.Lock(); guard.Leave(&s.mu); s.n++", ""},
-		{"aftermethod", true, "s.gate.Enter(); s.gate.Leave(); s.n++", ""},
-		{"afterinner", true, "s.shared.Enter(); s.shared.Leave(); s.n++", ""},
-		{"afterhiddenvariable", true, "guard.EnterAll(); guard.LeaveAll(); s.n++", ""},
-		{"wrongmutex", true, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "guard.Enter(&s.other); s.n++; guard.Leave(&s.other)"},
-		{"wrongargument", true, "guard.First(&s.mu, &s.other); s.n++; guard.Leave(&s.mu)", "guard.First(&s.other, &s.mu); s.n++; guard.Leave(&s.other)"},
-		{"wrongrelease", false, "guard.Enter(&s.mu); guard.Leave(&s.other); s.n++; guard.Leave(&s.mu)", ""},
-		{"wronggate", true, "s.gate.Enter(); s.n++; s.gate.Leave()", "s.Gate.Enter(); s.n++; s.Gate.Leave()"},
-		{"wrongvariable", true, "guard.EnterOne(); s.n++; guard.One.Unlock()", "guard.Two.Lock(); s.n++; guard.Two.Unlock()"},
-		{"readers", true, "guard.EnterRead(&s.rw); s.n++; guard.LeaveRead(&s.rw)", ""},
-		{"nothing", true, "guard.Nothing(&s.mu); s.n++; guard.Nothing(&s.mu)", ""},
-		{"brief", true, "guard.Brief(&s.mu); s.n++", ""},
-		{"condition", true, "guard.Perhaps(&s.mu); s.n++; guard.PerhapsLeave(&s.mu)", ""},
-		{"notasked", true, "guard.EnterIf(&s.mu, false); s.n++; guard.LeaveIf(&s.mu, false)", ""},
-		{"attemptunused", true, "guard.Attempt(&s.mu); s.n++", ""},
-		{"farafter", true, "s.far.AddAfter()", ""},
+		{"nolock", report.ConfidenceProven, "s.n++", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)"},
+		{"after", report.ConfidenceProven, "guard.Enter(&s.mu); guard.Leave(&s.mu); s.n++", ""},
+		{"aftermixed", report.ConfidenceProven, "s.mu.Lock(); guard.Leave(&s.mu); s.n++", ""},
+		{"aftermethod", report.ConfidenceProven, "s.gate.Enter(); s.gate.Leave(); s.n++", ""},
+		{"afterinner", report.ConfidenceProven, "s.shared.Enter(); s.shared.Leave(); s.n++", ""},
+		{"afterhiddenvariable", report.ConfidenceProven, "guard.EnterAll(); guard.LeaveAll(); s.n++", ""},
+		{"wrongmutex", report.ConfidenceProven, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "guard.Enter(&s.other); s.n++; guard.Leave(&s.other)"},
+		{"wrongargument", report.ConfidenceProven, "guard.First(&s.mu, &s.other); s.n++; guard.Leave(&s.mu)", "guard.First(&s.other, &s.mu); s.n++; guard.Leave(&s.other)"},
+		{"wrongrelease", "", "guard.Enter(&s.mu); guard.Leave(&s.other); s.n++; guard.Leave(&s.mu)", ""},
+		{"wronggate", report.ConfidenceProven, "s.gate.Enter(); s.n++; s.gate.Leave()", "s.Gate.Enter(); s.n++; s.Gate.Leave()"},
+		{"wrongvariable", report.ConfidenceProven, "guard.EnterOne(); s.n++; guard.One.Unlock()", "guard.Two.Lock(); s.n++; guard.Two.Unlock()"},
+		{"readers", report.ConfidenceProven, "guard.EnterRead(&s.rw); s.n++; guard.LeaveRead(&s.rw)", ""},
+		{"nothing", report.ConfidenceProven, "guard.Nothing(&s.mu); s.n++; guard.Nothing(&s.mu)", ""},
+		{"brief", report.ConfidenceProven, "guard.Brief(&s.mu); s.n++", ""},
+		{"condition", report.ConfidenceLikely, "guard.Perhaps(&s.mu); s.n++; guard.PerhapsLeave(&s.mu)", ""},
+		{"notasked", report.ConfidenceProven, "guard.EnterIf(&s.mu, false); s.n++; guard.LeaveIf(&s.mu, false)", ""},
+		{"attemptunused", report.ConfidenceLikely, "guard.Attempt(&s.mu); s.n++", ""},
+		{"farafter", report.ConfidenceProven, "s.far.AddAfter()", ""},
+		// A lock without a name in the caller possibly gives an order too, so these are not proven.
+		{"hiddenother", report.ConfidenceLikely, "guard.EnterAll(); s.n++; guard.LeaveAll()", "guard.EnterOther(); s.n++; guard.LeaveOther()"},
+		{"hiddenfields", report.ConfidenceLikely, "guard.EnterA(); s.n++; guard.LeaveA()", "guard.EnterB(); s.n++; guard.LeaveB()"},
+		{"hiddenfield", "", "guard.EnterA(); s.n++; guard.LeaveA()", ""},
+		{"hiddenandfield", report.ConfidenceProven, "guard.EnterAll(); s.n++; guard.LeaveAll()", "s.mu.Lock(); s.n++; s.mu.Unlock()"},
+		{"hiddenreaders", report.ConfidenceLikely, "guard.EnterAllRead(); s.n++; guard.LeaveAllRead()", ""},
+		{"hiddenwriter", "", "guard.EnterAllRead(); println(s.n); guard.LeaveAllRead()", "guard.EnterAllWrite(); s.n++; guard.LeaveAllWrite()"},
+		{"askedafter", report.ConfidenceProven, "guard.EnterIf(&s.mu, true); guard.LeaveIf(&s.mu, true); s.n++", ""},
+		{"askedhidden", report.ConfidenceLikely, "guard.EnterIfOn(&s.mu, true); s.n++; guard.LeaveIfOn(&s.mu, true)", ""},
+		{"askedunknown", report.ConfidenceLikely, "guard.EnterIf(&s.mu, s.set); s.n++; guard.LeaveIf(&s.mu, s.set)", ""},
+		{"askednested", "", "guard.EnterSurely(&s.mu); s.n++; guard.LeaveSurely(&s.mu)", ""},
+		{"askednestedafter", report.ConfidenceProven, "guard.EnterSurely(&s.mu); guard.LeaveSurely(&s.mu); s.n++", ""},
+		{"unless", report.ConfidenceLikely, "guard.EnterUnless(&s.mu, true); s.n++", ""},
+		{"possiblerelease", report.ConfidenceLikely, "s.mu.Lock(); guard.PerhapsLeave(&s.mu); s.n++", ""},
+		{"notreleased", "", "s.mu.Lock(); guard.LeaveIf(&s.mu, false); s.n++; s.mu.Unlock()", ""},
+		{"attemptfails", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if !guard.Attempt(&s.mu) { s.n++ }"},
+		{"attemptlogged", report.ConfidenceLikely, "ok := guard.Attempt(&s.mu); println(ok); s.n++", ""},
+		{"attemptlater", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "ok := guard.Attempt(&s.mu); println(ok); if ok { s.n++; s.mu.Unlock() }"},
+		{"attemptreturn", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if !guard.Attempt(&s.mu) { return }; s.n++; s.mu.Unlock()"},
+		{"attemptafter", report.ConfidenceLikely, "s.n++", "if !guard.Attempt(&s.mu) { return }; guard.Leave(&s.mu); s.n++"},
+		{"attempterror", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if err := guard.AttemptErr(&s.mu); err == nil { s.n++; s.mu.Unlock() }"},
+		{"attempterrorfails", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if err := guard.AttemptErr(&s.mu); err != nil { s.n++ }"},
+		{"attemptvalue", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "_, err := guard.AttemptValue(&s.mu); if err != nil { return }; s.n++; s.mu.Unlock()"},
+		{"attemptvaluefails", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "_, err := guard.AttemptValue(&s.mu); if err != nil { s.n++ }"},
+		{"attemptodd", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if guard.AttemptOdd(&s.mu) { s.n++ }"},
+		{"attemptbusy", report.ConfidenceLikely, "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if guard.AttemptBusy(&s.mu) { s.n++ }"},
+		{"indexedrelease", report.ConfidenceLikely, "guard.Enter(&s.mu); guard.LeaveIndexed(s.locks, s.i); s.n++", ""},
+		{"indexed", "", "guard.EnterIndexed(s.locks, s.i); s.n++; guard.LeaveIndexed(s.locks, s.i)", ""},
+		{"indexedafter", report.ConfidenceLikely, "guard.EnterIndexed(s.locks, s.i); guard.LeaveIndexed(s.locks, s.i); s.n++", ""},
+		{"locknothing", report.ConfidenceProven, "guard.LockNothing(&s.mu); s.n++", ""},
+		{"lockbrief", report.ConfidenceProven, "guard.LockBrief(&s.mu); s.n++", ""},
+		{"trylockunused", report.ConfidenceLikely, "guard.TryLock(&s.mu); s.n++", ""},
+		{"trylock", "", "guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)", "if guard.TryLock(&s.mu) { s.n++; guard.Unlock(&s.mu) }"},
+		{"lock", "", "guard.Lock(&s.mu); s.n++; guard.Unlock(&s.mu)", "s.mu.Lock(); s.n++; s.mu.Unlock()"},
+		{"lockafter", report.ConfidenceProven, "guard.Lock(&s.mu); guard.Unlock(&s.mu); s.n++", ""},
+		{"lockother", report.ConfidenceProven, "guard.Lock(&s.mu); s.n++; guard.Unlock(&s.mu)", "guard.Lock(&s.other); s.n++; guard.Unlock(&s.other)"},
+		{"rlock", report.ConfidenceProven, "guard.RLock(&s.rw); s.n++; guard.RUnlock(&s.rw)", ""},
+		{"spin", "", "s.spin.Lock(); s.n++; s.spin.Unlock()", ""},
+		{"optional", "", "s.opt.Lock(); s.n++; s.opt.Unlock()", ""},
+		{"handle", "", "s.handle.Enter(); s.n++; s.handle.Leave()", ""},
+		{"handleafter", report.ConfidenceProven, "s.handle.Enter(); s.handle.Leave(); s.n++", ""},
+		{"localhandle", "", "h := guard.NewHandle(&s.mu); h.Enter(); s.n++; h.Leave()", ""},
+		{"localhandleafter", report.ConfidenceProven, "h := guard.NewHandle(&s.mu); h.Enter(); h.Leave(); s.n++", ""},
 	}
-	// The program calls each function: a caller that the analysis does not see can hold a lock of package guard.
+	// The program calls one of the functions: a caller that the analysis does not see, or an earlier function, can leave a lock held.
 	var code, calls strings.Builder
 	code.WriteString(`package main
 
 import (
 	"far"
 	"guard"
+	"os"
 	"sync"
 )
 
@@ -149,19 +268,24 @@ type store struct {
 	shared    *guard.Shared
 	box       guard.Box[int]
 	far       far.Counter
-	n         int
+	spin      guard.Spin
+	opt       *guard.Optional
+	handle    guard.Handle
+	locks     []*sync.Mutex
+	i, n      int
+	set       bool
 }
 
-func newStore() *store { return &store{ptr: new(guard.Gate), shared: guard.NewShared()} }
+func newStore() *store { return &store{ptr: new(guard.Gate), shared: guard.NewShared(), opt: guard.NewOptional(false), handle: guard.NewHandle(new(sync.Mutex))} }
 `)
 	for _, tt := range tests {
 		if tt.b == "" {
 			tt.b = tt.a
 		}
 		fmt.Fprintf(&code, "\nfunc run%[1]s() {\n\ts := newStore()\n\tgo func() { %[2]s }()\n\t%[3]s\n}\n", tt.name, tt.a, tt.b)
-		fmt.Fprintf(&calls, "\trun%s()\n", tt.name)
+		fmt.Fprintf(&calls, "\tcase %[1]q:\n\t\trun%[1]s()\n", tt.name)
 	}
-	fmt.Fprintf(&code, "\nfunc main() {\n%s}\n", &calls)
+	fmt.Fprintf(&code, "\nfunc main() {\n\tswitch os.Args[1] {\n%s\t}\n}\n", &calls)
 	dir := analyzertest.WriteFiles(t, map[string]string{
 		"guard/guard.go": foreignGuard,
 		"far/far.go": `package far
@@ -186,12 +310,12 @@ func (c *Counter) AddAfter() { guard.Enter(&c.mu); guard.Leave(&c.mu); c.N++ }
 	for _, r := range analyzertest.Run(discard{t}, dir, analyzer, "app") {
 		for _, f := range r.Result.(*races.Result).Findings {
 			name, _, _ := strings.Cut(f.Symbol, ":")
-			got[strings.TrimPrefix(name, "run")] = f.Confidence + ": " + f.Message
+			got[strings.TrimPrefix(name, "run")] = f.Confidence
 		}
 	}
 	for _, tt := range tests {
-		if (got[tt.name] != "") != tt.race {
-			t.Errorf("%s: race is %v, got finding %q", tt.name, tt.race, got[tt.name])
+		if got[tt.name] != tt.want {
+			t.Errorf("%s: the finding is %q, want %q", tt.name, got[tt.name], tt.want)
 		}
 	}
 }

@@ -3418,10 +3418,18 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 ## Lock helpers of other packages
 
 `goroutine-race` gave a false proof for correct code that takes its lock in a function of a different package, as in
-`guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)`. A test that changes the form of a program, but not what it does, found this. gotcha knew such a
-function only by its name: `Lock` was a lock, and `Enter` was not. Now the lock summary of the function tells which lock it takes or releases.
+`guard.Enter(&s.mu); s.n++; guard.Leave(&s.mu)`. The test of equivalent programs found this. gotcha knew such a function only by its name: `Lock` was a
+lock, and `Enter` was not. Now the lock summary of the function tells which lock it takes or releases.
 
-- A function that takes the lock only under a condition that the caller does not see is no evidence of a lock. A constant argument `true`, or a result
-  that the caller uses, as for `TryLock`, is.
-- Known gaps: a call through an interface still uses the name. So does a function with a name such as `Lock`: its lock has no name and no end, so a race
-  after `guard.Unlock` or with a different mutex stays hidden. Two different locks of variables that the caller does not name count as one.
+- It is not always sure that a function takes or keeps a lock: a condition can be hidden, or the caller can ignore the result of an attempt. Such a lock
+  does not hide the race, but it is no proof either: the finding is `likely`, with an assumption.
+- A constant argument decides a condition, as in `guard.EnterIf(&s.mu, true)`, if the function has no other one. A result decides an attempt, as in
+  `if guard.Attempt(&s.mu)`, if the source of the function shows that this result means success.
+- The name `Lock` counts only if the facts do not tell all that the function does, as for a lock with a compare-and-swap. It also counts for a method
+  `Lock` with a hidden condition: the user can disable such a lock.
+- Two mutexes in two package variables are two locks, also if the caller does not know the variables. A variable with a pointer can have the mutex of a
+  different one.
+- A function that releases an element of a list, as in `guard.LeaveIndexed(locks, i)`, makes the other locks of the caller possible only if the list has
+  pointers to locks and is an argument. Otherwise, correct code with one lock for each part of a map would get findings.
+- A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
+- Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.

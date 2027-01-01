@@ -17,9 +17,11 @@ import (
 type lockID struct {
 	root ssa.Value
 	path string
-	// hidden names the lock of a variable of another package, if the function does not name this variable itself. It then has no root. The
-	// variable can be a pointer to any lock.
+	// hidden is the name of a variable of another package, if the function does not name this variable itself. It then has no root.
 	hidden string
+	// possible is true if it is not sure that the function has the lock. Such a lock does not hide a race, but the race is then not sure
+	// either.
+	possible bool
 }
 
 // newLockID returns the name of the lock at a location. It drops the
@@ -53,19 +55,22 @@ func (a lockID) matches(b lockID) bool {
 	if !a.isPart() || !b.isPart() {
 		return true
 	}
-	if a.root == b.root {
+	if a.root == b.root && a.hidden == b.hidden {
 		return a.location().Overlaps(b.location())
 	}
 	// Two pointers can lead to one object, but two variables are two
-	// objects.
-	return !a.isVariable() || !b.isVariable()
+	// objects. A variable that is a lock is not a part of an object.
+	if a.isVariable() && b.isVariable() {
+		return false
+	}
+	return !(a.isVariable() && a.path == "" && b.path != "" || b.isVariable() && b.path == "" && a.path != "")
 }
 
 // isPart reports whether the path of a leads to one fixed part of the
 // object at its root. A pointer load can lead to another object, and an
 // index that is not constant can select any element.
 func (a lockID) isPart() bool {
-	return a.root != nil && !strings.ContainsAny(a.path, "*?") && !strings.Contains(a.path, "[0..]")
+	return (a.root != nil || a.hidden != "") && !strings.ContainsAny(a.path, "*?") && !strings.Contains(a.path, "[0..]")
 }
 
 // isVariable reports whether the root of a is a local or package
@@ -75,7 +80,7 @@ func (a lockID) isVariable() bool {
 	case *ssa.Alloc, *ssa.Global:
 		return true
 	}
-	return false
+	return a.hidden != ""
 }
 
 // heldLocks holds the locks that can be held at a point. The value is
@@ -91,9 +96,36 @@ type heldLocks map[lockID]bool
 func (h heldLocks) excludes(o heldLocks) bool {
 	for a, exclusiveA := range h {
 		for b, exclusiveB := range o {
-			if (exclusiveA || exclusiveB) && a.matches(b) {
+			if !a.possible && !b.possible && (exclusiveA || exclusiveB) && a.matches(b) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// possiblyExcludes is excludes, but it takes it that the functions have each possible lock.
+func (h heldLocks) possiblyExcludes(o heldLocks) bool {
+	return h.assumed().excludes(o.assumed())
+}
+
+// assumed returns h as if each possible lock is sure.
+func (h heldLocks) assumed() heldLocks {
+	if !h.hasPossible() {
+		return h
+	}
+	out := make(heldLocks, len(h))
+	for id, exclusive := range h {
+		id.possible = false
+		out[id] = out[id] || exclusive
+	}
+	return out
+}
+
+func (h heldLocks) hasPossible() bool {
+	for id := range h {
+		if id.possible {
+			return true
 		}
 	}
 	return false
@@ -134,11 +166,13 @@ func (h heldLocks) renamed(move func(engine.Location) (engine.Location, bool)) h
 	out := make(heldLocks, len(h))
 	for id, exclusive := range h {
 		moved := unknownLock
+		moved.possible = id.possible
 		if id.hidden != "" {
 			moved = id
 		} else if id.root != nil {
 			if loc, ok := move(id.location()); ok {
 				moved = newLockID(loc)
+				moved.possible = id.possible
 			}
 		}
 		out[moved] = out[moved] || exclusive
@@ -165,13 +199,13 @@ func orderedByLock(a, b *access) (surely, possibly bool) {
 	for _, pair := range [][2]heldLocks{{a.around, b.around}, {a.around, b.held}, {a.held, b.around}} {
 		for lock, exclusive := range pair[0] {
 			other, same := pair[1][lock]
-			if same && (exclusive || other) && lock.root != nil && !strings.Contains(lock.path, "[") {
+			if same && (exclusive || other) && !lock.possible && lock.root != nil && !strings.Contains(lock.path, "[") {
 				return true, true
 			}
 		}
-		possibly = possibly || pair[0].excludes(pair[1])
+		possibly = possibly || pair[0].possiblyExcludes(pair[1])
 	}
-	return false, possibly
+	return false, possibly || (a.held.hasPossible() || b.held.hasPossible()) && a.held.possiblyExcludes(b.held)
 }
 
 // noHeld is a shared read-only empty map returned by heldIn when no locks are
@@ -265,7 +299,8 @@ func (c *checker) computeHeldIn(fn *ssa.Function) map[ssa.Instruction]heldLocks 
 			}
 		}
 		// The sets only grow, so the iteration ends.
-		for _, succ := range b.Succs {
+		for i, succ := range b.Succs {
+			held := c.heldOnEdge(b, i, held)
 			grown := !reached[succ.Index]
 			reached[succ.Index] = true
 			old := in[succ.Index]
@@ -301,6 +336,18 @@ func setHeld(held *heldLocks, shared *bool, id lockID, exclusive bool) bool {
 		*shared = false
 	}
 	(*held)[id] = exclusive
+	return true
+}
+
+// doubtHeld makes a lock that the function holds a possible one.
+func doubtHeld(held *heldLocks, shared *bool, id lockID) bool {
+	exclusive, ok := (*held)[id]
+	if !ok {
+		return false
+	}
+	deleteHeld(held, shared, id)
+	id.possible = true
+	setHeld(held, shared, id, exclusive || (*held)[id])
 	return true
 }
 
@@ -370,9 +417,9 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 		}
 		return nameLooksLikeLock(callee.Name())
 	}
-	var found, changed bool
+	var found, changed, known bool
 	if staticCallee := common.StaticCallee(); staticCallee != nil {
-		changed = c.applyForeign(call, held, shared)
+		changed, known = c.applyForeign(call, held, shared)
 		callee := c.prog.SoleCallee(call)
 		if callee == nil {
 			// Synthetic wrapper (e.g., bound method or promoted method wrapper).
@@ -383,7 +430,7 @@ func (c *checker) applyCall(call *ssa.Call, held *heldLocks, shared *bool) bool 
 				}
 			}
 		}
-		found = acquires(callee) || slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
+		found = !known && acquires(callee) || slices.ContainsFunc(common.Args, func(arg ssa.Value) bool {
 			fn := engine.FuncValue(arg) // the callee can call it
 			return fn != nil && c.locks[fn] != nil && acquires(fn)
 		})
