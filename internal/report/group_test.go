@@ -105,3 +105,14 @@ func TestGroupConfidence(t *testing.T) {
 		t.Errorf("the evidence starts with %+v, not with the reason for S.b", f.Evidence[0])
 	}
 }
+
+// The exposure changes only the order of the output. It does not select the write that explains a
+// combined finding, which the machine formats also contain.
+func TestGroupIgnoresExposure(t *testing.T) {
+	writes := []Finding{lockedWrite(1, "Get", "p0.mu", "S.a"), lockedWrite(2, "Get", "p0.mu", "S.b")}
+	writes[0].Exposure, writes[1].Exposure = ExposureLibrary, ExposureRequest
+	got := Group(Prepare(writes))
+	if len(got) != 1 || got[0].Trigger != "trigger of S.a" || got[0].Exposure != ExposureLibrary {
+		t.Errorf("got %+v, want one finding with the impact of the first write", got)
+	}
+}
