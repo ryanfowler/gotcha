@@ -126,6 +126,9 @@ type Acquisition struct {
 	// context, it is the parameter with the context that the call needs. givenMore is true if there is more than one.
 	given     *ssa.Parameter
 	givenMore bool
+	// command has the steps of the command that closes the value, or is nil. commandAtCall is the state of the command after the call.
+	command       *commandSteps
+	commandAtCall commandState
 }
 
 // Accumulates reports whether the function can make the call again before it releases or gives away the value of the
@@ -509,7 +512,8 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		mask uint8 // the scopes whose phi holds the resource
 		// again is true if the path executes the call again. Then, a failure of
 		// the call does not tell about the value that the path holds.
-		again bool
+		again   bool
+		command commandState
 	}
 	var unknownUse token.Pos
 	visit := func(instr ssa.Instruction, own ownership) (ownership, outcome.Verdict) {
@@ -528,6 +532,12 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			}
 			return own, outcome.Prevented
 		}
+		if a.command != nil {
+			var closed bool
+			if own.command, closed = a.command.after(instr, own.command); closed {
+				return own, outcome.Prevented
+			}
+		}
 		if _, ok := instr.(*ssa.Return); ok {
 			return own, outcome.Occurs
 		}
@@ -543,7 +553,13 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 				return own, false
 			}
 		}
-		return ownership{scopes.after(own.mask, from, to), own.again || a.Call != nil && to == a.Call.Block()}, true
+		if a.command != nil {
+			var open bool
+			if own.command, open = a.command.step(from, to, own.command); !open {
+				return own, false
+			}
+		}
+		return ownership{scopes.after(own.mask, from, to), own.again || a.Call != nil && to == a.Call.Block(), own.command}, true
 	}
 
 	way := outcome.Way{Start: outcome.Place{Block: startBlock, Index: startAt}}
@@ -561,7 +577,7 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 	if a.Status != 0 || a.NoBody {
 		way.Response, way.Status = a.response(), a.Status
 	}
-	found := outcome.Walk(a.Outcomes, way, ownership{}, outcome.Steps[ownership]{Visit: visit, Step: step})
+	found := outcome.Walk(a.Outcomes, way, ownership{command: a.commandAtCall}, outcome.Steps[ownership]{Visit: visit, Step: step})
 	switch {
 	case found != nil:
 		ret := found.End.(*ssa.Return)

@@ -52,6 +52,9 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 	a.Endless = endlessEdges(c, fn)
 	c.InspectResource(fn, &a, r)
 	c.InspectContext(&a, r)
+	if r == inspect.OpenReader {
+		c.InspectCommand(fn, &a)
+	}
 	if r == inspect.WebsocketConn {
 		a.Status = http.StatusSwitchingProtocols
 	}
