@@ -140,6 +140,67 @@ func BadLoop(names []string, s span) {
 	}
 }
 
+func BadReturn(s span) (err error) {
+	defer s.End(err) // want "always nil, so the call does not see the error from p.go:136"
+	if e := work(); e != nil {
+		return e
+	}
+	return nil
+}
+
+func BadReturnShadowed(s span) (err error) {
+	defer s.End(err) // want "always nil"
+	if err := work(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func two() (int, error) { return 0, work() }
+
+func BadReturnCall(s span) (n int, err error) {
+	defer s.End(err) // want "always nil"
+	return two()
+}
+
+func GoodReturnNil(s span) (err error) {
+	defer s.End(err)
+	if e := work(); e != nil {
+		log.Println(e)
+	}
+	return nil
+}
+
+func GoodReturnBefore(s span) (err error) {
+	if e := work(); e != nil {
+		return e
+	}
+	defer s.End(err)
+	return nil
+}
+
+func GoodReturnSame(s span) (err error) {
+	defer s.End(err)
+	return err
+}
+
+func GoodReturnUnnamed(s span) error {
+	var err error
+	defer s.End(err)
+	return work()
+}
+
+func GoodReturnOther(s span) (first, err error) {
+	defer s.End(err)
+	return work(), nil
+}
+
+func GoodReturnInLiteral(s span) (err error) {
+	defer s.End(err)
+	func() error { return work() }()
+	return
+}
+
 func GoodOtherBranch(s span, ok bool) (err error) {
 	if ok {
 		defer s.End(err)

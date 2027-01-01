@@ -26,6 +26,8 @@ import (
 //		_, err = tx.Exec(insert)
 //		return err
 //	}
+//
+// A return statement such as "return e" also assigns the error, because err is the result of the function.
 
 // CheckDeferredArguments reports the deferred calls that get an error which is always nil at the defer
 // statement, if the function can get an error later.
@@ -63,7 +65,7 @@ func checkDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.D
 		if value == nil || !isNilAt(value, deferred) {
 			continue
 		}
-		if later := laterError(c, deferred, statement, variable); later.IsValid() {
+		if later := laterError(c, deferred, statement, variable); later != nil {
 			reportDeferredArgument(c, fn, deferred, id, later, failingReturn(c, deferred, i, variable))
 			return
 		}
@@ -160,31 +162,54 @@ func isNilAt(v ssa.Value, instr ssa.Instruction) bool {
 	})
 }
 
-// laterError returns the position of the first code after a defer statement that gives variable a new
-// value, which is not nil. It returns token.NoPos if there is no such code. It ignores the code of function
-// literals, because it is not certain that they run.
-func laterError(c *inspect.Checker, deferred *ssa.Defer, statement *ast.DeferStmt, variable *types.Var) token.Pos {
-	function, later := deferred.Parent().Syntax(), token.NoPos
+// laterError returns the first statement after a defer statement that gives variable a new value, which is not nil. A return statement does
+// this too if variable is a named result: it sets the result before the deferred calls run. laterError prefers an assignment, and it returns
+// nil if there is no such statement. It ignores the code of function literals, because it is not certain that they run.
+func laterError(c *inspect.Checker, deferred *ssa.Defer, statement *ast.DeferStmt, variable *types.Var) ast.Stmt {
+	info := c.Pass.TypesInfo
+	function := deferred.Parent().Syntax()
+	results := deferred.Parent().Signature.Results()
+	// gives reports whether statement n, which gives values to count variables, gives the one with the index i an error.
+	gives := func(n ast.Stmt, values []ast.Expr, count, i int) bool {
+		if len(values) == count {
+			id, isVariable := ast.Unparen(values[i]).(*ast.Ident)
+			if info.Types[values[i]].IsNil() || isVariable && info.Uses[id] == variable {
+				return false
+			}
+		}
+		return runsAfter(n, deferred)
+	}
+	var assigned, returned ast.Stmt
 	ast.Inspect(function, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok && n != function {
+		if _, ok := n.(*ast.FuncLit); ok && n != function || assigned != nil {
 			return false
 		}
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Pos() < statement.End() || later.IsValid() {
-			return !later.IsValid()
-		}
-		for i, left := range assign.Lhs {
-			id, ok := left.(*ast.Ident)
-			if !ok || c.Pass.TypesInfo.ObjectOf(id) != variable {
-				continue
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Pos() < statement.End() {
+				break
 			}
-			if (len(assign.Rhs) != len(assign.Lhs) || !c.Pass.TypesInfo.Types[assign.Rhs[i]].IsNil()) && runsAfter(assign, deferred) {
-				later = assign.Pos()
+			for i, left := range n.Lhs {
+				if id, ok := left.(*ast.Ident); ok && info.ObjectOf(id) == variable && gives(n, n.Rhs, len(n.Lhs), i) {
+					assigned = n
+				}
+			}
+		case *ast.ReturnStmt:
+			if n.Pos() < statement.End() || returned != nil || len(n.Results) == 0 {
+				break
+			}
+			for i := range results.Len() {
+				if results.At(i) == variable && gives(n, n.Results, results.Len(), i) {
+					returned = n
+				}
 			}
 		}
 		return true
 	})
-	return later
+	if assigned != nil {
+		return assigned
+	}
+	return returned
 }
 
 // runsAfter reports whether code of the statement n can run after instr in the same call of the function.
@@ -196,17 +221,21 @@ func runsAfter(n ast.Node, instr ssa.Instruction) bool {
 	})
 }
 
-func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, id *ast.Ident, later token.Pos, failure *ssa.Return) {
+func reportDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer, id *ast.Ident, later ast.Stmt, failure *ssa.Return) {
+	title, label := "a deferred call gets the error before the code assigns it", "the code assigns the error here"
+	if _, returns := later.(*ast.ReturnStmt); returns {
+		title, label = "a deferred call gets the error before the function returns it", "the return statement gives "+id.Name+" the error here, and the deferred call does not see it"
+	}
 	evidence := []report.Evidence{
 		{Pos: id.Pos(), Label: "the code reads " + id.Name + " here, and it is always nil", Kind: report.StepConflict},
-		{Pos: later, Label: "the code assigns the error here"},
+		{Pos: later.Pos(), Label: label},
 	}
-	if failure != nil {
+	if failure != nil && failure.Pos() != later.Pos() {
 		evidence = append(evidence, report.Evidence{Pos: failure.Pos(), Label: "the function gives an error at a return statement such as this one, and the deferred call does not see it"})
 	}
 	f := c.Emit(fn, report.RuleDeferredNilError, deferred.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
-		"a deferred call gets the error before the code assigns it",
-		fmt.Sprintf("the defer statement gives the call the value that %s has now, which is always nil, so the call does not see the error from %s; put the call in a function literal, as in defer func() { ... }()", id.Name, c.At(later)),
+		title,
+		fmt.Sprintf("the defer statement gives the call the value that %s has now, which is always nil, so the call does not see the error from %s; put the call in a function literal, as in defer func() { ... }()", id.Name, c.At(later.Pos())),
 		evidence)
 	if f != nil && failure != nil {
 		f.Confirm()

@@ -3508,3 +3508,10 @@ Now a call before the use counts if it possibly ends the run:
 - A deferred use in the literal runs last, so a later call of the literal also counts. A panic does not prevent it.
 - Known gap: a call in the function after the `defer` statement, such as `defer rows.Close()` and then `must(err)`, still gives a false proof. This needs to
   know if the helper ends the process or only the goroutine, because the end of a goroutine runs the deferred calls.
+
+## An error that only the return statement sets
+
+`deferred-nil-error` was silent for `defer finish(err)` if the function gives its error with `return e`. If `err` is the named result, the return
+statement sets it before the deferred call runs, but the call kept the nil value from the `defer` statement. Now such a return statement counts as an
+assignment. `return nil` and `return err` do not count, and neither does a result without a name or a different result. If the function also has an
+assignment, the finding still names the assignment, so the earlier findings stay the same.
