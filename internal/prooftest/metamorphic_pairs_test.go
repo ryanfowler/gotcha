@@ -793,6 +793,5 @@ var falseFindings = []falseFinding{
 	// These repairs are too indirect for the analysis, and the findings are only likely.
 	{"locknew", "unchanged negated captured inner extracted copied helper expression", report.RuleSelfDeadlock, report.ConfidenceLikely},
 	{"lockagainembedded", "unchanged negated inner extracted copied package expression", report.RuleSelfDeadlock, report.ConfidenceLikely},
-	{"deferredresult", "unchanged negated captured inner extracted copied helper package value", report.RuleNilResultUse, report.ConfidenceLikely},
 	{"requestorder", "captured inner", report.RuleLockOrder, report.ConfidenceLikely},
 }
