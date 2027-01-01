@@ -1125,6 +1125,13 @@
         "why": "status reads the length of p.jobs before it locks the mutex. add appends to p.jobs with the lock held."
       },
       {
+        "rule": "http-body-leak",
+        "file": "daemon/builder/dockerfile/copy.go",
+        "symbol": "http-body-leak",
+        "code": "resp, err := remotecontext.GetWithStatusError(srcURL)",
+        "why": "The function closes the body only after it makes the temporary directory and the file. If one of these two steps fails, it returns without a close."
+      },
+      {
         "rule": "resource-leak",
         "file": "daemon/containerd/migration/migration.go",
         "symbol": "(*LayerMigrator).MigrateTocontainerd",
