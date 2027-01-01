@@ -66,6 +66,10 @@ type ledgerFinding struct {
 	// OnlyWithCaller is set if the defect needs a caller from a different goroutine, and the module has no such caller. The finding
 	// can be correct for a user of the module, but no run of the module shows the defect. It thus must not be proven.
 	OnlyWithCaller bool `json:"onlyWithCaller,omitempty"`
+	// Effect tells if a correct finding has a practical effect: "practical" or "none". It is empty if the review does not tell
+	// this, as in each entry from before this field. Do not set it without a new look at the code. It is not about the
+	// correctness: a finding without an effect is not wrong.
+	Effect string `json:"effect,omitempty"`
 	// Proven is set if the finding has the confidence "proven". The test fails if the finding
 	// loses this confidence, and for a proven finding that has only Wrong.
 	Proven bool `json:"proven,omitempty"`
@@ -78,13 +82,15 @@ func (f ledgerFinding) key() string {
 	return f.Rule + " " + f.File + " " + f.Symbol + " `" + f.Code + "`"
 }
 
-// proofs counts the findings with the confidence "proven", and the findings that have a gap, by its step.
+// proofs counts the findings with the confidence "proven", the findings that have a gap, by its step, and the practical effect
+// of all findings.
 type proofs struct {
 	all, wrong int
 	real       int // proven findings with a review that are real
 	callers    int // findings with ledgerFinding.OnlyWithCaller
 	gaps       map[string]int
 	likely     map[reason]*verdicts
+	effects    effectTally
 }
 
 // reason tells why a finding is likely, and not proven.
@@ -123,12 +129,17 @@ func (p *proofs) log(t *testing.T, kind string) {
 	for _, step := range report.GapSteps {
 		t.Logf("  proof without the step %-10s %4d", step, p.gaps[step])
 	}
+	p.effects.log(t)
 }
 
 // check compares the confidence of f with its entry in the ledger, which is nil if there is no review. A proven finding in
 // correct code is a defect of the analysis. The entry says "proven" and "wrong" only while this defect is known.
 func (p *proofs) check(t *testing.T, f report.Finding, entry *ledgerFinding, sameCommit bool) {
 	t.Helper()
+	if p.effects == nil {
+		p.effects = make(effectTally)
+	}
+	p.effects.add(f.Rule, f.Confidence, entry.judgement())
 	proven := f.Confidence == report.ConfidenceProven
 	if proven {
 		p.all++
@@ -195,7 +206,8 @@ func (m *ledgerModule) find(key string) *ledgerFinding {
 // defect, add the finding to the ledger and say why. If the code is correct,
 // the analysis has a bug: correct it, and add the code to the tests of the
 // module. If you cannot correct it, set "wrong" in the ledger. The test logs
-// the number of these findings. It also logs which part of a proof is missing; see report.Gap. A proven finding in correct code is worse: the
+// the number of these findings. For a defect, also set "effect" if the code
+// shows whether it has a practical effect. The test logs a table of this. It also logs which part of a proof is missing; see report.Gap. A proven finding in correct code is worse: the
 // test fails for it.
 //
 // The same run examines the rules that run only on request, because the load of
@@ -243,17 +255,12 @@ func TestPrecision(t *testing.T) {
 	start := time.Now()
 	var total, wrong, analyzed, skipped int
 	var proven proofs
-	byRule := make(map[string]int)
-	byRuleWrong := make(map[string]int)
 	defer func() {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		proven.log(t, "default")
 		t.Logf("%d findings, %d of them in correct code (modules=%d skipped=%d elapsed=%s total_alloc=%dMiB sys=%dMiB proc_peak_rss=%dMiB)",
 			total, wrong, analyzed, skipped, time.Since(start).Round(time.Millisecond), ms.TotalAlloc>>20, ms.Sys>>20, peakRSSMiB())
-		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
-			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
-		}
 	}()
 
 	for _, m := range modules {
@@ -283,13 +290,11 @@ func TestPrecision(t *testing.T) {
 					continue
 				}
 				total++
-				byRule[f.Rule]++
 				entry := want.find(key)
 				proven.check(t, f, entry, want.Commit == m.commit)
 				switch {
 				case entry != nil && entry.Wrong:
 					wrong++
-					byRuleWrong[f.Rule]++
 				case entry == nil:
 					t.Errorf("finding without a review: %s:%d: %s\n\tkey: %s", rel, f.Line, f.Message, key)
 				}
@@ -338,8 +343,6 @@ func TestPrecisionOptIn(t *testing.T) {
 	start := time.Now()
 	var total, wrong, unreviewed, analyzed, skipped int
 	var proven proofs
-	byRule := make(map[string]int)
-	byRuleWrong := make(map[string]int)
 	byPath := make(map[string]int) // the findings of protected-data
 	byPathWrong := make(map[string]int)
 	byPathUnreviewed := make(map[string]int)
@@ -347,9 +350,6 @@ func TestPrecisionOptIn(t *testing.T) {
 		proven.log(t, "opt-in")
 		t.Logf("opt-in: %d findings (%d wrong, %d unreviewed, modules=%d skipped=%d elapsed=%s proc_peak_rss=%dMiB)",
 			total, wrong, unreviewed, analyzed, skipped, time.Since(start).Round(time.Millisecond), peakRSSMiB())
-		for _, rule := range slices.Sorted(maps.Keys(byRule)) {
-			t.Logf("  rule %-24s %4d (%d wrong)", rule, byRule[rule], byRuleWrong[rule])
-		}
 		for _, path := range slices.Sorted(maps.Keys(byPath)) {
 			t.Logf("  protected-data path %-20s %4d (%d wrong, %d unreviewed)", path, byPath[path], byPathWrong[path], byPathUnreviewed[path])
 		}
@@ -377,7 +377,6 @@ func TestPrecisionOptIn(t *testing.T) {
 			seen := make(map[string]bool)
 			for _, f := range rulesFindings(t, dir, "./...", optInRules) {
 				total++
-				byRule[f.Rule]++
 				rel, err := filepath.Rel(dir, f.File)
 				if err != nil {
 					t.Fatal(err)
@@ -399,7 +398,6 @@ func TestPrecisionOptIn(t *testing.T) {
 				switch {
 				case entry != nil && entry.Wrong:
 					wrong++
-					byRuleWrong[f.Rule]++
 					if path != "" {
 						byPathWrong[path]++
 					}
@@ -603,6 +601,12 @@ func validateLedger(t *testing.T, l ledger) {
 			}
 			if f.OnlyWithCaller && (f.Wrong || f.Proven) {
 				t.Errorf("%s: a defect that needs a concurrent caller is not wrong, and has no proof: %s", name, f.key())
+			}
+			if f.Effect != "" && f.Effect != effectPractical && f.Effect != effectNone {
+				t.Errorf("%s: unknown effect %q: %s", name, f.Effect, f.key())
+			}
+			if f.Wrong && f.Effect != "" {
+				t.Errorf("%s: a wrong finding has no effect to judge: %s", name, f.key())
 			}
 			if seen[f.key()] {
 				t.Errorf("%s: two entries: %s", name, f.key())
