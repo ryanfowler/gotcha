@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -538,6 +539,16 @@ func (i interval) has(want []test) bool {
 	return constant.Sign(count) > 0
 }
 
+// limitsOf has the numbers of each integer type on a platform with 64 bits.
+var limitsOf = func() map[types.BasicKind]interval {
+	r := &Results{pass: &analysis.Pass{TypesSizes: types.SizesFor("gc", "amd64")}}
+	all := make(map[types.BasicKind]interval)
+	for kind := types.Int; kind <= types.Uintptr; kind++ {
+		all[kind] = r.integerOf(types.Typ[kind]).limits()
+	}
+	return all
+}()
+
 // limitsFor returns the tests for a number o for which some x in i fulfills x op o. There is no test if each o has such an x.
 func (i interval) limitsFor(op token.Token) []test {
 	atLeast, below := i.tests()[0], i.tests()[1]
@@ -734,8 +745,13 @@ func oppositeOf(want []test) []test {
 
 // anyOf tells if a type has a value for the tests. Something outside of the package selects the value.
 func anyOf(t types.Type, want []test) source {
+	if isInteger(t) {
+		if hasNumberFor(t, want) {
+			return give(Possible)
+		}
+		return give(Unclear)
+	}
 	var equal constant.Value
-	nums := numbersOf(t)
 	ordered, isTruth := 0, false
 	for _, w := range want {
 		switch {
@@ -751,28 +767,14 @@ func anyOf(t types.Type, want []test) source {
 				}
 			}
 			continue
-		case w.op == token.EQL && w.value.Kind() != constant.Int:
+		case w.op == token.EQL:
 			equal = w.value
-		case w.op != token.NEQ && w.op != token.EQL:
+		case w.op != token.NEQ:
 			ordered++
 		}
 		isTruth = isTruth || w.value.Kind() == constant.Bool
-		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
-			if w.op == token.GTR && n == math.MaxInt64 && !isUnsigned(t) {
-				return give(Unclear) // no such number
-			}
-			nums = nums.and(numbersFor(w.op, n))
-		} else if isInteger(t) {
-			if w.value.Kind() != constant.Int || constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
-				return give(Unclear)
-			}
-			nums = nums.and(numbers{{math.MinInt64, math.MaxInt64 - 1}}) // these are surely less than the large number
-		}
 	}
 	switch {
-	case len(nums) == 0:
-		return give(Unclear)
-	case isInteger(t):
 	case equal != nil:
 		if fits(equal, want) != Possible {
 			return give(Unclear)
@@ -1765,7 +1767,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			return s.lengthAt(held{arg, s.calls.call, up}, want)
 		}
 	}
-	if !hasLength(want) {
+	if !s.r.hasLength(want) {
 		return give(Impossible)
 	}
 	if x, ok := v.(*ssa.Extract); ok && s.isMissing(x) {
@@ -1773,11 +1775,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	}
 	notEmpty := append(slices.Clone(want), test{op: token.GTR, value: constant.MakeInt64(0)})
 	if splits(v) {
-		if want = notEmpty; !hasLength(want) {
+		if want = notEmpty; !s.r.hasLength(want) {
 			return give(Impossible)
 		}
 		if s.outside(v.(*ssa.Call).Call.Args[0]) {
-			return anyOf(types.Typ[types.Uint], want)
+			return give(Possible)
 		}
 		return give(Unclear)
 	}
@@ -1800,11 +1802,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	before := len(s.needs)
 	if s.withText(textOfLength(v, want), func() bool { return s.aboutLength(func() bool { return s.outside(v) }) }) {
 		if fits(constant.MakeInt64(0), want) != Possible || !slices.ContainsFunc(s.needs[before:], isProgramName) {
-			return anyOf(types.Typ[types.Uint], want)
+			return give(Possible)
 		}
 		// The arguments of the program always have its name, but the code can remove it.
-		if hasLength(notEmpty) {
-			return anyOf(types.Typ[types.Uint], notEmpty)
+		if s.r.hasLength(notEmpty) {
+			return give(Possible)
 		}
 		if part, ok := v.(*ssa.Slice); ok && part.Low != nil && isArguments(part.X) {
 			return give(Possible)
@@ -1954,19 +1956,14 @@ func isLength(v ssa.Value) bool {
 }
 
 // hasLength reports whether a length can fulfill all the tests.
-func hasLength(want []test) bool { return hasNumberFor(types.Typ[types.Uint], want) }
+func (r *Results) hasLength(want []test) bool {
+	return interval{constant.MakeInt64(0), r.integerOf(types.Typ[types.Int]).limits().end}.has(want)
+}
 
-// hasNumberFor reports whether a number of the integer type t can fulfill all the tests.
+// hasNumberFor reports whether a number of the integer type t can fulfill all the tests. A test that is not about a number has no such number.
 func hasNumberFor(t types.Type, want []test) bool {
-	nums := numbersOf(t)
-	for _, t := range want {
-		n, exact := constant.Int64Val(constant.ToInt(t.value))
-		if !exact {
-			return true // possibly
-		}
-		nums = nums.and(numbersFor(t.op, n))
-	}
-	return len(nums) > 0
+	return every(want, func(t test) bool { return t.typ == nil && t.value != nil && t.value.Kind() == constant.Int }) &&
+		limitsOf[types.Default(t).Underlying().(*types.Basic).Kind()].has(want)
 }
 
 // hasElement reports whether the code makes the list or the map v with an element, or adds one.

@@ -133,6 +133,38 @@ var sumCases = []pathCase{
 	unproven(keepsLock("sumoverflow", "deadlock", "int", "math.MaxInt", "v+1 < v", "")),
 }
 
+// limitCases have two conditions about a field with numbers larger than each int64.
+var limitCases = []pathCase{
+	limitCase("limitboth", "", "math.MaxInt64+1", "s.N > math.MaxInt64 && s.N <= math.MaxInt64"),
+	limitCase("limitbothequal", "", "math.MaxInt64", "s.N == math.MaxInt64 && s.N > math.MaxInt64"),
+	limitCase("limitlargest", "deadlock", "math.MaxUint64-1", "s.N > math.MaxInt64 && s.N < math.MaxUint64"),
+	limitCase("limitexact", "deadlock", "math.MaxInt64", "s.N >= math.MaxInt64 && s.N <= math.MaxInt64"),
+}
+
+func limitCase(name, shows, number, condition string) pathCase {
+	return pathCase{name: name, rule: report.RuleMissingUnlock, shows: shows, code: `
+type Store struct {
+	mu sync.Mutex
+	N  uint64
+}
+
+func demo() {
+	s := &Store{N: ` + number + `}
+	s.Run()
+	s.Run()
+}
+
+func (s *Store) Run() {
+	s.mu.Lock()
+	if ` + condition + ` {
+		return
+	}
+	s.N = 1
+	s.mu.Unlock()
+}
+`}
+}
+
 // failureNames declares failure0, which has the error of failure1, and so on. Only the last one has its own error.
 func failureNames(n int) string {
 	var code strings.Builder
@@ -146,5 +178,5 @@ func failureNames(n int) string {
 // TestRunValues is TestPathsOccur for the values that one run can have.
 func TestRunValues(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(errorNameCases, aliasCases, sumCases))
+	checkPaths(t, slices.Concat(errorNameCases, aliasCases, sumCases, limitCases))
 }

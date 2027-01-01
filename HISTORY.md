@@ -4173,3 +4173,7 @@ each analysis, or a real bug with a finding that was too low or missing.
 - For `n+1 > limit`, the search asked for `n > limit-1` and did not know that a sum can be too large for its type. So `n+1 > math.MaxInt64` had a wrong
   proof. The search now examines the numbers that start again at the other end of the type separately. Thus `n+1 == 0` for a `uint8` is proven.
 - Accepted limit: `n+1 < n` compares two values from the same data. This finding stays `likely`.
+- The largest `int64` also stood for each larger number. So `n > math.MaxInt64` and `n <= math.MaxInt64` were possible together for a `uint64` in a
+  field. The search for values now calculates with the exact numbers of the type. The sets of numbers that a walk uses stay as they are, because they
+  exclude no number that is possible.
+- Accepted limit: a walk does not keep a comparison of a parameter with a number above the largest `int64`. Two such conditions have a `likely` finding.
