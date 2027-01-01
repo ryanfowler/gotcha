@@ -3935,6 +3935,23 @@ Known gaps:
 - In one package, the proof is still wrong for `for !check() {}` with a callback that always gives false, and for `a() == nil || b() == nil` with two
   callbacks that always fail.
 
+## Silent races behind a condition
+
+Two forms of a race had no finding, although the same form with a different condition had a proven one:
+
+- `run(func() bool { return true }, func() { x = 1 })`, if `run` starts the second callback only if the first one returns true. A start under a condition
+  did not count for a caller, except for a comparison with nil. It now counts if the arguments of the call fulfil all conditions. Constants count too.
+- `go after(ctx, fn)`, if `after` returns for `ctx.Err() != nil` and then starts `fn`. `ctx.Err()` counted as a wait for the end of the context. But if
+  the result is nil, the goroutine did not see the end. Thus a later cancel does not order the accesses.
+
+No finding changed in moby, consul, syncthing, bbolt, caddy, and pebble.
+
+Known gaps, all without a finding:
+
+- The caller does not know the result of the callback, or a different function passes the callback on.
+- `ctx` is in a field, comes from `context.WithValue`, or other code gets its cancel function before the goroutine starts.
+- A helper examines `ctx.Err()`, or the other access is in a second goroutine.
+
 ## The order around a callback of a different package
 
 Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a

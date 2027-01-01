@@ -170,6 +170,62 @@ func (h *hearing) deafAfterStarter(instr ssa.Instruction) bool {
 			}
 		}
 		return true
+	case *ssa.Call:
+		return h.seesNoCancel(x)
+	}
+	return false
+}
+
+// seesNoCancel reports whether call is a call ctx.Err() that gives nil each time the goroutine gets to h.targetAt. Then the goroutine did not
+// see the end of the context, and a cancel after h.afterInstr orders nothing:
+//
+//	if ctx.Err() != nil {
+//		return
+//	}
+//	n++
+func (h *hearing) seesNoCancel(call *ssa.Call) bool {
+	if !call.Call.IsInvoke() || call.Call.Method.Name() != "Err" || !isContext(call.Call.Value.Type()) {
+		return false
+	}
+	isNil := false
+	engine.Conditions(h.targetAt, func(branch *ssa.If, holds bool) {
+		v, nilHere, ok := engine.NilTest(branch.Cond, holds)
+		isNil = isNil || ok && nilHere && v == call
+	})
+	ctx, _ := argumentFrom(call.Call.Value, wayOf(h.speaker.steps(engine.Location{})))
+	return isNil && h.startsBeforeEnd(ctx)
+}
+
+// startsBeforeEnd reports whether some run starts the goroutine before the end of ctx. This is so for a parameter of the starter. It is not
+// known if other code gets the function that cancels ctx before the goroutine starts.
+func (h *hearing) startsBeforeEnd(ctx ssa.Value) bool {
+	start := h.speaker.at
+	cancels := func(use ssa.Instruction) bool {
+		switch use.(type) {
+		case *ssa.Call:
+			return engine.Dominates(use, start)
+		case *ssa.Defer, *ssa.DebugRef:
+			return false
+		}
+		return use == start || engine.MayPrecede(use, start, nil)
+	}
+	for range engine.MaxSteps {
+		ctx = engine.Origin(ctx)
+		if p, ok := ctx.(*ssa.Parameter); ok {
+			return p.Parent() == h.s.fn
+		}
+		made, ok := ctx.(*ssa.Extract)
+		if !ok {
+			return isUncancelableContext(ctx)
+		}
+		for _, ref := range *made.Tuple.Referrers() {
+			if cancel, ok := ref.(*ssa.Extract); ok && cancel.Index == 1 && slices.ContainsFunc(*cancel.Referrers(), cancels) {
+				return false
+			}
+		}
+		if ctx, ok = contextParent(made, 0); !ok || made.Parent() != h.s.fn {
+			return false
+		}
 	}
 	return false
 }

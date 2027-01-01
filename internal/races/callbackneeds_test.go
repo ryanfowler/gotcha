@@ -212,6 +212,13 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 	)
 	cases := []struct{ name, call, callback, other, want string }{
 		{"False", "run", no, yes, ""},
+		{"True", "run", yes, no, proven},
+		{"Check", "run", "check", yes, ""}, // a caller possibly knows that the callback does not permit the start
+		{"Arguments", "run", "func() bool { return len(os.Args) > 3 }", yes, ""},
+		{"Small", "above", "func() int { return 2 }", "func() int { return 5 }", ""},
+		{"Large", "above", "func() int { return 5 }", "func() int { return 2 }", proven},
+		{"Closed", "closable", yes, no, ""},
+		{"OuterTrue", "outerRun", yes, no, ""}, // a known gap
 		{"GoFalse", "go run", no, yes, ""},
 		{"GoNever", "go run", "never", yes, ""},
 		{"GoTrue", "go run", yes, no, proven},
@@ -229,6 +236,7 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 		{"GoLarge", "go above", "func() int { return 5 }", "func() int { return 2 }", proven},
 		{"GoCount", "go above", "count", "func() int { return 5 }", likely},
 		{"Context", "after", "ctx", "context.Background()", proven},
+		{"GoContext", "go after", "ctx", "context.Background()", proven},
 
 		// Functions pass the callback on.
 		{"Outer", "outer", works, fails, proven},
@@ -257,6 +265,7 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 	// An unused function that passes its callback on changes the results of the other cases.
 	passes := map[string]string{"outer": "func outer(init func() error, fn func()) { start(init, fn) }"}
 	passes["outermost"] = passes["outer"] + "\nfunc outermost(init func() error, fn func()) { outer(init, fn) }"
+	passes["outerRun"] = "func outerRun(check func() bool, fn func()) { run(check, fn) }"
 	passes["inside"] = "func inside(init func() error, fn func()) { func() { start(init, fn) }() }"
 	passes["launches"] = "func launches(init func() error, fn func()) { go start(init, fn) }"
 	files := make(map[string]string)
@@ -281,6 +290,10 @@ func after(ctx context.Context, fn func()) { if ctx.Err() != nil { return }; go 
 func run(check func() bool, fn func())   { if !check() { return }; go fn() }
 func start(init func() error, fn func()) { if err := init(); err != nil { return }; go fn() }
 func above(count func() int, fn func())  { if count() > 3 { go fn() } }
+
+var closed bool
+
+func closable(check func() bool, fn func()) { if closed { return }; if check() { go fn() } }
 
 %s
 func generic[T any](v T, init func() error, fn func()) { if err := init(); err != nil { return }; go fn() }

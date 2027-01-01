@@ -3909,6 +3909,71 @@ func count() int {
 	return n
 }
 `},
+	// The result of a callback, or a context, permits the start of the goroutine.
+	{name: "permittedstart", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() int {
+	n := 0
+	startIf(func() bool { return true }, func() { n++ })
+	return n
+}
+
+func startIf(permits func() bool, fn func()) {
+	if permits() {
+		go fn()
+	}
+}
+`},
+	{name: "refusedstart", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() int {
+	n := 0
+	startIf(func() bool { return false }, func() { n++ })
+	return n
+}
+
+func startIf(permits func() bool, fn func()) {
+	if permits() {
+		go fn()
+	}
+}
+`},
+	{name: "startbeforecancel", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startaftercancel", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
 	// The deferred calls run in the reverse order of their statements.
 	{name: "signalbeforewrite", rule: report.RuleGoroutineRace, shows: "race", code: `
 func demo() { count() }

@@ -238,6 +238,18 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Ins
 	return asked, given
 }
 
+// permits reports whether the arguments of the call of the target fulfil all conditions around the instruction at in the called function:
+//
+//	run(func() bool { return true }, func() { n++ })
+func (c *checker) permits(t target, call, at ssa.Instruction) bool {
+	needs, conditional := c.callbackNeeds(t.fn, func(ssa.Value) bool { return false }, at)
+	if conditional {
+		return false
+	}
+	asked, given := c.asksFor(needs, t.args, call)
+	return asked == asksSurely && len(given) == 0
+}
+
 // fulfils tells whether v fulfils the condition need. Only a constant, a function that returns one, or a function that always gives an error or
 // never returns has a clear answer.
 func (c *checker) fulfils(v ssa.Value, need facts.RaceNeed) asking {

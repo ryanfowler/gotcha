@@ -1064,7 +1064,7 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.enter.has(after) {
 		return true
 	}
-	if !x.calleeEnter.has(after) || !g.inLibrary() && (x.bodyAt == nil || g.body == nil || !x.enter.has(after&^bySignal)) {
+	if !x.calleeEnter.has(after) || !g.inLibrary() && (x.bodyAt == nil || g.body == nil || !x.enter.has(after&^(bySignal|byCancel))) {
 		return false
 	}
 	return c.entersFrom(g, x, after, func(at ssa.Instruction) *hearing {
