@@ -1060,7 +1060,8 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.enter.has(after) {
 		return true
 	}
-	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !x.enter.has(after&^bySignal) {
+	inLibrary := slices.ContainsFunc(g.outer, func(l launch) bool { return l.library != nil })
+	if x.bodyAt == nil || g.body == nil || !x.calleeEnter.has(after) || !inLibrary && !x.enter.has(after&^bySignal) {
 		return false
 	}
 	return c.entersFrom(g, x, after, func(at ssa.Instruction) *hearing {
@@ -1085,7 +1086,13 @@ func (c *checker) entersWithoutHearing(s *summary, listener spawn, a access, aft
 // leads to g, can run without a wait on the channels of after. hear returns the
 // waits before an instruction that do not count.
 func (c *checker) entersFrom(g spawn, a access, after channel, hear func(at ssa.Instruction) *hearing) bool {
-	for _, l := range append([]launch{{g.body, a.bodyAt}}, g.outer...) {
+	for _, l := range append([]launch{{fn: g.body, at: a.bodyAt}}, g.outer...) {
+		if l.library != nil {
+			if !l.library.enter.has(after) && !hear(a.bodyAt).deafLibrary(l.library) {
+				return false
+			}
+			continue
+		}
 		if f := c.flow(l.fn); f == nil || !f.enters(l.at, after, hear(l.at)) {
 			return false
 		}

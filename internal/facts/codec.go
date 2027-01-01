@@ -58,7 +58,7 @@ func (s *LockSummary) Normalize() {
 	s.Acquires = normalizeTransitions(s.Acquires, weakest)
 	s.Releases = normalizeTransitions(s.Releases, weakest)
 	slices.SortFunc(s.Uncertain, func(a, b LockEffect) int {
-		return cmp.Or(CompareLockKeys(a.Lock, b.Lock), cmp.Compare(a.Bits, b.Bits), cmp.Compare(a.Mode, b.Mode), cmp.Compare(a.If, b.If), compareBool(a.Sure, b.Sure), cmp.Compare(a.Result, b.Result))
+		return cmp.Or(CompareLockKeys(a.Lock, b.Lock), cmp.Compare(a.Bits, b.Bits), cmp.Compare(a.Mode, b.Mode), cmp.Compare(a.If, b.If), compareBool(a.Sure, b.Sure), cmp.Compare(a.Result, b.Result), compareBool(a.Takes, b.Takes))
 	})
 	s.Uncertain = slices.Compact(s.Uncertain)
 	if len(s.Uncertain) == 0 {

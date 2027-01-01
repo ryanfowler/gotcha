@@ -78,12 +78,11 @@ func (s KeySet) String() string {
 // every path and whether it is held on some path. mode is the weakest
 // mode in which the function itself acquired the lock, or LockNone.
 //
-// frozen is true if the function acquired the lock at a point where a
-// lock held on entry was still held. Such an acquire blocks forever, or
-// it is a second read lock. In both cases a lock held on entry stays
-// held on every path that continues, whatever the function does later.
-// Without this rule, a balanced Lock and Unlock would read as a release
-// of the caller's lock.
+// ifHeld tells which paths reach the point if the caller held the lock.
+//
+// took is true if some path took the lock while a lock held on entry was
+// still held. The function then has a lock of its own, and its releases
+// do not show that the caller must hold the lock.
 //
 // entryHeld is true if the function released the lock at a point where
 // it did not hold a lock of its own. The caller must then hold the lock
@@ -96,9 +95,43 @@ func (s KeySet) String() string {
 type status struct {
 	bits      facts.EffectBits
 	mode      facts.LockMode
-	frozen    bool
+	ifHeld    heldPaths
+	took      bool
 	entryHeld bool
 	mixed     bool
+}
+
+// heldPaths describes the paths that reach a program point if the caller
+// held the lock. At a join, a path that does not occur for such a caller
+// tells nothing about the lock of the caller. The order is important: a
+// join takes the smaller value.
+type heldPaths uint8
+
+const (
+	// heldOccurs: the paths occur, and bits tells what they do.
+	heldOccurs heldPaths = iota
+	// heldTwice: the function took a second read lock. The lock of the
+	// caller stays held, whatever the function does later. Without this
+	// rule, a balanced RLock and RUnlock would read as a release of it.
+	heldTwice
+	// heldDoubtful: the function released a lock that only some paths
+	// took. If the release has the same condition as the acquire, the
+	// path does not occur. If all paths release, it does:
+	//
+	//	if !held {
+	//		mu.Lock()
+	//	}
+	//	mu.Unlock()
+	heldDoubtful
+	// heldBlocked: the function acquired the lock while the caller held
+	// it, and waits forever. bits then has the lock as held, so that a
+	// balanced Lock and Unlock leaves the lock as it was.
+	heldBlocked
+)
+
+// sometimesTaken reports whether only some paths hold a lock of the function itself.
+func (s status) sometimesTaken() bool {
+	return s.took && s.bits&facts.MayIfFree != 0 && s.bits&facts.MustIfFree == 0
 }
 
 // netBits returns the effect that a caller observes.
@@ -114,6 +147,11 @@ func (s status) netBits() facts.EffectBits {
 
 // then returns the status after code with effect e runs in status s.
 func (s status) then(e status) status {
+	sometimes := s.sometimesTaken()
+	if sometimes && e.bits == facts.MayIfHeld {
+		// A possible release, as in a helper that has the condition.
+		return s.join(s.then(status{bits: facts.EffectRelease}))
+	}
 	var out status
 	// Each entry condition selects one half of s. That half tells which
 	// half of e applies: if the lock is surely held now, the "held
@@ -143,10 +181,21 @@ func (s status) then(e status) status {
 	modeDiffers := s.mode != e.mode && s.mode != facts.LockNone && e.mode != facts.LockNone
 	out.mixed = e.mixed || (e.bits&facts.MustIfFree == 0 && (s.mixed || modeDiffers))
 	out.entryHeld = s.entryHeld ||
-		((e.entryHeld || e.bits == facts.EffectRelease) && s.bits&facts.MayIfFree == 0)
-	out.frozen = s.frozen || e.frozen ||
-		(e.bits == facts.EffectAcquire && s.bits&facts.MustIfHeld != 0)
-	if out.frozen {
+		((e.entryHeld || e.bits == facts.EffectRelease && !e.took) && s.bits&facts.MayIfFree == 0)
+	out.ifHeld, out.took = s.ifHeld, s.took || e.took
+	switch {
+	case e.bits == facts.EffectAcquire && s.bits&facts.MustIfHeld != 0:
+		out.took = true
+		if e.mode != facts.LockShared {
+			out.ifHeld = heldBlocked
+		} else if s.ifHeld == heldOccurs {
+			out.ifHeld = heldTwice
+		}
+	case e.bits == facts.EffectRelease && sometimes && s.ifHeld == heldOccurs:
+		out.ifHeld = heldDoubtful
+		out.bits |= facts.MayIfHeld
+	}
+	if out.ifHeld == heldBlocked || out.ifHeld == heldTwice {
 		out.bits |= facts.MustIfHeld | facts.MayIfHeld
 	}
 	if out.bits&facts.MayIfFree == 0 {
@@ -160,6 +209,8 @@ func (s status) then(e status) status {
 	return out
 }
 
+// join returns the status at a point that the paths of s and those of o
+// reach. Each entry condition uses only the paths that occur for it.
 func (s status) join(o status) status {
 	// A path that releases the lock of the caller does not occur if the caller does not hold
 	// it. Only the other path then tells what happens:
@@ -174,17 +225,26 @@ func (s status) join(o status) status {
 	} else if o.entryHeld && !s.entryHeld {
 		o.bits = o.bits&^free | s.bits&free
 	}
-	out := status{
+	// A path that takes the lock of the caller again does not continue if the caller holds it:
+	//
+	//	if !held {
+	//		mu.Lock()
+	//	}
+	//	mu.Unlock()
+	const held = facts.MustIfHeld | facts.MayIfHeld
+	if s.ifHeld > o.ifHeld && s.ifHeld >= heldDoubtful {
+		s.bits = s.bits&^held | o.bits&held
+	} else if o.ifHeld > s.ifHeld && o.ifHeld >= heldDoubtful {
+		o.bits = o.bits&^held | s.bits&held
+	}
+	return status{
 		bits:      s.bits.Join(o.bits),
 		mode:      weakerMode(s.mode, o.mode),
-		frozen:    s.frozen || o.frozen,
+		ifHeld:    min(s.ifHeld, o.ifHeld),
+		took:      s.took || o.took,
 		entryHeld: s.entryHeld && o.entryHeld,
 		mixed:     s.mixed || o.mixed || (s.mode != o.mode && s.mode != facts.LockNone && o.mode != facts.LockNone),
 	}
-	if out.frozen {
-		out.bits |= facts.MustIfHeld | facts.MayIfHeld
-	}
-	return out
 }
 
 // weakerMode returns the weaker of two modes, where LockNone means "no
@@ -349,6 +409,18 @@ func (s *State) MustHeld() LockSet {
 	return out
 }
 
+// sometimesTaken reports whether s, which can be nil, has a lock that only some paths took.
+func (s *State) sometimesTaken() bool {
+	if s != nil {
+		for _, st := range s.locks {
+			if st.sometimesTaken() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Clone returns a copy of s. The locks map is shared copy-on-write and cloned
 // on the first mutation. Effects are immutable and are shared.
 // The empty-map path must not write to s (emptyLockState is shared globally).
@@ -376,7 +448,7 @@ func (s *State) Clone() *State {
 func (s *State) Apply(e Effect, maybe bool) {
 	for _, le := range e.Locks {
 		cur := s.status(le.Lock)
-		next := cur.then(status{bits: le.Bits, mode: le.Mode})
+		next := cur.then(status{bits: le.Bits, mode: le.Mode, took: le.Takes})
 		if maybe {
 			next = cur.join(next)
 		}
@@ -413,7 +485,7 @@ func (s *State) weaken() {
 	s.weak = true
 	for k, st := range old {
 		st.bits &^= must
-		st.frozen = false
+		st.ifHeld, st.took = heldOccurs, false
 		s.set(k, st)
 	}
 }

@@ -161,7 +161,7 @@ func (c *checker) starterRacesByName(s *summary, from *spawn, x, y access) (race
 	if len(y.held)+len(y.around) > 0 {
 		before |= relevant(byLock, x) // the function or its caller releases the lock later
 	}
-	if !known || !knownToo || !c.knowsWaits(s, g) || !g.leaves.has(after) {
+	if !known || !knownToo || x.inLibrary || y.inLibrary || !c.knowsWaits(s, g) || !g.leaves.has(after) {
 		return false, nil
 	}
 	// Can the starter get to y before an event after x?
@@ -189,7 +189,7 @@ func (c *checker) othersRaceByName(s *summary, first *spawn, x access, second *s
 	g, h := *first, *second
 	inG, known := c.instructionsOf(x.steps)
 	inH, knownToo := c.instructionsOf(y.steps)
-	if !known || !knownToo || !c.knowsWaits(s, g) || !c.knowsWaits(s, h) {
+	if !known || !knownToo || x.inLibrary || y.inLibrary || !c.knowsWaits(s, g) || !c.knowsWaits(s, h) {
 		return false, nil
 	}
 	const nameG, nameH = "the goroutine of the first access", "the goroutine of the second access"

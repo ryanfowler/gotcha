@@ -91,6 +91,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 	seenCtx := make(map[ssa.Value]bool)
 	seenCancel := make(map[ssa.Value]bool)
 
+	given := false
 	var visitCtx func(v ssa.Value) bool
 	var visitCancel func(v ssa.Value) bool
 
@@ -203,6 +204,7 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 			return true
 		}
 		seenCancel[v] = true
+		given = given || isGiven(v, root)
 		if v.Referrers() == nil {
 			return false
 		}
@@ -253,7 +255,11 @@ func (c *checker) cancelSignalers(root *ssa.Call) (map[*ssa.Function]bool, bool)
 		return true
 	}
 
-	return users, visitTreeCall(root)
+	ok := visitTreeCall(root)
+	if !given {
+		delete(users, root.Parent())
+	}
+	return users, ok
 }
 
 // visitCell follows loads and closure captures of cell. Stores are allowed

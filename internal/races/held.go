@@ -339,6 +339,14 @@ func setHeld(held *heldLocks, shared *bool, id lockID, exclusive bool) bool {
 	return true
 }
 
+// has reports whether the function holds the lock, or possibly holds it.
+func (h heldLocks) has(id lockID) bool {
+	_, sure := h[id]
+	id.possible = true
+	_, possible := h[id]
+	return sure || possible
+}
+
 // doubtHeld makes a lock that the function holds a possible one.
 func doubtHeld(held *heldLocks, shared *bool, id lockID) bool {
 	exclusive, ok := (*held)[id]

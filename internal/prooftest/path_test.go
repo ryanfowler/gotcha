@@ -3840,6 +3840,61 @@ func count() int {
 	return n
 }
 `},
+	// The deferred calls run in the reverse order of their statements.
+	{name: "signalbeforewrite", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count() }
+
+func count() {
+	var wg sync.WaitGroup
+	n := 0
+	wg.Add(1)
+	go func() {
+		defer func() { n++ }()
+		defer wg.Done()
+	}()
+	wg.Wait()
+	fmt.Println(n)
+	time.Sleep(10 * time.Millisecond)
+}
+`},
+	{name: "signalafterwrite", code: `
+func demo() { count() }
+
+func count() {
+	var wg sync.WaitGroup
+	n := 0
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() { n++ }()
+	}()
+	wg.Wait()
+	fmt.Println(n)
+	time.Sleep(10 * time.Millisecond)
+}
+`},
+	{name: "waitafterread", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() {
+	done := make(chan struct{})
+	n := 0
+	defer func() { <-done }()
+	defer func() { fmt.Println(n) }()
+	go func() { n++; close(done) }()
+}
+`},
+	{name: "waitbeforeread", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() {
+	done := make(chan struct{})
+	n := 0
+	defer func() { fmt.Println(n) }()
+	defer func() { <-done }()
+	go func() { n++; close(done) }()
+}
+`},
 	{name: "othermode", rule: report.RuleGoroutineRace, code: `
 type options struct{ async bool }
 
@@ -3898,6 +3953,62 @@ func count(o *options) {
 }
 `},
 
+	{name: "unlockforcaller", code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { s := &store{}; s.step(false); s.work(true); s.work(false) }
+
+func (s *store) step(held bool) {
+	if !held {
+		s.mu.Lock()
+		s.n++
+		s.mu.Unlock()
+	} else {
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) work(early bool) {
+	s.mu.Lock()
+	if early {
+		s.mu.Unlock()
+		return
+	}
+	s.step(true)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
+	{name: "unlockown", rule: report.RuleSelfDeadlock, shows: "deadlock", unproven: true, code: `
+type store struct {
+	mu sync.Mutex
+	n  int
+}
+
+func demo() { s := &store{}; s.step(false); s.work() }
+
+func (s *store) step(held bool) {
+	if !held {
+		s.mu.Lock()
+	}
+	s.n++
+	if !held {
+		s.mu.Unlock()
+	}
+}
+
+func (s *store) work() {
+	s.mu.Lock()
+	s.step(true)
+	s.mu.Lock()
+	s.n++
+	s.mu.Unlock()
+}
+`},
 	{name: "unlockerror", rule: report.RuleMissingUnlock, shows: "deadlock", code: `
 type store struct {
 	mu   sync.Mutex
@@ -4218,7 +4329,7 @@ func (s *store) remove(mode string) {
 }
 `},
 	// The helper releases the lock of its caller.
-	{name: "lockreleased", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleased", code: `
 type store struct {
 	mu sync.Mutex
 	n  int
@@ -4243,7 +4354,7 @@ func (s *store) remove(name string) {
 	s.mu.Unlock()
 }
 `},
-	{name: "lockreleasedearly", rule: report.RuleSelfDeadlock, code: `
+	{name: "lockreleasedearly", code: `
 type store struct {
 	mu sync.Mutex
 	n  int

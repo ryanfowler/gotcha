@@ -447,3 +447,50 @@ func TestDeferredUnknownRelease(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusJoinOrder checks that the order of the joins does not change the result, for each status that a short function can have.
+func TestStatusJoinOrder(t *testing.T) {
+	effects := []status{
+		{bits: facts.EffectAcquire, mode: facts.LockExclusive},
+		{bits: facts.EffectAcquire, mode: facts.LockShared},
+		{bits: facts.EffectRelease},
+		{bits: facts.EffectRelease, took: true},
+		{bits: facts.MayIfHeld},
+	}
+	all := []status{{bits: facts.EffectIdentity}}
+	seen := map[status]bool{all[0]: true}
+	add := func(s status) {
+		if !seen[s] {
+			seen[s] = true
+			all = append(all, s)
+		}
+	}
+	for i := 0; i < len(all); i++ {
+		for _, e := range effects {
+			add(all[i].then(e))
+		}
+		for j := range i {
+			add(all[i].join(all[j]))
+		}
+	}
+	for _, a := range all {
+		if a.join(a) != a {
+			t.Fatalf("%+v: the join with itself is %+v", a, a.join(a))
+		}
+		for _, b := range all {
+			ab := a.join(b)
+			if ab != b.join(a) {
+				t.Fatalf("%+v and %+v: the order changes the join", a, b)
+			}
+			if ab.join(b) != ab {
+				t.Fatalf("%+v and %+v: a second join changes the result", a, b)
+			}
+			for _, c := range all {
+				if ab.join(c) != a.join(b.join(c)) {
+					t.Fatalf("%+v, %+v, and %+v: %+v is not %+v", a, b, c, ab.join(c), a.join(b.join(c)))
+				}
+			}
+		}
+	}
+	t.Logf("%d statuses", len(all))
+}
