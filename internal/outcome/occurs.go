@@ -137,6 +137,8 @@ type sources struct {
 	ofLength bool
 	// text is the text that outside looks for, eachText, or nil; see text.go.
 	text *string
+	// reach has the numbers that the value of outside surely can be, or nil for each number of its type; see reachOf.
+	reach *interval
 }
 
 // stack has the calls through which the search came to the function fn. The parameters of fn then have the values of the call. The same calls
@@ -456,13 +458,62 @@ func (r *Results) integerOf(t *types.Basic) integerType {
 	return integerType{8 * int(r.pass.TypesSizes.Sizeof(t)), t.Info()&types.IsUnsigned != 0}
 }
 
-// limits returns the lowest number of the type, and the first one that is too large for it.
-func (t integerType) limits() (low, end constant.Value) {
+// limits returns the numbers of the type.
+func (t integerType) limits() interval {
 	if t.unsigned {
-		return constant.MakeInt64(0), powerOfTwo(t.bits)
+		return interval{constant.MakeInt64(0), powerOfTwo(t.bits)}
 	}
-	end = powerOfTwo(t.bits - 1)
-	return constant.UnaryOp(token.SUB, end, 0), end
+	end := powerOfTwo(t.bits - 1)
+	return interval{constant.UnaryOp(token.SUB, end, 0), end}
+}
+
+// interval has the integers from low up to end, but not end itself.
+type interval struct{ low, end constant.Value }
+
+// and returns the numbers that are in both intervals. o can be nil for each number.
+func (i interval) and(o *interval) *interval {
+	if o != nil {
+		if constant.Compare(o.low, token.GTR, i.low) {
+			i.low = o.low
+		}
+		if constant.Compare(o.end, token.LSS, i.end) {
+			i.end = o.end
+		}
+	}
+	return &i
+}
+
+// converted returns numbers that a conversion of the numbers in i to the type t surely can give.
+func (i interval) converted(t integerType) interval {
+	if constant.Compare(constant.BinaryOp(i.end, token.SUB, i.low), token.GEQ, powerOfTwo(t.bits)) {
+		return t.limits() // the conversion gives each number
+	}
+	return *i.and(new(t.limits())) // these keep their value
+}
+
+// tests returns the tests for a number in i.
+func (i interval) tests() []test {
+	return []test{{op: token.GEQ, value: i.low}, {op: token.LSS, value: i.end}}
+}
+
+// limitsFor returns the tests for a number o for which some x in i fulfills x op o. There is no test if each o has such an x.
+func (i interval) limitsFor(op token.Token) []test {
+	atLeast, below := i.tests()[0], i.tests()[1]
+	switch op {
+	case token.LSS:
+		atLeast.op = token.GTR
+		return []test{atLeast}
+	case token.LEQ:
+		return []test{atLeast}
+	case token.GTR:
+		below.value = constant.BinaryOp(i.end, token.SUB, constant.MakeInt64(1))
+		return []test{below}
+	case token.GEQ:
+		return []test{below}
+	case token.EQL:
+		return i.tests()
+	}
+	return nil
 }
 
 func powerOfTwo(n int) constant.Value {
@@ -478,13 +529,12 @@ type beyond struct {
 
 // beyond returns the numbers of from that the type does not have.
 func (to integerType) beyond(from integerType) (parts []beyond) {
-	low, end := to.limits()
-	fromLow, fromEnd := from.limits()
-	if constant.Compare(fromEnd, token.GTR, end) {
-		parts = append(parts, beyond{test{op: token.GEQ, value: end}, constant.UnaryOp(token.SUB, powerOfTwo(to.bits), 0)})
+	all, given := to.limits(), from.limits()
+	if constant.Compare(given.end, token.GTR, all.end) {
+		parts = append(parts, beyond{test{op: token.GEQ, value: all.end}, constant.UnaryOp(token.SUB, powerOfTwo(to.bits), 0)})
 	}
-	if constant.Compare(fromLow, token.LSS, low) {
-		parts = append(parts, beyond{test{op: token.LSS, value: low}, powerOfTwo(to.bits)})
+	if constant.Compare(given.low, token.LSS, all.low) {
+		parts = append(parts, beyond{test{op: token.LSS, value: all.low}, powerOfTwo(to.bits)})
 	}
 	return parts
 }
@@ -496,9 +546,13 @@ func (s *sources) converted(x *ssa.Convert, from, to integerType, want []test) s
 	if len(parts) == 0 {
 		return s.value(x.X, want)
 	}
-	if from.bits >= to.bits && s.outside(x.X) {
-		return anyOf(x.Type(), want)
+	before := s.needs
+	if reach, ok := s.reachOf(x); ok {
+		if found := anyIn(reach, x.Type(), want); found.can == Possible {
+			return found
+		}
 	}
+	s.needs = before
 	kept := slices.Clone(want)
 	for _, part := range parts {
 		kept = append(kept, oppositeTest(part.is))
@@ -529,10 +583,7 @@ func (s *sources) converted(x *ssa.Convert, from, to integerType, want []test) s
 
 // oppositeTest returns the test for the numbers that do not fulfill t, which is a test for one end of a range.
 func oppositeTest(t test) test {
-	if t.op == token.LSS {
-		return test{op: token.GEQ, value: t.value}
-	}
-	return test{op: token.LSS, value: t.value}
+	return test{op: oppositeOp(t.op), value: t.value}
 }
 
 // fits tells if the constant value fulfills the tests.
@@ -645,6 +696,14 @@ func anyOf(t types.Type, want []test) source {
 		return give(Unclear)
 	}
 	return give(Possible)
+}
+
+// anyIn is anyOf for a number in reach, or for each value of the type if reach is nil.
+func anyIn(reach *interval, t types.Type, want []test) source {
+	if reach != nil {
+		want = append(slices.Clone(want), reach.tests()...)
+	}
+	return anyOf(t, want)
 }
 
 // numbersFor returns the numbers x for which x op n is true.
@@ -884,18 +943,98 @@ func (s *sources) comparison(x *ssa.BinOp, holds bool) source {
 	if v, want, ok := testOf(x, holds); ok {
 		return s.value(v, want)
 	}
-	if isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || !s.areFree(x.X, x.Y) {
+	if isError(x.X.Type()) || !isEqualToItself(x.X.Type()) || !s.areSeparateData(x.X, x.Y) {
 		return give(Unclear)
 	}
-	return give(Possible)
+	op := x.Op
+	if !holds {
+		op = oppositeOp(op)
+	}
+	if found := s.against(x.X, op, x.Y); found.can == Possible {
+		return found
+	}
+	return s.against(x.Y, mirroredOp(op), x.X)
+}
+
+// against tells if the value v from outside can have the relation op to other, a value that does not depend on v. The limits of v are
+// possibly too low or too high for other:
+//
+//	if int(b) > limit { // never, if limit is 255 and b is a byte
+//	if u < limit {      // never, if limit is 0 and u has no sign
+func (s *sources) against(v ssa.Value, op token.Token, other ssa.Value) source {
+	before := s.needs
+	var reach *interval
+	if !s.withText(eachText, func() (ok bool) { reach, ok = s.reachOf(v); return ok }) {
+		return give(Unclear)
+	}
+	var want []test
+	if basic, isBasic := v.Type().Underlying().(*types.Basic); isBasic && basic.Info()&types.IsInteger != 0 {
+		all := s.r.integerOf(basic).limits()
+		for _, t := range all.and(reach).limitsFor(op) {
+			if !slices.ContainsFunc(all.tests(), func(known test) bool {
+				return known.op == t.op && constant.Compare(known.value, token.EQL, t.value)
+			}) {
+				want = append(want, t)
+			}
+		}
+	} else if op == token.LSS && isString(v.Type()) {
+		want = []test{{op: token.NEQ, value: constant.MakeString("")}}
+	}
+	if len(want) == 0 {
+		return give(Possible)
+	}
+	found := s.value(other, want)
+	if found.can != Possible {
+		s.needs = before
+		return give(Unclear)
+	}
+	return found
 }
 
 // areFree reports whether a and b can be equal, or different in each way: something outside of the package selects one of them, and the code
 // does not calculate it from the same data as the other one.
 func (s *sources) areFree(a, b ssa.Value) bool {
-	depends := share(s.rootsOf(a, s.calls, true), s.rootsOf(b, s.calls, true))
-	return !depends && !isUsedBefore(a) && !isUsedBefore(b) && !sameExpression(a, b) && !share(tuplesOf(a), tuplesOf(b)) &&
-		s.withText(eachText, func() bool { return s.outside(a) || s.outside(b) })
+	return s.areSeparateData(a, b) && s.withText(eachText, func() bool { return s.outside(a) || s.outside(b) })
+}
+
+// areSeparateData reports whether the code does not calculate a and b from the same data.
+func (s *sources) areSeparateData(a, b ssa.Value) bool {
+	return !share(s.rootsOf(a, s.calls, true), s.rootsOf(b, s.calls, true)) && !isUsedBefore(a) && !isUsedBefore(b) && !sameExpression(a, b) &&
+		!share(tuplesOf(a), tuplesOf(b))
+}
+
+// mirroredOp returns the operator for which b op a is the same as a with the operator op before b.
+func mirroredOp(op token.Token) token.Token {
+	switch op {
+	case token.LSS:
+		return token.GTR
+	case token.LEQ:
+		return token.GEQ
+	case token.GTR:
+		return token.LSS
+	case token.GEQ:
+		return token.LEQ
+	}
+	return op
+}
+
+// oppositeOp returns the operator of a comparison that is true if the one with op is false.
+func oppositeOp(op token.Token) token.Token {
+	switch op {
+	case token.EQL:
+		return token.NEQ
+	case token.NEQ:
+		return token.EQL
+	case token.LSS:
+		return token.GEQ
+	case token.LEQ:
+		return token.GTR
+	case token.GTR:
+		return token.LEQ
+	case token.GEQ:
+		return token.LSS
+	}
+	return op
 }
 
 // testOf returns the value that cond compares with a constant, and the only test for which cond has the given result. A bool is equal to a
@@ -908,37 +1047,14 @@ func testOf(cond ssa.Value, holds bool) (v ssa.Value, want []test, ok bool) {
 	}
 	value, limit, op := x.X, x.Y, x.Op
 	if _, isConst := value.(*ssa.Const); isConst {
-		value, limit = limit, value
-		switch op {
-		case token.LSS:
-			op = token.GTR
-		case token.LEQ:
-			op = token.GEQ
-		case token.GTR:
-			op = token.LSS
-		case token.GEQ:
-			op = token.LEQ
-		}
+		value, limit, op = limit, value, mirroredOp(op)
 	}
 	k, ok := limit.(*ssa.Const)
 	if !ok {
 		return nil, nil, false
 	}
 	if !holds {
-		switch op {
-		case token.EQL:
-			op = token.NEQ
-		case token.NEQ:
-			op = token.EQL
-		case token.LSS:
-			op = token.GEQ
-		case token.LEQ:
-			op = token.GTR
-		case token.GTR:
-			op = token.LEQ
-		case token.GEQ:
-			op = token.LSS
-		}
+		op = oppositeOp(op)
 	}
 	switch op {
 	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -1421,13 +1537,11 @@ func (s *sources) result(call *ssa.Call, index int, want []test) source {
 	if !isError(t) && inputs.HasSSAFunc(callee) && slices.ContainsFunc(want, func(t test) bool { return t.value == nil }) {
 		return give(Unclear) // flag.Int never gives nil, and os.ReadFile does this only with an error
 	}
-	if !s.outsideCall(call, index, make(map[ssa.Value]bool)) || !s.from(call) {
+	reach, ok := s.reachOfCall(call, index)
+	if !ok {
 		return give(Unclear)
 	}
-	if parsesNumber(call) && index == 0 {
-		return ofSize(call, t, want)
-	}
-	return anyOf(t, want)
+	return anyIn(reach, t, want)
 }
 
 // parsesNumber reports whether the call gives a number from a text. Each number is then possible without an error.
@@ -1435,24 +1549,21 @@ func parsesNumber(call *ssa.Call) bool {
 	return engine.SSAFuncIs(call.Call.StaticCallee(), "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint")
 }
 
-// ofSize is anyOf for the result of a function such as strconv.ParseInt. Its last argument is the size of the number in bits.
-func ofSize(call *ssa.Call, t types.Type, want []test) source {
-	if args := call.Call.Args; len(args) == 3 {
-		size, ok := args[2].(*ssa.Const)
-		if !ok {
-			return give(Unclear)
-		}
-		if bits := size.Int64(); bits > 0 && bits < 64 {
-			nums := numbers{{0, 1<<bits - 1}}
-			if !isUnsigned(t) {
-				nums = numbers{{-1 << (bits - 1), 1<<(bits-1) - 1}}
-			}
-			if !hasNumber(nums, want) {
-				return give(Unclear)
-			}
-		}
+// sizeOf returns the numbers that a function such as strconv.ParseInt can give. Its last argument is their size in bits. numbers is nil
+// for each number of the type.
+func sizeOf(call *ssa.Call) (numbers *interval, ok bool) {
+	args := call.Call.Args
+	if len(args) < 3 {
+		return nil, true
 	}
-	return anyOf(t, want)
+	size, ok := args[2].(*ssa.Const)
+	if !ok {
+		return nil, false
+	}
+	if bits := size.Int64(); bits > 0 && bits < 64 {
+		numbers = new(integerType{int(bits), engine.SSAFuncIs(call.Call.StaticCallee(), "strconv.ParseUint")}.limits())
+	}
+	return numbers, true
 }
 
 // siblings returns what the way knows about the other results of the call.
@@ -1945,14 +2056,35 @@ func (s *sources) fitsOthers(ret *ssa.Return, others []sibling, index int, want 
 	})
 }
 
-// outside reports whether something outside of the package selects v, so that v can be each value of its type.
+// outside reports whether something outside of the package selects v. Then v can be each value of its type, but an integer possibly only some
+// of them; see reachOf.
 func (s *sources) outside(v ssa.Value) bool {
-	needs := s.needs
-	if s.wide(v, make(map[ssa.Value]bool)) {
-		return true
+	_, ok := s.reachOf(v)
+	return ok
+}
+
+// reachOf is outside, and tells which numbers v surely can be. reach is nil for each value of the type of v:
+//
+//	int(b)  // 0 to 255 for a byte b
+//	len(s)  // not a negative number
+func (s *sources) reachOf(v ssa.Value) (reach *interval, ok bool) {
+	return s.reached(func() bool { return s.wide(v, make(map[ssa.Value]bool)) })
+}
+
+// reachOfCall is reachOf for a result of a call of a function of another package.
+func (s *sources) reachOfCall(call *ssa.Call, index int) (reach *interval, ok bool) {
+	return s.reached(func() bool { return s.outsideCall(call, index, make(map[ssa.Value]bool)) && s.from(call) })
+}
+
+// reached returns the result of isWide, and the limits that it found.
+func (s *sources) reached(isWide func() bool) (reach *interval, ok bool) {
+	needs, before := s.needs, s.reach
+	s.reach = nil
+	if ok = isWide(); !ok {
+		s.needs = needs
 	}
-	s.needs = needs
-	return false
+	reach, s.reach = s.reach, before
+	return reach, ok
 }
 
 // from notes that at gets data from outside.
@@ -2000,10 +2132,25 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return is(x.X)
 	case *ssa.Convert:
 		// float64(n) is never 0.5, and string(r) is never "ab".
-		return (isInteger(x.Type()) || !isInteger(x.X.Type())) && is(x.X)
+		if !isInteger(x.Type()) || !isInteger(x.X.Type()) {
+			return !isInteger(x.X.Type()) && is(x.X)
+		}
+		reach, ok := s.reached(func() bool { return is(x.X) })
+		if !ok {
+			return false
+		}
+		from, to := s.r.integerOf(x.X.Type().Underlying().(*types.Basic)), s.r.integerOf(x.Type().Underlying().(*types.Basic))
+		if reach != nil || from.bits < to.bits {
+			s.reach = new(from.limits().and(reach).converted(to)).and(s.reach)
+		}
+		return true
 	case *ssa.Slice:
 		if s.ofLength && x.High == nil && isArray(engine.Deref(x.X.Type())) {
 			return false // the elements can have any value, but not the length
+		}
+		if s.ofLength && x.High != nil && !isCharacters(x.X.Type()) { // partOf knows the length of a text
+			reach, ok := s.reached(func() bool { return is(x.High) })
+			return ok && reach == nil && x.Low == nil && is(x.X)
 		}
 		return s.partOf(x, is)
 	case *ssa.TypeAssert:
@@ -2025,7 +2172,16 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok {
-			return builtin.Name() == "len" && s.aboutLength(func() bool { return is(x.Call.Args[0]) })
+			list := x.Call.Args[0]
+			if builtin.Name() != "len" || !s.aboutLength(func() bool { return is(list) }) {
+				return false
+			}
+			least := int64(0)
+			if splits(list) || isArguments(list) {
+				least = 1 // see length
+			}
+			s.reach = interval{constant.MakeInt64(least), s.r.integerOf(types.Typ[types.Int]).limits().end}.and(s.reach)
+			return true
 		}
 		if own := s.calleesOf(x); len(own) > 0 {
 			return s.wideResult(x, own, 0, seen)
@@ -2189,7 +2345,16 @@ func (s *sources) outsideCall(call *ssa.Call, index int, seen map[ssa.Value]bool
 	switch callee := call.Call.StaticCallee(); {
 	case inputs.HasSSAFunc(callee):
 		return true
-	case parsesNumber(call) || nameOf(callee) == "strconv.ParseBool":
+	case parsesNumber(call):
+		numbers, ok := sizeOf(call)
+		if !ok || !s.wide(call.Call.Args[0], seen) {
+			return false
+		}
+		if numbers != nil {
+			s.reach = numbers.and(s.reach)
+		}
+		return true
+	case nameOf(callee) == "strconv.ParseBool":
 		return s.wide(call.Call.Args[0], seen)
 	case call.Call.IsInvoke() && engine.TypeIs(call.Call.Value.Type(), "context.Context"):
 		return s.wide(call.Call.Value, seen)
