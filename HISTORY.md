@@ -3241,6 +3241,19 @@ Accepted limits:
 - A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
 - The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
 
+## Helpers with TryLock: no correction
+
+Small programs with `TryLock` showed two gaps. No real code in the module cache and the local projects (13,858 files with locks) has a wrong or
+missed finding because of them, so there is no correction.
+
+- Wrong `likely` finding of `self-deadlock` or `missing-unlock`: a helper such as `tryStep(held bool)` takes the lock only if the caller does not hold
+  it, returns early if this fails, and releases the lock in both cases. The cause is the early return, and not `TryLock`. One real function has this
+  form, `deleteObject` in Dominator, without `TryLock`. Its package gives the address of the lock to other code, so it has no lock finding.
+- `deleteObject` has a real bug that gotcha misses for a different reason: after `if !haveLock { mu.Lock() }`, one return does not release the lock. A
+  small copy deadlocks at the second call. `missing-unlock` examines only a lock that is surely held at the return, and here the lock depends on a parameter.
+- Missed `self-deadlock`: a helper gives the result of `TryLock` to its caller, which then locks again. The fact `LockEffect.Result` tells this, but
+  the lock state of `locks` does not use it. The real callers in gvisor and franz-go that we read release the lock correctly.
+
 ## Numbers from outside and checks of addresses
 
 Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
