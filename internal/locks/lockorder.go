@@ -155,7 +155,7 @@ func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 func (ds *deadlockState) reportInversion(orders, opposite []*lockOrder) bool {
 	for _, a := range orders {
 		for _, b := range opposite {
-			if !canBlockEachOther(ds.r.sched, a, b) {
+			if !canBlockEachOther(ds.r.sched, a, b) || ds.takeTurns(a, b) {
 				continue
 			}
 			by := b.by()

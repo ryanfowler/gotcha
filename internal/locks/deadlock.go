@@ -26,8 +26,9 @@ type deadlockState struct {
 	reassignedPtrGlobal map[*ssa.Global]bool     // pointer globals stored to anywhere in the package
 	onceFuncs           map[*ssa.Function]bool   // functions/methods passed to sync.Once.Do / OnceFunc / OnceValue / OnceValues
 	nestedFuncs         map[*ssa.Function][]*lockset.FuncInfo
-	sharedLocks         map[string]bool    // see heldAssumption
-	reported            map[token.Pos]bool // separate from r.reported so field findings do not hide deadlock findings
+	sharedLocks         map[string]bool      // see heldAssumption
+	turns               map[*types.Var]*turn // see turnOf
+	reported            map[token.Pos]bool   // separate from r.reported so field findings do not hide deadlock findings
 }
 
 func (r *runner) checkDeadlocks() {

@@ -111,7 +111,7 @@ func (ds *deadlockState) blockingOrders(byPair map[lockPair][]*lockOrder, locks 
 			return nil
 		}
 		if i > 0 && !canWaitFor(sched, chosen[i-1], o) || i == len(locks)-1 && !canWaitFor(sched, o, chosen[0]) ||
-			slices.ContainsFunc(chosen, func(other *lockOrder) bool { return !canRunTogether(sched, o, other) }) {
+			slices.ContainsFunc(chosen, func(other *lockOrder) bool { return !canRunTogether(sched, o, other) || ds.takeTurns(o, other) }) {
 			continue
 		}
 		if all := ds.blockingOrders(byPair, locks, append(chosen[:i:i], o), steps); all != nil {
