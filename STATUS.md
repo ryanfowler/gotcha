@@ -1,6 +1,6 @@
 # Status and next tasks
 
-Date: 2026-12-31.
+Date: 2027-01-01.
 
 The current goal is to report less correct code on new projects. The limit for a default
 rule is 10% wrong findings on new projects.
@@ -8,16 +8,16 @@ rule is 10% wrong findings on new projects.
 ## Summary
 
 - **In a usual new project, about 5% to 15% of the default findings are wrong.** This is an estimate.
-  In the last test, on 120 projects that no earlier version had seen, 2.4% were wrong. One project
-  has 40% of these findings. If each project counts with at most 5 findings for each rule, 7.5% are
-  wrong. The test of 2026-12-29 had 21.7%. See
+  In the last test, on 192 projects that no correction used, 10.1% of the judged findings were wrong.
+  The tests before had 7.5% and 21.7%. See
   [Default findings on new projects](#default-findings-on-new-projects).
 - In the reviewed projects, 7 of 307 default findings (2%) are in correct code. These
   projects were used to correct gotcha. Thus this figure shows only that known errors do
   not come back. It says nothing about new code.
-- **A `proven` finding is reliable:** 2 of 145 (1.4%) are wrong on these 120 projects. Of the `likely`
-  findings, 8% are wrong there, and 28% in the test of 2026-12-29. They stay visible by default for now,
-  by a decision of the user.
+- **Most `proven` findings are correct, but not all:** in the last two tests, 6 of 87 (6.9%) and 2 of 145
+  (1.4%) were wrong. Each is a bug, and the causes of all 8 are corrected. Of the `likely` findings,
+  11% were wrong in the last test, 8% in the one before, and 28% in the test of 2026-12-29. They stay
+  visible by default for now, by a decision of the user.
 - gotcha misses most races in code that it was not developed on. It finds 16 of
   the 75 benchmark races outside the development set (21%).
 - The table of rules in [docs/rules.md](docs/rules.md) shows which rules run by default. A default
@@ -39,6 +39,9 @@ rule is 10% wrong findings on new projects.
 | Last independent measurement, benchmark rules (f4f129a6) | 12 of 57 |
 | The same races as a development set, default rules (5e6b1e4a) | 7 of 57 |
 | The same races as a development set, benchmark rules (b062a84e) | 12 of 57 |
+| **Default findings on 192 new projects (158b61b9 with #651), judged and wrong** | **31 of 307 (10.1%, 6.4% to 14.7%)** |
+| The same projects, `likely` findings that are wrong | 25 of 220 (11.4%, 7.2% to 16.4%) |
+| The same projects, `proven` findings that are wrong | 6 of 87 (6.9%, 1.5% to 14.3%); now 0 of the same 6 |
 | **Default findings on 120 new projects (6779378c), wrong** | **2.4% (0.9% to 7.6%)** |
 | The same, at most 5 findings for each project and rule | **7.5% (4.2% to 11.4%)** |
 | The same projects, `likely` findings that are wrong | 7.6% (4.3% to 12.7%) |
@@ -103,6 +106,33 @@ give it for all default rules together.
 
 ### Default findings on new projects
 
+### The test on 192 projects
+
+On 2026-12-31, 400 new repositories were divided into two halves. The open half showed the causes of wrong
+findings. Seven corrections (#650 to #656) came from it. Nobody read the closed half before these were
+complete. It has 192 projects with a report. Two readers then judged 307 of its findings, one reader for
+each finding, with at most 3 findings of one project and rule and at most 20 of one rule.
+
+| | Judged | Wrong | Wrong, with weights |
+| --- | --- | --- | --- |
+| All | 307 | **10.1% (6.4% to 14.7%)** | 8.9% |
+| `likely` | 220 | 11.4% (7.2% to 16.4%) | 10.4% |
+| `proven` | 87 | 6.9% (1.5% to 14.3%) | 6.3% |
+
+182 of the 307 findings are real, and 94 are real without a practical effect.
+
+- **The corrections did not help on new projects.** They removed about 30 wrong findings in the open half and
+  in older projects, but only 1 of the 584 findings of the closed half.
+- **The 6 wrong proofs have four causes**, and all are corrected (#658, #659, #661). A new scan of the same
+  projects still gives none of them as `proven`: 3 are gone, and 3 are `likely`. No finding with the verdict
+  "real" is gone, and one is `likely` now. There is one new `proven` finding, and it is real. This does not
+  show the rate on new code.
+- No rule should hide its `likely` findings because of this test. In `index-past-check` and `spin-after-done`,
+  about half of the judged `likely` findings of all tests are wrong. In each other rule with at least 8 judged
+  findings, this would hide more correct findings than wrong ones.
+
+These projects are now known too.
+
 ### The test of 2026-12-31
 
 Version 6779378c ran with the default rules on 120 new projects: 95 applications and 25 libraries. The
@@ -129,7 +159,7 @@ These numbers have limits:
 - A test on 150 other new projects on 2026-12-30 had 17.2% (11% to 26%).
 
 The rate thus depends much on the group of projects. For a usual new project, use **5% to 15%**. This
-is an estimate from the three tests, and not a calculated interval. All these projects are now known.
+is an estimate from the four tests, and not a calculated interval. All these projects are now known.
 
 ### The test of 2026-12-29
 
@@ -496,16 +526,11 @@ Do the tasks in this order.
 
 ### 0. Report less correct code on new projects
 
-These are the most frequent causes of the 109 wrong findings on new projects. The number in
-parentheses is the number of findings.
+The frequent causes of wrong findings are corrected. The other ones are almost all different, and a correction
+from one case helps almost no new project. Thus do not do one more round of such corrections.
 
-- A call cannot fail with these arguments (21).
-- No code calls the function (17). This also causes 8 of the 10 wrong `proven` findings.
-- The called function excludes the value (15).
-- No second run exists at the same time (13).
-
-First, remove these findings by logic. Later, a default run reports the `likely` findings only
-of the rules that pass on new projects.
+- Correct each wrong `proven` finding. It is a bug, also if it is the only one of its kind.
+- To measure a later version, use new projects. All projects of the four tests are known.
 
 ### 1. Find more `guard` races
 

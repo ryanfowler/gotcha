@@ -2555,7 +2555,7 @@ tests use, and one of them was a wrong proof. Now the file must also be able to 
 - A file can call a method through an interface without an import. The code that converts the value to the interface then names the method. The search for
   methods without a call still uses the names in all files. The search for reflection has its own condition; see above.
 - gotcha does not know the imports between the modules of a program. If there is more than one module, each name counts, as before.
-- In the projects with judged findings, 4 findings in 1 project go away, 2 of them proven. All are in code that only tests use. The ledger lost 1 wrong
+- In the projects with judged findings, 5 findings in 2 projects go away, 2 of them proven. All are in code that only tests use. The ledger lost 1 wrong
   finding of an opt-in rule in tailscale.
 
 Known gap: a library can also have a command, for example a program that shows its use. A finding in a function that this command does not use goes away
@@ -2760,6 +2760,8 @@ the variable existed, but this rule did not use it. `use-after-error` and `use-b
   panic, if the code shows the panic. The first version asked only if the function can return, and lost these findings.
 - `use-before-error-check` asked this too, so it now also finds the use if the code panics because of the error.
 - A method such as `Fatal` of an interface is no sure end of the process, because `testing.TB` ends only the goroutine.
+- Known gap: a function runs a callback and then ends the process. If one callback in the package panics, gotcha thinks that each call of this
+  function can panic. `use-before-error-check` can then have a wrong finding. No scanned project has this.
 - Accepted limit: an unknown method of an interface, an exported function variable, or an implicit panic (an index, a nil pointer) before the exit
   does not keep the finding, because the code does not show the panic.
 
@@ -2999,6 +3001,19 @@ Known gaps:
   hides only the 3 wrong findings.
 - An address that the program first saves in a database, and `u.Host = host + ":8080"` with `u.String()`.
 - A list of forbidden texts, as in `!strings.Contains(link, "evil.example")`, makes the rule silent, although it does not limit the host.
+
+## Corrections from single cases do not help new projects
+
+On 2026-12-31, a plan for fewer wrong findings took one rule after the other, on 400 new repositories. The open half had 407 judged findings, and
+66 were wrong (16 %). Seven corrections (#650 to #656) each removed some of them, and no finding with the verdict "real". In the closed half, which
+nobody had read, they removed 1 of 584 findings. The two benchmarks of missed bugs had the same result: rules made from single cases found
+nothing new in their closed halves.
+
+These causes of wrong findings stay, because the plan did not permit a correction. It needed at least 2 wrong findings in 2 projects:
+
+- A program starts a goroutine or opens a file under a condition, and stops or closes it under the same condition (3 findings, all in LexicMap).
+- A loop over rows of a pgx transaction stops early because of an error, and the `Commit` of the caller then fails too. The finding is `likely`.
+- Single cases: a value that was encoded as JSON and is decoded again, and a listener that a nested function literal closes.
 
 ## Ideas that a measurement rejected
 
