@@ -713,9 +713,12 @@ func (s *sources) startsLoop(p *relations, branch *ssa.If, iteration int, passed
 
 // neverStarts returns the step to the first iteration of the loop with the branch, and reports whether no run takes it.
 func (s *sources) neverStarts(p *relations, branch *ssa.If) (step int, never bool) {
-	step, isLoop := s.r.loopStep(branch)
-	if !isLoop && branch.Block().Succs[0].Comment != "rangeint.body" {
-		return 0, false
+	// A range statement that always leaves in its first iteration has no way back to its condition, thus loopStep does not know it.
+	if _, list := iterationOf(branch.Cond); list == nil && branch.Block().Succs[0].Comment != "rangeint.body" {
+		isLoop := false
+		if step, isLoop = s.r.loopStep(branch); !isLoop {
+			return 0, false
+		}
 	}
 	starts := s.startsLoop(p, branch, step, "")
 	return step, starts == Impossible

@@ -48,7 +48,206 @@ func emptyLoopCases() []pathCase {
 		}
 		cases = append(cases, tc)
 	}
-	return cases
+	return append(cases, leavingLoops...)
+}
+
+// leavingLoops have a loop that always leaves in its first iteration.
+var leavingLoops = []pathCase{
+	{name: "leavinglooplist", rule: report.RuleResourceLeak, code: `
+func demo() { work(nil) }
+
+func work(l []string) error {
+	for range l {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavinglooplistreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work([]string{"a"}) }
+
+func work(l []string) error {
+	for range l {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavinglooplistoneofmany", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(nil); work([]string{"a"}) }
+
+func work(l []string) error {
+	for range l {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavingloopmap", rule: report.RuleResourceLeak, code: `
+func demo() { work(nil) }
+
+func work(m map[string]int) error {
+	for range m {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavingloopmapreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(map[string]int{"a": 1}) }
+
+func work(m map[string]int) error {
+	for range m {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavingloopcount", rule: report.RuleResourceLeak, code: `
+func demo() { work(0) }
+
+func work(n int) error {
+	for range n {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavingloopcountreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(1) }
+
+func work(n int) error {
+	for range n {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}
+	return nil
+}
+`},
+	{name: "leavingloopouterlist", rule: report.RuleResourceLeak, code: `
+func demo() { work(nil) }
+
+func work(l []string) error {
+	for i := 0; i < 3; i++ { for range l {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
+	{name: "leavingloopouterlistreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work([]string{"a"}) }
+
+func work(l []string) error {
+	for i := 0; i < 3; i++ { for range l {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
+	{name: "leavingloopoutermap", rule: report.RuleResourceLeak, code: `
+func demo() { work(nil) }
+
+func work(m map[string]int) error {
+	for i := 0; i < 3; i++ { for range m {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
+	{name: "leavingloopoutermapreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(map[string]int{"a": 1}) }
+
+func work(m map[string]int) error {
+	for i := 0; i < 3; i++ { for range m {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
+	{name: "leavingloopoutercount", rule: report.RuleResourceLeak, code: `
+func demo() { work(0) }
+
+func work(n int) error {
+	for i := 0; i < 3; i++ { for range n {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
+	{name: "leavingloopoutercountreal", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { work(1) }
+
+func work(n int) error {
+	for i := 0; i < 3; i++ { for range n {
+		f, err := os.Open(".")
+		if err != nil {
+			return err
+		}
+		_ = f
+		return nil
+	}}
+	return nil
+}
+`},
 }
 
 var emptyLoops = []emptyLoopCase{

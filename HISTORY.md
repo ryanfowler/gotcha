@@ -3558,6 +3558,12 @@ This is the same question, with the limits of the type. No text is less than `""
 - Accepted limit: if the search does not know the other value, a comparison at the limit has an assumption. An example is a field that it cannot follow.
 - The findings in consul and moby are the same as before.
 
+## A loop that leaves in its first iteration
+
+`for _, item := range items { ...; return nil }` has no way back to its condition. So the search did not take it as a loop, and did not ask if the calls
+give it an element. A leak in such a loop was proven although the only call is `f(nil)`. Now each `range` statement over a list, a map, or a number asks
+this. In an outer loop, the search also took the wrong step as the first iteration, because only the other step has a way back. This is corrected too.
+
 ## A value after a failed type assertion
 
 After `t, ok := x.(*T)`, the branch `if !ok` must not use `t`, because it is nil. The same is true for a map lookup that gives a nil pointer. `use-after-error`
