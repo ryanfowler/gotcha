@@ -488,28 +488,28 @@ func (s *State) releaseByPointer(e Effect) {
 		}
 		for k, st := range s.locks {
 			if st.bits&facts.MustIfFree != 0 && s.frame.sameByPointer(k, le.Lock) {
-				s.set(k, st.uncertain())
+				st.bits &^= facts.MustIfFree
+				if st.ifHeld == heldOccurs {
+					st.bits &^= facts.MustIfHeld // otherwise, the lock of the caller is a second one, or the path does not occur
+				}
+				s.set(k, st)
 			}
 		}
 	}
 }
 
-// uncertain returns the status after an operation that possibly released the lock.
-func (s status) uncertain() status {
-	s.bits &^= facts.MustIfFree | facts.MustIfHeld
-	s.ifHeld, s.took = heldOccurs, false
-	return s
-}
-
 // weaken records that any lock may have been released: no lock is held
 // for certain any more.
 func (s *State) weaken() {
+	const must = facts.MustIfFree | facts.MustIfHeld
 	old := s.locks
 	s.locks = make(map[engine.LockKey]status, len(old))
 	s.locksShared = false
 	s.weak = true
 	for k, st := range old {
-		s.set(k, st.uncertain())
+		st.bits &^= must
+		st.ifHeld, st.took = heldOccurs, false
+		s.set(k, st)
 	}
 }
 
@@ -762,8 +762,8 @@ func (h Held) KeepsHeld(k engine.LockKey) bool {
 	if h.weak {
 		return false
 	}
-	st, ok := h.locks[k]
-	return !ok || st.bits&facts.MustIfHeld != 0
+	st := h.status(k)
+	return st.bits&facts.MustIfHeld != 0 && (st.bits&facts.MustIfFree != 0 || !h.releasedByPointer(k, Entry{}))
 }
 
 // MayRelease returns the locks with a name that h does not keep on every path
@@ -835,8 +835,8 @@ func (h Held) DefinitelyNotLocal(k engine.LockKey) bool {
 	return h.status(k).bits&facts.MayIfFree == 0
 }
 
-// releasedByPointer reports whether h released a lock that the entry does not have, and that is possibly the lock k of the entry.
-func (e Entry) releasedByPointer(h Held, k engine.LockKey) bool {
+// releasedByPointer reports whether h released a lock that the entry e does not have, and that is possibly the lock k of a caller.
+func (h Held) releasedByPointer(k engine.LockKey, e Entry) bool {
 	for other, st := range h.locks {
 		if _, held := e.Locks[other]; !held && !e.Maybe[other] && st.bits&(facts.MustIfHeld|facts.MayIfFree) == 0 && h.frame.sameByPointer(other, k) {
 			return true
@@ -873,7 +873,7 @@ func (e Entry) extend(h Held) (locks LockSet, maybe KeySet, unknown bool) {
 		default:
 			must, may = st.bits&facts.MustIfFree != 0, st.bits&facts.MayIfFree != 0
 		}
-		if _, changed := h.locks[k]; must && !changed && e.releasedByPointer(h, k) {
+		if must && st.bits&facts.MustIfFree == 0 && h.releasedByPointer(k, e) {
 			must = false
 		}
 		switch {

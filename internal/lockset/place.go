@@ -20,16 +20,17 @@ import (
 //
 // Two different fields or variables that contain the mutex itself are two locks. If one of them is a pointer or an interface, they can be the same.
 
-// LockPlace returns the declaration of the field or the variable that k names in function fn, or nil if the package pkg of fn does not know it.
+// LockPlace returns the declaration of the field or the variable that k names in function fn of the package pkg. It returns nil if pkg does not
+// know it, as for a variable of a different package that is not exported.
 func LockPlace(fn *ssa.Function, k engine.LockKey, pkg *types.Package) *types.Var {
 	var place *types.Var
 	if k.IsGlobal() {
 		if k.PkgPath != pkg.Path() {
-			i := slices.IndexFunc(pkg.Imports(), func(other *types.Package) bool { return other.Path() == k.PkgPath })
-			if i < 0 {
+			other := fn.Prog.ImportedPackage(k.PkgPath)
+			if other == nil {
 				return nil
 			}
-			pkg = pkg.Imports()[i]
+			pkg = other.Pkg
 		}
 		place, _ = pkg.Scope().Lookup(k.Symbol).(*types.Var)
 	} else if params := engine.Frame(fn).Params; k.Origin == engine.LockOriginParamField && k.ParamIdx >= 0 && k.ParamIdx < len(params) {
@@ -55,7 +56,21 @@ func StoresMutex(t types.Type) bool {
 // frame tells to which function the keys of a lock state belong.
 type frame struct {
 	fn  *ssa.Function
-	pkg *types.Package
+	pkg *pkgAnalysis
+}
+
+// isPointer reports whether k leads through a pointer to a mutex, or through an interface. place is its declaration. If the package does not know
+// the declaration, only a called function can name the lock, and the summary of this function tells it.
+func (f *frame) isPointer(k engine.LockKey, place *types.Var) bool {
+	if place != nil {
+		return types.IsInterface(place.Type()) || engine.IsMutex(place.Type()) && !StoresMutex(place.Type())
+	}
+	for _, sum := range f.pkg.foreignSummary {
+		if sum != nil && slices.Contains(sum.Pointers, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // sameByPointer reports whether the keys a and b have different names, but possibly lead to the same mutex because one of them is a pointer.
@@ -64,14 +79,19 @@ func (f *frame) sameByPointer(a, b engine.LockKey) bool {
 	if f == nil || a == b {
 		return false
 	}
-	x, y := LockPlace(f.fn, a, f.pkg), LockPlace(f.fn, b, f.pkg)
-	if x == nil || y == nil {
+	x, y := LockPlace(f.fn, a, f.pkg.pass.Pkg), LockPlace(f.fn, b, f.pkg.pass.Pkg)
+	if !f.isPointer(a, x) && !f.isPointer(b, y) {
+		return false
+	}
+	isInterface := func(place *types.Var) bool { return place != nil && types.IsInterface(place.Type()) }
+	if isInterface(x) || isInterface(y) {
 		return true
 	}
-	if types.IsInterface(x.Type()) || types.IsInterface(y.Type()) {
-		return true
+	// A different type is an object that a call gives to a sync.Locker: the code shows which object it is.
+	isOtherType := func(place *types.Var) bool { return place != nil && !engine.IsMutex(place.Type()) }
+	if isOtherType(x) || isOtherType(y) {
+		return false
 	}
-	// A sync.Mutex is no sync.RWMutex. A different type is an object that a call gives to a sync.Locker: the code shows which object it is.
-	return engine.IsMutex(x.Type()) && engine.IsMutex(y.Type()) && !(StoresMutex(x.Type()) && StoresMutex(y.Type())) &&
-		types.Identical(engine.Deref(x.Type()), engine.Deref(y.Type()))
+	// A sync.Mutex is no sync.RWMutex.
+	return x == nil || y == nil || types.Identical(engine.Deref(x.Type()), engine.Deref(y.Type()))
 }

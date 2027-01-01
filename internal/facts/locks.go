@@ -159,6 +159,10 @@ type LockSummary struct {
 	// are two locks. A caller cannot see this, because it does not know the type of a variable that is not exported.
 	Direct []engine.LockKey
 
+	// Pointers lists the locks of the effects that are in a package variable, and to which the last step is a pointer or an interface. Such a lock
+	// can be a mutex with a different name. The type of the variable does not tell a caller this; see Direct.
+	Pointers []engine.LockKey
+
 	// UnknownAcquired is true if the function may return while it holds
 	// a lock that the summary cannot name, such as locks[key].
 	UnknownAcquired bool

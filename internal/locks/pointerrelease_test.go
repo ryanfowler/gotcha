@@ -185,6 +185,88 @@ func G() {
 	wg.Wait()
 }
 `,
+		// The helper releases the lock of its caller before it takes it.
+		"secondread": `func helper() {
+	rw.RLock() // want "recursive read locking can deadlock"
+	_ = n
+	rw.RUnlock()
+	q.RUnlock()
+	rw.Lock()
+	n++
+	rw.Unlock()
+}
+
+func F() {
+	rw.RLock()
+	helper()
+}
+`,
+		"secondreadcaller": `func helper() {
+	rw.RLock() // want "recursive read locking can deadlock"
+	_ = n
+	rw.RUnlock()
+	q.RUnlock()
+}
+
+func F() {
+	rw.RLock()
+	helper()
+	rw.Lock()
+	n++
+	rw.Unlock()
+}
+`,
+		"deepercall": `func again() { p.Unlock(); count() }
+
+func count() { mu.Lock(); n++; mu.Unlock() }
+
+func F() {
+	mu.Lock()
+	n++
+	again()
+}
+`,
+		// The helper waits for the lock before it releases one through the pointer.
+		"releasedlater": `func helper() {
+	mu.Lock() // want "mu is acquired while already held"
+	n++
+	mu.Unlock()
+	p.Unlock()
+}
+
+func F() {
+	mu.Lock()
+	helper()
+	mu.Unlock()
+}
+`,
+		"releasedlaterif": `func helper(b bool) {
+	mu.Lock() // want "mu is acquired while already held"
+	n++
+	mu.Unlock()
+	if b {
+		p.Unlock()
+	}
+}
+
+func F(b bool) {
+	mu.Lock()
+	helper(b)
+	mu.Unlock()
+}
+`,
+		"deferredlater": `func helper() {
+	defer q.RUnlock()
+	rw.RLock() // want "rw is acquired while already held"
+	n++
+	rw.RUnlock()
+}
+
+func F() {
+	rw.Lock()
+	helper()
+}
+`,
 		// The function took the lock of the pointer itself, so this is a different mutex.
 		"returntaken": early("s.Lock(); s.Unlock()", kept),
 		"returntakenbefore": `func F(bad bool) error {
@@ -227,4 +309,105 @@ func use() { s.Lock(); s.Unlock() }
 		"missing-unlock": true, "self-deadlock": true, "double-unlock": true, "mismatched-unlock": true, "lock-order-inversion": true, "wait-with-lock": true,
 	}
 	analyzertest.Run(t, analyzertest.WriteFiles(t, files), locks.NewAnalyzer(cfg), names...)
+}
+
+// TestReleaseInOtherPackage checks functions that call a function of another package, which releases a lock of its own. The caller knows neither the
+// variable nor its type. Only a pointer can lead to a lock of the caller.
+func TestReleaseInOtherPackage(t *testing.T) {
+	files := map[string]string{
+		"leaf/leaf.go": `package leaf
+
+import "sync"
+
+var (
+	OtherMu sync.Mutex
+	PtrMu   *sync.Mutex
+	otherMu sync.Mutex
+	ptrMu   *sync.Mutex
+	locker  sync.Locker
+	state   struct {
+		mu  sync.Mutex
+		ptr *sync.Mutex
+	}
+)
+
+func Set(mu *sync.Mutex) { PtrMu, ptrMu, locker, state.ptr = mu, mu, mu, mu }
+
+func Value()       { OtherMu.Unlock() }
+func Hidden()      { otherMu.Unlock() }
+func Field()       { state.mu.Unlock() }
+func Pointer()     { PtrMu.Unlock() }
+func HiddenPtr()   { ptrMu.Unlock() }
+func Locker()      { locker.Unlock() }
+func PtrField()    { state.ptr.Unlock() }
+`,
+		"mid/mid.go": `package mid
+
+import (
+	"leaf"
+	"sync"
+)
+
+func Set(mu *sync.Mutex) { leaf.Set(mu) }
+
+func Value()     { leaf.Value() }
+func Hidden()    { leaf.Hidden() }
+func Field()     { leaf.Field() }
+func Pointer()   { leaf.Pointer() }
+func HiddenPtr() { leaf.HiddenPtr() }
+func Locker()    { leaf.Locker() }
+func PtrField()  { leaf.PtrField() }
+`,
+	}
+	names := []string{"leaf", "mid"}
+	for _, from := range []string{"leaf", "mid"} {
+		for call, isPointer := range map[string]bool{
+			"Value": false, "Hidden": false, "Field": false, "Pointer": true, "HiddenPtr": true, "Locker": true, "PtrField": true,
+		} {
+			want := ` // want "is acquired while already held"`
+			if isPointer {
+				want = ""
+			}
+			name := "app" + from + call
+			files[name+"/app.go"] = `package app
+
+import (
+	"` + from + `"
+	"sync"
+)
+
+type S struct {
+	mu sync.Mutex
+	n  int
+}
+
+var (
+	mu sync.Mutex
+	n  int
+)
+
+func init() { ` + from + `.Set(&mu) }
+
+func (s *S) Again() {
+	s.mu.Lock()
+	s.n++
+	` + from + "." + call + `()
+	s.mu.Lock()` + want + `
+	s.n++
+	s.mu.Unlock()
+}
+
+func Again() {
+	mu.Lock()
+	n++
+	` + from + "." + call + `()
+	mu.Lock()` + want + `
+	n++
+	mu.Unlock()
+}
+`
+			names = append(names, name)
+		}
+	}
+	runFiles(t, "self-deadlock", files, names...)
 }

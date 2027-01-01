@@ -340,7 +340,7 @@ func (fa *funcAnalysis) fixpoint() (in []*State, converged bool) {
 	blocks := fa.fn.Blocks
 	in = make([]*State, len(blocks))
 	in[0] = newState()
-	in[0].frame = &frame{fn: fa.fn, pkg: fa.pkg.pass.Pkg}
+	in[0].frame = &frame{fn: fa.fn, pkg: fa.pkg}
 	if len(blocks[0].Succs) == 0 {
 		return in, true
 	}

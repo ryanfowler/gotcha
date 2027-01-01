@@ -3836,6 +3836,14 @@ a lock with a different name any more, if one of the two is a pointer or a `sync
 
 - If the function took the lock of the pointer itself, as in `p.Lock(); p.Unlock()`, this is a different mutex, and the findings stay.
 - A `sync.Mutex` is never a `sync.RWMutex`, and two variables that contain the mutex are never the same.
+- A caller often does not know the variable of another package, because it is not exported or the import is indirect. The first version then thought
+  that the release could be one of any lock, and lost proven deadlocks around each helper that releases its own lock. Now the summary of the
+  helper lists the locks that it gets through a pointer. Each other unknown variable contains its mutex.
+- A release through a pointer does not change what an earlier `Lock` of the same function tells: if the caller holds the lock, that `Lock` waits
+  forever. Without this, a helper with `mu.Lock(); mu.Unlock(); p.Unlock()` made its caller look like a function that releases a lock for others, and
+  the rules then ignored this lock in the complete package.
+- Known gap: `lock-order-inversion` compares the released locks by name if the second lock is in a called function. A helper with
+  `p.Unlock(); other.Lock()` can thus give a wrong `likely` finding.
 - Accepted limit: after `mu.Lock(); p.Unlock(); p.Lock()`, the function surely holds `mu`, but gotcha does not know it. The data behind `mu` then
   gets no finding from this function.
 - The lock rules have the same findings as before on std, consul, moby, and nats-server. So this corrects small programs, and no finding in real code.

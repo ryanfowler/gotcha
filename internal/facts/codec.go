@@ -64,11 +64,8 @@ func (s *LockSummary) Normalize() {
 	if len(s.Uncertain) == 0 {
 		s.Uncertain = nil
 	}
-	slices.SortFunc(s.Direct, CompareLockKeys)
-	s.Direct = slices.Compact(s.Direct)
-	if len(s.Direct) == 0 {
-		s.Direct = nil
-	}
+	s.Direct = normalizeKeys(s.Direct)
+	s.Pointers = normalizeKeys(s.Pointers)
 	s.WrapperLocks = normalizeTransitions(s.WrapperLocks, weakest)
 	if !s.IsLockWrapper {
 		s.WrapperParam, s.WrapperLocks = 0, nil
@@ -88,6 +85,15 @@ func (s *LockSummary) Normalize() {
 	if len(s.ReturnedAliases) == 0 {
 		s.ReturnedAliases = nil
 	}
+}
+
+// normalizeKeys sorts the keys and removes duplicates. It returns nil if there is no key.
+func normalizeKeys(keys []engine.LockKey) []engine.LockKey {
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.SortFunc(keys, CompareLockKeys)
+	return slices.Compact(keys)
 }
 
 func compareReturnAliases(a, b ReturnAlias) int {
