@@ -46,7 +46,11 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 		case bits == facts.EffectRelease || bits == facts.MayIfHeld && isUnlock(fa.fn):
 			sum.Releases = append(sum.Releases, facts.LockTransition{Lock: k})
 		case bits != facts.EffectIdentity:
-			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: fa.changesIf(k)})
+			params, sure := fa.changesIf(k)
+			sum.Uncertain = append(sum.Uncertain, facts.LockEffect{Lock: k, Mode: st.mode, Bits: bits, If: params, Sure: sure, Result: fa.tellingResult(k)})
+		}
+		if bits := st.netBits(); bits != facts.EffectIdentity && fa.pkg.isDirect(k) {
+			sum.Direct = append(sum.Direct, k)
 		}
 	}
 	sum.UnknownAcquired = exit.unknown > 0
@@ -68,9 +72,163 @@ func (fa *funcAnalysis) buildSummary() *facts.LockSummary {
 	return sum
 }
 
-// changesIf returns the boolean parameters that are true each time the function changes the lock k; see facts.LockEffect.
-func (fa *funcAnalysis) changesIf(k engine.LockKey) uint64 {
-	params, found := ^uint64(0), false
+// tellingResult returns the number of the result that tells that the function took the lock k, or 0; see facts.LockEffect.
+func (fa *funcAnalysis) tellingResult(k engine.LockKey) int {
+	for i := range fa.fn.Signature.Results().Len() {
+		if isBool, isError := engine.TellsSuccess(fa.fn.Signature.Results().At(i).Type()); (isBool || isError) && fa.successHolds(k, i, isBool) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// successHolds reports whether the function surely holds k each time that result i is true, or a nil error.
+func (fa *funcAnalysis) successHolds(k engine.LockKey, i int, isBool bool) bool {
+	succeeds := false
+	for _, b := range fa.fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || fa.outs[b.Index] == nil {
+			continue
+		}
+		v := engine.ReturnedValue(ret, i)
+		bits := fa.outs[b.Index].status(k).netBits()
+		held := bits&facts.MustIfFree != 0 || fa.tellsOfLock(v, k, ret)
+		engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+			result, success := engine.SuccessTest(branch.Cond, holds)
+			held = held || success && fa.tellsOfLock(result, k, ret)
+		})
+		switch {
+		case held:
+			succeeds = true
+		case isBool && isFalse(v) || !isBool && fa.isFailure(v, ret):
+		default:
+			return false
+		}
+	}
+	return succeeds
+}
+
+// tellsOfLock reports whether v is the result of a call that tells that the function took the lock k, and still holds it at ret.
+func (fa *funcAnalysis) tellsOfLock(v ssa.Value, k engine.LockKey, ret *ssa.Return) bool {
+	call, i := engine.ResultOf(v)
+	if call == nil {
+		return false
+	}
+	tells := false
+	if op, ok := classifyLockOp(&call.Call); ok {
+		key, named := engine.ResolveLockKey(op.recv, fa.fn)
+		tells = op.try && named && key == k
+	} else {
+		tells = slices.ContainsFunc(fa.calleeEffect(call).Locks, func(le facts.LockEffect) bool { return le.Lock == k && le.Result == i+1 })
+	}
+	return tells && !fa.releasedAfter(call, k, ret)
+}
+
+// releasedAfter reports whether the function possibly releases the lock k between the last run of call and ret. The bits of the lock do not
+// tell this: after a TryLock they show the lock as held if the caller held it before, also if the function then releases it.
+func (fa *funcAnalysis) releasedAfter(call *ssa.Call, k engine.LockKey, ret *ssa.Return) bool {
+	again := func(instr ssa.Instruction) bool { return instr == call }
+	return engine.AnyInstr(fa.fn, func(instr ssa.Instruction) bool {
+		other, ok := instr.(ssa.CallInstruction)
+		if !ok || instr == call {
+			return false
+		}
+		var effect Effect
+		if op, isLockOp := classifyLockOp(other.Common()); isLockOp {
+			effect = fa.lockEffect(op)
+		} else {
+			effect = fa.calleeEffect(other)
+		}
+		if !effect.UnknownReleased && !slices.ContainsFunc(effect.Locks, func(le facts.LockEffect) bool { return le.Lock == k && le.Bits&facts.MustIfHeld == 0 }) {
+			return false
+		}
+		_, atEnd := instr.(*ssa.Defer)
+		return atEnd || engine.Reaches(instr, ret, again, nil)
+	})
+}
+
+func isFalse(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && !constant.BoolVal(k.Value)
+}
+
+// isFailure reports whether the error v is surely not nil at ret.
+func (fa *funcAnalysis) isFailure(v ssa.Value, ret *ssa.Return) bool {
+	switch x := v.(type) {
+	case *ssa.MakeInterface:
+		return true
+	case *ssa.UnOp:
+		if g, ok := x.X.(*ssa.Global); ok && x.Op == token.MUL {
+			return fa.pkg.neverNil(g)
+		}
+	}
+	failed := engine.NeverNil(v, ret)
+	engine.Conditions(ret, func(branch *ssa.If, holds bool) {
+		if cond, isNil, ok := engine.NilTest(branch.Cond, holds); ok && cond == v && !isNil {
+			failed = true
+		}
+	})
+	return failed
+}
+
+// neverNil reports whether the initialization of the package gives the variable g a value that is not nil, and no other code of the package can
+// change it, as for var ErrBusy = errors.New("busy").
+func (a *pkgAnalysis) neverNil(g *ssa.Global) bool {
+	if g.Pkg != a.prog.SSA.Pkg {
+		return false
+	}
+	start := g.Pkg.Func("init")
+	set := false
+	changes := func(fn *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if load, ok := instr.(*ssa.UnOp); ok && load.X == g {
+				return false
+			}
+			if store, ok := instr.(*ssa.Store); ok && store.Addr == g && store.Val != g && fn == start {
+				_, made := store.Val.(*ssa.MakeInterface)
+				again := set
+				set = made || engine.NeverNil(store.Val, store)
+				return again || !set
+			}
+			return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == g })
+		})
+	}
+	return start != nil && !changes(start) && set && !slices.ContainsFunc(a.prog.Funcs, func(fn *ssa.Function) bool { return fn != start && changes(fn) })
+}
+
+// isDirect reports whether k is a lock in a package variable, with no pointer between them; see facts.LockSummary.
+func (a *pkgAnalysis) isDirect(k engine.LockKey) bool {
+	if !k.IsGlobal() {
+		return false
+	}
+	var v types.Object
+	if k.PkgPath == a.pass.Pkg.Path() {
+		v = a.pass.Pkg.Scope().Lookup(k.Symbol)
+	} else if pkg := a.prog.SSA.Pkg.Prog.ImportedPackage(k.PkgPath); pkg != nil {
+		v = pkg.Pkg.Scope().Lookup(k.Symbol)
+	}
+	if v != nil {
+		path, ok := k.LocationPath(v.Type())
+		return ok && !strings.Contains(path, "*")
+	}
+	// Only a called function can name this variable.
+	for _, sum := range a.foreignSummary {
+		if sum != nil && slices.Contains(sum.Direct, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// changesIf returns the boolean parameters that are true each time the function changes the lock k. sure is true if the function always
+// changes the lock when they are true; see facts.LockEffect.
+func (fa *funcAnalysis) changesIf(k engine.LockKey) (params uint64, sure bool) {
+	type change struct {
+		block *ssa.BasicBlock
+		facts.LockEffect
+	}
+	var changes []change
+	params, sure = ^uint64(0), fa.fn.Recover == nil
 	for _, b := range fa.fn.Blocks {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)
@@ -80,23 +238,62 @@ func (fa *funcAnalysis) changesIf(k engine.LockKey) uint64 {
 			var e Effect
 			if op, isLockOp := classifyLockOp(call.Common()); isLockOp {
 				e = fa.lockEffect(op)
+				if op.try {
+					sure = false
+				}
 			} else if _, isGo := instr.(*ssa.Go); !isGo {
 				e = fa.calleeEffect(call)
 			}
 			if e.UnknownReleased {
-				return 0
+				return 0, false
 			}
 			for _, le := range e.Locks {
 				if le.Lock == k {
-					params, found = params&(conditionParams(instr)|le.If), true
+					params &= conditionParams(instr) | le.If
+					changes = append(changes, change{b, le})
+					_, deferred := instr.(*ssa.Defer)
+					sure = sure && !deferred
 				}
 			}
 		}
 	}
-	if !found {
-		return 0
+	if len(changes) == 0 {
+		return 0, false
 	}
-	return params
+	// All changes must be the same, or the last one decides.
+	acquires := func(c change) bool { return c.Bits&facts.MayIfFree != 0 }
+	changed := make(map[*ssa.BasicBlock]bool)
+	for _, c := range changes {
+		certain := c.Bits == facts.EffectAcquire || c.Bits == facts.EffectRelease || c.Sure && c.If&^params == 0
+		changed[c.block] = changed[c.block] || certain
+		sure = sure && acquires(c) == acquires(changes[0])
+	}
+	return params, sure && !fa.returnsWithout(changed, params)
+}
+
+// returnsWithout reports whether the function can return without a run of one of the blocks, if the parameters are true.
+func (fa *funcAnalysis) returnsWithout(blocks map[*ssa.BasicBlock]bool, params uint64) bool {
+	seen := make(map[*ssa.BasicBlock]bool)
+	work := []*ssa.BasicBlock{fa.fn.Blocks[0]}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[b] || blocks[b] {
+			continue
+		}
+		seen[b] = true
+		next := b.Succs
+		switch last := b.Instrs[len(b.Instrs)-1].(type) {
+		case *ssa.Return:
+			return true
+		case *ssa.If:
+			if paramBit(fa.fn, last.Cond)&params != 0 {
+				next = next[:1]
+			}
+		}
+		work = append(work, next...)
+	}
+	return false
 }
 
 // isUnlock reports whether fn is a method Unlock or RUnlock that only releases a lock, possibly under a condition. If such a method
@@ -190,7 +387,9 @@ func effectInCaller(sum *facts.LockSummary, call *ssa.CallCommon, callee, caller
 			if call.StaticCallee() != nil && passesFalse(call, le.If) {
 				continue
 			}
-			le.If = paramsInCaller(call, le.If, caller)
+			needs := le.If
+			le.If = paramsInCaller(call, needs, caller)
+			le.Sure = le.Sure && call.StaticCallee() != nil && passesKnown(call, needs, caller)
 		}
 		e.Locks = append(e.Locks, le)
 	}
@@ -230,6 +429,21 @@ func paramsInCaller(call *ssa.CallCommon, params uint64, caller *ssa.Function) (
 		}
 	}
 	return bits
+}
+
+// passesKnown reports whether call gives each of the parameters params the constant true or a parameter of caller.
+func passesKnown(call *ssa.CallCommon, params uint64, caller *ssa.Function) bool {
+	for i, arg := range call.Args {
+		if i < 64 && params&(1<<i) != 0 && paramBit(caller, arg) == 0 && !isTrue(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isTrue(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && constant.BoolVal(k.Value)
 }
 
 // keepsItsLocks reports whether callee is a function of the standard library that caller sees from the outside. Such a function does
