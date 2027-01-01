@@ -3241,6 +3241,19 @@ Accepted limits:
 - A condition of the type bool, such as `if debug { return }`, still counts as a check of the token.
 - The `term` function of package outcome needs a time that doubles with each line `s += s`. It is not a part of this change.
 
+## Helpers with TryLock: no correction
+
+Small programs with `TryLock` showed two gaps. No real code in the module cache and the local projects (13,858 files with locks) has a wrong or
+missed finding because of them, so there is no correction.
+
+- Wrong `likely` finding of `self-deadlock` or `missing-unlock`: a helper such as `tryStep(held bool)` takes the lock only if the caller does not hold
+  it, returns early if this fails, and releases the lock in both cases. The cause is the early return, and not `TryLock`. One real function has this
+  form, `deleteObject` in Dominator, without `TryLock`. Its package gives the address of the lock to other code, so it has no lock finding.
+- `deleteObject` has a real bug that gotcha misses for a different reason: after `if !haveLock { mu.Lock() }`, one return does not release the lock. A
+  small copy deadlocks at the second call. `missing-unlock` examines only a lock that is surely held at the return, and here the lock depends on a parameter.
+- Missed `self-deadlock`: a helper gives the result of `TryLock` to its caller, which then locks again. The fact `LockEffect.Result` tells this, but
+  the lock state of `locks` does not use it. The real callers in gvisor and franz-go that we read release the lock correctly.
+
 ## Numbers from outside and checks of addresses
 
 Three trial versions ran on 288 public projects (271 loaded, 83 of them only in part). Each hit was read in the source, with at most 40 functions for
@@ -3481,6 +3494,51 @@ A stricter form accepts a hit only if each way after the nil branch comes to the
 real, 5 are minor, and 25 are wrong. An example is `if x == nil || x.p == nil { return x.q }` in a function whose only caller already examined `x`.
 
 The trial version finds none of the cases in the development halves of the two benchmarks (116 cases, 99 loaded).
+
+## A condition on the element of a loop had no effect
+
+`goroutine-race` missed a real race in tailscale (`cmd/jsonimports`): `numDiffs++` runs before the lock, in goroutines that a loop starts. In a small model,
+the write was also silent in a loop over a list. There were two causes. The second one is in the next section. The write depends on the element, as in
+`if strings.HasSuffix(file, ".go") { n++ }`. The loop stores the element in its variable before it starts the goroutine. The rule took this store as a
+change that can make the condition false. If the code gave the element as an argument, there was a finding.
+
+A correction existed, but it is not in the code. In it, this store did not count, because two elements can fulfil most conditions. These conditions still
+hid the race, because they can select one goroutine:
+
+- An equality, such as `file == name`. Two equal elements are possible, but the code usually expects one.
+- A condition on the index.
+- A condition on an element of a literal list, such as `[]bool{true, false}`.
+- Accepted limit: `name != ""`. A comparison with a constant still counts as a division of the work, because of `for i := range 2` with `if i == 0` and `else`.
+
+Not done: a loop over a function, such as `for file := range strings.Lines(text)`. The body of this loop is a function of its own, so the engine sees no
+loop, and `goroutine-race` and `self-deadlock` miss a second iteration. A prototype needed about 500 lines. A search in 13 projects found 5 such loops that start goroutines,
+all with an iterator of the standard library, and the prototype gave no new finding for the ones that it examined. This is a known limit. The loop of tailscale has this form, so it still has no finding.
+
+The correction needed about 65 lines and was correct in small models, but it gave no new finding in the 25 projects of the precision test, among them kubernetes,
+minio, consul, moby, vault, and tailscale. The code is in the local branch `conditions-on-loop-elements`.
+
+## A semaphore with more than one slot had no effect
+
+This is the second cause of the missed race in tailscale. A loop limits its goroutines with `slots <- struct{}{}`, and each goroutine ends with `<-slots`.
+`goroutine-race` takes the send as a wait for an earlier goroutine, also for a channel with 8 slots. This is correct only for one slot. With more slots,
+two goroutines can run at the same time. The rule knows that a send with free room does not wait, but only if the send runs once for each channel.
+
+A correction existed, but it is not in the code. In it, the send ordered nothing if the channel had a constant capacity of two or more, and if the code had
+one send and one receive for it. It needed about 55 lines and was correct in small models, but it gave no new finding in 3 complete projects and in
+parts of 5 more. It also did not find the race of tailscale, because that semaphore is behind methods of a different package and its capacity is `runtime.NumCPU()`.
+The code is in the local branch `semaphore-slots-rejected`.
+
+## Deferred releases that had no effect
+
+Three more forms of a deferred release hide a real leak. Corrections for them existed, but they changed no finding, so they are not in the code:
+
+- In a loop, the deferred literal also uses a value that lives longer than the round, such as an error handler.
+- Only some runs register the release before the call, as in `if cleanup { defer func() { f.Close() }() }`.
+- The literal releases the resource only after an error, as in `defer func() { if err != nil { tx.Rollback() } }()`, and the function returns nil without a
+  commit.
+
+The measurement had 7 complete projects, among them moby, consul, and kubernetes, the packages of 5 more projects that load, and packages of the module
+cache that contain one of these forms. About 250 lines of code gave no new finding there. Many modules of the cache did not load, because their dependencies were not on the disk.
 
 ## A value after a failed type assertion
 
@@ -3753,6 +3811,9 @@ finding in correct code. The same occurred with a wait group, with the end of a 
 
 Now a signal of the starter counts if another run of it can get the object as a parameter or as a captured variable. It does not count if each run signals
 only on its own object. Without this difference, a recursive function that calls `wg.Add(1)` could lose its findings.
+
+Accepted limit: a real race has no finding if the goroutine calls the same function again without its channel, wait group, or cancel function, and the
+function itself gives this object to another call of itself. Before, this was a likely finding.
 
 ## A lock that is free because the mutex is a different one
 
