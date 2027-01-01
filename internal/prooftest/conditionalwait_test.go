@@ -243,17 +243,9 @@ func sendCount(n int, out chan int) {
 	}
 }
 `},
-}
-
-func TestConditionalWaitPaths(t *testing.T) {
-	t.Parallel()
-	checkPaths(t, conditionalWaitCases)
-}
-
-// TestConditionalWaitAssumptions checks that a finding names the conditions on the way to its return, and no other ones.
-func TestConditionalWaitAssumptions(t *testing.T) {
-	t.Parallel()
-	const start = `package demo
+	// The number 0 fulfills the condition of the goroutine, and the conditions on the way to the return.
+	{name: "returnif", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Run(0) }
 
 func work(n int, ch chan int) {
 	if n < 5 {
@@ -264,6 +256,80 @@ func work(n int, ch chan int) {
 func Run(a int) int {
 	ch := make(chan int)
 	go work(a, ch)
+	if a < 3 {
+		return 0
+	}
+	if a < 5 {
+		return <-ch
+	}
+	return 1
+}
+`},
+	{name: "returnelse", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Run(0) }
+
+func work(n int, ch chan int) {
+	if n < 5 {
+		ch <- n
+	}
+}
+
+func Run(a int) int {
+	ch := make(chan int)
+	go work(a, ch)
+	if a >= 3 {
+		if a < 5 {
+			return <-ch
+		}
+	} else {
+		return 0
+	}
+	return 1
+}
+`},
+	{name: "returnlast", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { Run(0) }
+
+func work(n int, ch chan int) {
+	if n < 5 {
+		ch <- n
+	}
+}
+
+func Run(a int) int {
+	ch := make(chan int)
+	go work(a, ch)
+	if a >= 3 {
+		return <-ch
+	}
+	if a > 1 {
+		return <-ch
+	}
+	return 0
+}
+`},
+}
+
+func TestConditionalWaitPaths(t *testing.T) {
+	t.Parallel()
+	checkPaths(t, conditionalWaitCases)
+}
+
+// TestConditionalWaitAssumptions checks that a finding names the conditions on the way to its return, and no other ones. The goroutine compares
+// two parameters, so it is not clear if its condition excludes the ones of the caller.
+func TestConditionalWaitAssumptions(t *testing.T) {
+	t.Parallel()
+	const start = `package demo
+
+func work(n, limit int, ch chan int) {
+	if n < limit {
+		ch <- n
+	}
+}
+
+func Run(a, limit int) int {
+	ch := make(chan int)
+	go work(a, limit, ch)
 `
 	for _, tc := range []struct{ name, code, says, open string }{
 		{"return in the if side", `	if a < 3 {
