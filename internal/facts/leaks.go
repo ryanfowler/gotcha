@@ -24,6 +24,21 @@ type Helper struct {
 
 func (*Helper) AFact() {}
 
+// CommandUse is the fact that a function gets commands, which are parameters of the type *exec.Cmd, and tells what it does with them. Each
+// number is the index of a parameter, and the receiver is the first one. A function without this fact can do each of these things.
+type CommandUse struct {
+	// Pipes has the command whose StdoutPipe or StderrPipe gives the first result of the function. It has no element if there is none.
+	Pipes []int
+	// Starts has the commands that the function possibly starts, or gives to code that is not known.
+	Starts []int
+	// Waits has the commands whose end the function waits for before each return, if they started. This closes their pipes.
+	Waits []int
+	// FailsClosed has the commands whose pipes are closed if the function gives an error.
+	FailsClosed []int
+}
+
+func (*CommandUse) AFact() {}
+
 // NilWithError is the fact that the first result of a function is nil each time that the
 // function gives an error.
 type NilWithError struct{}
