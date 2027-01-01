@@ -38,7 +38,7 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 		if p.fieldDetached || engine.Excluded(p.instr.Block()) {
 			continue
 		}
-		aliases := collectPoolAliases(fn, p.val)
+		aliases := collectPoolAliases(fn, p.val, p.ends(fn)...)
 		_, isDefer := p.instr.(*ssa.Defer)
 
 		// Stop reachability at reacquisition of p.val (e.g. next loop iteration
@@ -163,11 +163,6 @@ func (c *checker) checkPoolAsyncConsumers(fn *ssa.Function, directPuts, deferPut
 
 		for _, h := range handoffs {
 			if reported[h.pos] || isDetachedPoolUse(h.instr, p.val, p.instr) {
-				continue
-			}
-			// Check if the pooled buffer itself was detached by whole-struct
-			// overwrite (e.g. *buf = bytes.Buffer{}) before Put.
-			if wholeStructDetachedBeforePut(p.val, p.instr) {
 				continue
 			}
 			var premature bool

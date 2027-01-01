@@ -162,7 +162,7 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 		if engine.Excluded(p.instr.Block()) {
 			continue
 		}
-		aliases := collectPoolAliases(fn, p.val)
+		aliases := collectPoolAliases(fn, p.val, p.instr)
 		reportedForPut := false
 		for _, b := range fn.Blocks {
 			if reportedForPut {
@@ -233,7 +233,6 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 		if engine.Excluded(d.instr.Block()) {
 			continue
 		}
-		retAliases := collectPoolAliases(fn, d.val)
 		reportedRetPos := make(map[token.Pos]bool)
 		emitDeferReturn := func(at ssa.Instruction, pos token.Pos) {
 			if !pos.IsValid() {
@@ -263,6 +262,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 				if !ok || c.prog.AfterNoReturn(ret) {
 					continue
 				}
+				retAliases := collectPoolAliases(fn, d.val, ret)
 				for _, res := range ret.Results {
 					if engine.Dominates(d.instr, ret) {
 						if isReturnedPoolAlias(res, d.val, retAliases, ret, d.fieldDetached) {

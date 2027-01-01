@@ -3218,6 +3218,20 @@ section is in gotcha.
     request. Also, a command that is only an example for a library does not show how other programs use the library.
   - The conditions were chosen on these findings, so new projects would probably give a worse result. No new project was read.
 
+## Values that the code replaces
+
+A scan found three wrong findings. In each one, the code replaces a value before the event of the finding.
+
+- `pool-use-after-put` had a false proof for `out := buf.Bytes(); *buf = bytes.Buffer{}; pool.Put(buf); return out`. The memory belongs to `out` after
+  the second statement. Only the check for goroutines and channels knew this, and it accepted a replacement before `Bytes()` too. All the checks of
+  pools now ask one question: does each path from the read to `Put` replace the object? For a deferred `Put`, the path goes to the return. A new value
+  with the old memory, such as `*buf = *bytes.NewBuffer(out[:0])`, does not count. Two kinds of real bugs are now visible: a replacement before the
+  read, and a goroutine that gets the object and not only its memory.
+
+Accepted limits:
+
+- The question does not follow a helper that replaces the object, or a separate deferred function that replaces it. The finding stays there.
+
 ## Errors in the rules for the texts of a request
 
 A scan found five errors, and each now has a test.

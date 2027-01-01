@@ -42,10 +42,10 @@ type failedSend struct {
 // on a path on which a request with this buffer failed.
 func (c *checker) checkFailedRequests(fn *ssa.Function, puts []poolPutSite) {
 	for _, p := range puts {
-		if p.fieldDetached || wholeStructDetachedBeforePut(p.val, p.instr) {
+		if p.fieldDetached {
 			continue
 		}
-		for _, send := range c.failedSends(fn, bodyAliases(fn, p.val), 0) {
+		for _, send := range c.failedSends(fn, bodyAliases(fn, p.val, p.ends(fn)...), 0) {
 			if !putsAfter(fn, p, send) {
 				continue
 			}
@@ -276,8 +276,8 @@ func returnsError(fn *ssa.Function, send failedSend) bool {
 // as in
 //
 //	bb.B = encode(bb.B[:0], data)
-func bodyAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
-	aliases := collectPoolAliases(fn, root)
+func bodyAliases(fn *ssa.Function, root ssa.Value, ends ...ssa.Instruction) map[ssa.Value]bool {
+	aliases := collectPoolAliases(fn, root, ends...)
 	for v := range maps.Clone(aliases) {
 		fa, ok := v.(*ssa.FieldAddr)
 		if !ok || !isByteSlice(fa.Type().Underlying().(*types.Pointer).Elem()) || !reusesField(fn, fa, aliases) {

@@ -56,7 +56,24 @@ func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
 	return slots
 }
 
-// collectPoolAliases collects SSA values in the same function that directly
+// collectPoolAliases returns the values of walkPoolAliases that can still use the memory of the object when one of ends
+// runs. The code owns a slice that it read from the object, if each path replaces the object after that:
+//
+//	out := buf.Bytes()
+//	*buf = bytes.Buffer{} // the memory belongs to out now
+//	pool.Put(buf)
+//
+// Without ends, the result has all values.
+func collectPoolAliases(fn *ssa.Function, root ssa.Value, ends ...ssa.Instruction) map[ssa.Value]bool {
+	all := walkPoolAliases(fn, root, func(ssa.Instruction, ssa.Value) bool { return false })
+	if len(ends) == 0 {
+		return all
+	}
+	r := replacements{fn: fn, root: root, aliases: all, ends: ends}
+	return walkPoolAliases(fn, root, r.giveMemoryTo)
+}
+
+// walkPoolAliases collects SSA values in the same function that directly
 // alias root's backing memory: root itself, loads from an unmutated local
 // capture cell storing root, address derivations (FieldAddr, IndexAddr),
 // subslices (Slice), (*bytes.Buffer).Bytes()/AvailableBuffer(), local pure
@@ -65,8 +82,9 @@ func collectReturnSlots(fn *ssa.Function) map[*ssa.Alloc][]*ssa.Return {
 //
 // It does not follow loads of pointer, interface, map, or slice-element fields,
 // because those may hold caller-owned or freshly allocated objects rather than
-// pooled backing storage.
-func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
+// pooled backing storage. It also does not follow the result of an instruction
+// that reads the memory of the object at place if isOwned returns true.
+func walkPoolAliases(fn *ssa.Function, root ssa.Value, isOwned func(read ssa.Instruction, place ssa.Value) bool) map[ssa.Value]bool {
 	aliases := map[ssa.Value]bool{root: true}
 	rootVals := map[ssa.Value]bool{root: true}
 	queue := []ssa.Value{root}
@@ -128,7 +146,7 @@ func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 				}
 			case *ssa.UnOp:
 				// Only follow direct dereference *root (or *captureLoad) for pooled *[]T / *map[K]V.
-				if x.Op == token.MUL && rootVals[x.X] {
+				if x.Op == token.MUL && rootVals[x.X] && !isOwned(x, x.X) {
 					switch x.Type().Underlying().(type) {
 					case *types.Slice, *types.Map:
 						add(x)
@@ -136,7 +154,9 @@ func collectPoolAliases(fn *ssa.Function, root ssa.Value) map[ssa.Value]bool {
 				}
 			case *ssa.Call:
 				if isBytesBufferAliasMethod(&x.Call, cur) {
-					add(x)
+					if !isOwned(x, cur) {
+						add(x)
+					}
 				} else if resIdx, ok := retainingWrapperResult(&x.Call, cur); ok {
 					if resIdx < 0 {
 						add(x)

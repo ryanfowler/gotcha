@@ -3,6 +3,7 @@ package races
 import (
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -110,7 +111,13 @@ func reusesBacking(v ssa.Value, isArg func(ssa.Value) bool, seen map[ssa.Value]b
 	seen[v] = true
 	switch x := v.(type) {
 	case *ssa.UnOp:
-		return x.Op == token.MUL && isArg(x.X)
+		if x.Op != token.MUL {
+			return false
+		}
+		if local, ok := x.X.(*ssa.Alloc); ok && !isArg(local) {
+			return localReusesBacking(local, isArg, seen)
+		}
+		return isArg(x.X)
 	case *ssa.Slice:
 		return reusesBacking(x.X, isArg, seen)
 	case *ssa.Phi:
@@ -127,18 +134,91 @@ func reusesBacking(v ssa.Value, isArg func(ssa.Value) bool, seen map[ssa.Value]b
 	return false
 }
 
-// wholeStructDetachedBeforePut reports whether root (e.g. *bytes.Buffer) is
-// overwritten as a whole struct (*buf = bytes.Buffer{}) dominating putInstr.
-func wholeStructDetachedBeforePut(root ssa.Value, putInstr ssa.Instruction) bool {
-	if root == nil || root.Referrers() == nil {
+// localReusesBacking is reusesBacking for the value of a local variable, such as a composite literal.
+func localReusesBacking(local *ssa.Alloc, isArg func(ssa.Value) bool, seen map[ssa.Value]bool) bool {
+	return slices.ContainsFunc(*local.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.Store:
+			return x.Addr == local && reusesBacking(x.Val, isArg, seen)
+		case *ssa.FieldAddr:
+			return slices.ContainsFunc(*x.Referrers(), func(ref ssa.Instruction) bool {
+				store, ok := ref.(*ssa.Store)
+				return ok && store.Addr == x && reusesBacking(store.Val, isArg, seen)
+			})
+		}
+		return false
+	})
+}
+
+// replacements finds the stores that replace a pooled object before one of ends runs.
+type replacements struct {
+	fn      *ssa.Function
+	root    ssa.Value
+	aliases map[ssa.Value]bool // all values that use the memory of root
+	ends    []ssa.Instruction  // the calls of Put, or the returns that run a deferred Put
+}
+
+// giveMemoryTo reports whether each path from read, which reads the memory of the object at place, to an end replaces this
+// object with one that has different memory.
+func (r replacements) giveMemoryTo(read ssa.Instruction, place ssa.Value) bool {
+	fresh := make(map[ssa.Instruction]bool)
+	holds := []ssa.Instruction{read} // after these instructions, the object has the memory
+	engine.AnyInstr(r.fn, func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		switch {
+		case !ok:
+		case r.canKeepMemory(store.Val):
+			if (isPartOf(place, store.Addr) || isPartOf(store.Addr, place)) && engine.Reaches(read, store, neverStop, nil) {
+				holds = append(holds, store)
+			}
+		case isPartOf(place, store.Addr):
+			fresh[store] = true
+		}
+		return false
+	})
+	if len(fresh) == 0 {
 		return false
 	}
-	for _, ref := range *root.Referrers() {
-		if st, ok := ref.(*ssa.Store); ok && st.Addr == root && engine.Dominates(st, putInstr) {
-			return true
+	for _, end := range r.ends {
+		_, atReturn := end.(*ssa.Return)
+		stop := func(instr ssa.Instruction) bool {
+			// A direct Put after the next Get is for a different object. A deferred Put is for each object.
+			return fresh[instr] || !atReturn && isValue(instr, r.root)
+		}
+		if slices.ContainsFunc(holds, func(from ssa.Instruction) bool { return engine.Reaches(from, end, stop, nil) }) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// canKeepMemory reports whether v, a new value for the object, can have the old memory of the object.
+func (r replacements) canKeepMemory(v ssa.Value) bool {
+	if reusesBacking(v, func(addr ssa.Value) bool { return r.aliases[addr] }, make(map[ssa.Value]bool)) {
+		return true
+	}
+	call, ok := v.(*ssa.Call)
+	return ok && callUsesAlias(&call.Call, r.aliases) && !isClone(call)
+}
+
+// isValue reports whether instr gives the value v.
+func isValue(instr ssa.Instruction, v ssa.Value) bool {
+	value, ok := instr.(ssa.Value)
+	return ok && value == v
+}
+
+// isPartOf reports whether the address part is that of the variable whole, or of a field in it.
+func isPartOf(part, whole ssa.Value) bool {
+	for {
+		if engine.SameAddress(engine.Origin(part), engine.Origin(whole)) {
+			return true
+		}
+		field, ok := part.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		part = field.X
+	}
 }
 
 // isDetachedPoolUse reports whether every pooled alias operand of instr comes
