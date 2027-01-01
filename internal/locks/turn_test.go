@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -209,9 +211,12 @@ func New() *S { return &S{slot: make(chan bool, SIZE), more: make(chan bool, 1)}
 	})
 }
 
-// TestLockOrderTwoObjects checks functions that take the locks of two objects. The channels are then different, and the deadlock is
-// real. The rule knows no order for the locks of two parameters, with or without a channel; see validOrderPair. Thus it misses this
-// defect, but the channel is not the reason.
+// ignoreErrors runs an analyzer without a check of the want comments.
+type ignoreErrors struct{}
+
+func (ignoreErrors) Errorf(string, ...any) {}
+
+// TestLockOrderTwoObjects checks functions with two objects of one type. The channels are then different, and the deadlock is real.
 func TestLockOrderTwoObjects(t *testing.T) {
 	const decl = `
 import "sync"
@@ -224,18 +229,33 @@ type S struct {
 func New() *S { return &S{slot: make(chan bool, 1)} }
 
 `
-	const without = `
-func Swap1(x, y *S) { x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock() }
-func Swap2(y, x *S) { y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock() }
-`
-	const with = `
-func Swap1(x, y *S) { x.slot <- true; x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock(); <-x.slot }
-func Swap2(y, x *S) { y.slot <- true; y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock(); <-y.slot }
-`
 	// Each function uses the locks of one object, and only the channel is of a different one.
-	const crossed = `
+	runRule(t, report.RuleLockOrder, map[string]string{"crossed": decl + `
 func AB(x, y *S) { y.slot <- true; x.a.Lock(); x.b.Lock(); x.b.Unlock(); x.a.Unlock(); <-y.slot }
 func BA(y, x *S) { y.slot <- true; x.b.Lock(); x.a.Lock(); x.a.Unlock(); x.b.Unlock(); <-y.slot } // want "lock S.a is acquired while holding S.b"
-`
-	runRule(t, report.RuleLockOrder, map[string]string{"without": decl + without, "with": decl + with, "crossed": decl + crossed})
+`})
+
+	// Each function takes a lock of each object. The rule does not find this deadlock yet; see validOrderPair. The test requires only
+	// that the channels hide no finding that the same functions have without them.
+	findings := func(name, code string) int {
+		dir := analyzertest.WriteFiles(t, map[string]string{name + "/a.go": "package " + name + decl + code})
+		cfg := locks.DefaultConfig()
+		cfg.Rules = map[string]bool{report.RuleLockOrder: true}
+		results := analyzertest.Run(ignoreErrors{}, dir, locks.NewAnalyzer(cfg), name)
+		if len(results) != 1 {
+			t.Fatalf("%s: got %d results, want 1", name, len(results))
+		}
+		return len(results[0].Diagnostics)
+	}
+	without := findings("without", `
+func Swap1(x, y *S) { x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock() }
+func Swap2(y, x *S) { y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock() }
+`)
+	with := findings("with", `
+func Swap1(x, y *S) { x.slot <- true; x.a.Lock(); y.b.Lock(); y.b.Unlock(); x.a.Unlock(); <-x.slot }
+func Swap2(y, x *S) { y.slot <- true; y.b.Lock(); x.a.Lock(); x.a.Unlock(); y.b.Unlock(); <-y.slot }
+`)
+	if with != without {
+		t.Errorf("got %d findings with the channels, want %d as without them", with, without)
+	}
 }
