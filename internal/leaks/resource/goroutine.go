@@ -624,13 +624,19 @@ var goexits = engine.NewFuncSet(map[string]string{
 //		return 0
 //	}
 func mayEndBefore(c *inspect.Checker, wait ssa.Instruction) bool {
+	return mayEnd(c, wait, false)
+}
+
+// mayEnd is mayEndBefore. If worked is true, the goroutine waits in a loop, and it got a value before. Then the work for this value can also
+// end it, because each value can cause a panic.
+func mayEnd(c *inspect.Checker, wait ssa.Instruction, worked bool) bool {
 	fn := wait.Parent()
-	ends := c.Outcomes().CanStop(fn.Blocks[0].Instrs[0], wait)
+	ends := worked || c.Outcomes().CanStop(fn.Blocks[0].Instrs[0], wait)
 	exits, recovers := false, false
 	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
 		case *ssa.Call:
-			exits = exits || goexits.HasFunc(engine.CalleeOf(&x.Call)) && !engine.Dominates(wait, x)
+			exits = exits || goexits.HasFunc(engine.CalleeOf(&x.Call)) && (worked || !engine.Dominates(wait, x))
 		case *ssa.Panic:
 			ends = ends || !engine.Dominates(wait, x)
 		case *ssa.Defer:

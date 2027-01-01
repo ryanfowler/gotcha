@@ -152,6 +152,141 @@ func run(ok bool) int {
 	return <-out
 }
 `},
+	// Only a close ends the loop of a worker, and a value does not.
+	{name: "workerloop", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
+func demo() { run(false) }
+
+func run(ok bool) int {
+	jobs, done := make(chan int), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok {
+					return
+				}
+				println(j)
+			}
+		}
+	}()
+	jobs <- 0
+	if !ok {
+		return 0
+	}
+	close(done)
+	return 1
+}
+`},
+	{name: "workerloopclosed", code: `
+func demo() { run(false); run(true) }
+
+func run(ok bool) int {
+	jobs, done := make(chan int), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok {
+					return
+				}
+				println(j)
+			}
+		}
+	}()
+	jobs <- 0
+	if !ok {
+		close(jobs)
+		return 0
+	}
+	close(done)
+	return 1
+}
+`},
+	{name: "workerloopdone", code: `
+func demo() { run(false); run(true) }
+
+func run(ok bool) int {
+	jobs, done := make(chan int), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok {
+					return
+				}
+				println(j)
+			}
+		}
+	}()
+	jobs <- 0
+	if !ok {
+		done <- struct{}{}
+		return 0
+	}
+	close(done)
+	return 1
+}
+`},
+	{name: "workerloopvalue", code: `
+func demo() { run(false); run(true) }
+
+func run(ok bool) int {
+	jobs, done := make(chan int), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok || j == 0 {
+					return
+				}
+				println(j)
+			}
+		}
+	}()
+	jobs <- 0
+	if !ok {
+		return 0
+	}
+	close(done)
+	return 1
+}
+`},
+	// The value causes a panic, and this ends the goroutine.
+	{name: "workerlooprecover", rule: report.RuleGoroutineLeak, code: `
+func demo() { run(false); run(true) }
+
+func run(ok bool) int {
+	jobs, done := make(chan int), make(chan struct{})
+	go func() {
+		defer func() { recover() }()
+		for {
+			select {
+			case <-done:
+				return
+			case j, ok := <-jobs:
+				if !ok {
+					return
+				}
+				println(1 / j)
+			}
+		}
+	}()
+	jobs <- 0
+	if !ok {
+		return 0
+	}
+	close(done)
+	return 1
+}
+`},
 }
 
 func TestGoexitPaths(t *testing.T) {
