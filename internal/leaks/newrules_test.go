@@ -1199,6 +1199,10 @@ func Bad(start, now time.Time, ttl time.Duration) {
 	_ = now.Unix()+ttl.Milliseconds() > 0     // want "seconds, but the second number is in milliseconds"
 	_ = time.Unix(now.UnixMilli(), 0)         // want "time.Unix needs a number of seconds here, but gets a number of milliseconds"
 	_ = time.Unix(0, now.UnixNano()/1000000)  // want "needs a number of nanoseconds here, but gets a number of milliseconds"
+	_ = time.Unix(now.UnixMilli(), now.Unix()) // want "time.Unix needs a number of seconds here, but gets a number of milliseconds"
+	_ = time.Unix(now.UnixMicro(), now.Unix()) // want "time.Unix needs a number of seconds here, but gets a number of microseconds"
+	_ = time.Unix(start.UnixMilli(), now.Unix()) // want "time.Unix needs a number of seconds here, but gets a number of milliseconds"
+	_ = time.Unix(start.UnixMicro(), now.Unix()) // want "time.Unix needs a number of seconds here, but gets a number of microseconds"
 	if ms := now.UnixNano() / 1e6; ms > start.Unix() { // want "milliseconds, but the second number is in seconds"
 		return
 	}

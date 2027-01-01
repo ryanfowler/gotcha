@@ -52,8 +52,13 @@ func CheckTimeUnits(c *inspect.Checker) {
 				if callee == nil {
 					break
 				}
-				for i, want := range unitOfArgument[c.FullName(callee)] {
-					if got, ok := inspect.UnitOfNumber(x.Call.Args[i]); ok && got != want {
+				units := unitOfArgument[c.FullName(callee)]
+				for i, arg := range x.Call.Args { // in order, because only the first finding at a position counts
+					want, hasUnit := units[i]
+					if !hasUnit {
+						continue
+					}
+					if got, ok := inspect.UnitOfNumber(arg); ok && got != want {
 						reportTimeUnits(c, fn, x.Pos(), fmt.Sprintf("%s needs a number of %s here, but gets a number of %s", callee.FullName(), want, got))
 					}
 				}

@@ -3523,3 +3523,12 @@ value, or that a deferred function literal captures. This is true for the error 
 `all = errors.Join(all, err)` in a loop. Each possible value must be nil or a new error, or the rule stays silent. The search examines a value only one
 time, and it does not look into the arguments of a call, so a variable that gets its own value does not give a search without an end. The rule also stays silent
 if a function that is not deferred can change the variable, such as the body of a loop over a function.
+
+## Findings that changed between two runs
+
+`mixed-time-units` examined the arguments of a call in the order of a map. Only the first finding at a position counts, so for
+`time.Unix(now.UnixMilli(), now.Unix())` the message changed between runs. Now the order is that of the arguments.
+
+A search for the other loops over maps in `internal/leaks` found one more: `weak-redirect-check`. If a helper keeps an address in two cookies with one
+call, both had the same position, and the rule selected the redirect of one of them by chance. Now the name of the cookie decides. The other loops only
+fill a map, export one fact for each function, look for any match, or sort their result. This search did not include `internal/leaks/inspect`.
