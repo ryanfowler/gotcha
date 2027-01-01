@@ -67,6 +67,21 @@ func BadExpressionVariable(s span) (err error) {
 	return err
 }
 
+func (*span) Finish(err error) {}
+
+func BadExpressionPointer(s *span) (err error) {
+	defer (*span).Finish(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
+// The function of this expression loads the span from the pointer before it calls the method.
+func BadExpressionLoad(s *span) (err error) {
+	defer (*span).End(s, err) // want "always nil"
+	err = work()
+	return err
+}
+
 func GoodExpression(s span) (err error) {
 	err = work()
 	defer span.End(s, err)
