@@ -63,7 +63,7 @@ func (r *Results) examineStops() {
 		}
 		stop.Unwinds = engine.SSAFuncIs(fn, "runtime.Goexit") || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
 			_, panics := instr.(*ssa.Panic)
-			return r.unwinds(instr) && !engine.Excluded(instr.Block()) && (!panics || r.showsPanics())
+			return r.Unwinds(instr) && !engine.Excluded(instr.Block()) && (!panics || r.showsPanics())
 		})
 		return stop.Unwinds
 	})
@@ -74,7 +74,7 @@ func (r *Results) examineStops() {
 func (r *Results) RunsDeferred(d ssa.Instruction, blocked func(from, to *ssa.BasicBlock) bool) bool {
 	exits := false
 	runs := engine.AnyInstr(d.Parent(), func(instr ssa.Instruction) bool {
-		exit, runs := r.exits(instr), isReturn(instr) || r.unwinds(instr) // a callback of a call that exits can panic before
+		exit, runs := r.exits(instr), isReturn(instr) || r.Unwinds(instr) // a callback of a call that exits can panic before
 		if !exit && !runs || !engine.Reaches(d, instr, r.exits, blocked) {
 			return false
 		}
@@ -97,8 +97,8 @@ func (r *Results) exits(instr ssa.Instruction) bool {
 	})
 }
 
-// unwinds reports whether the code shows that instr can panic, or end the goroutine.
-func (r *Results) unwinds(instr ssa.Instruction) bool {
+// Unwinds reports whether the code shows that instr can panic, or end the goroutine.
+func (r *Results) Unwinds(instr ssa.Instruction) bool {
 	if _, ok := instr.(*ssa.Panic); ok {
 		// The SSA form also has a panic after a call that does not return, and after a select statement.
 		return instr.Pos().IsValid() && !slices.ContainsFunc(instr.Block().Instrs, func(other ssa.Instruction) bool {

@@ -769,6 +769,600 @@ func (s *store) BadPass(id string) string {
 `)
 }
 
+// TestNilResultDeferredPanic has deferred calls that panic, recover, hide a change in many calls, or change the type of the pointer.
+func TestNilResultDeferredPanic(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleNilResultUse, `package p
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+var errNone = errors.New("none")
+
+type failure error
+
+type user struct{ Name string }
+
+type store struct {
+	db   *sql.DB
+	off  bool
+	keep func()
+}
+
+func setError(p *error) {
+	if *p == nil {
+		*p = errNone
+	}
+}
+
+func resetError(p *error) { *p = nil }
+
+func maybePanic(id string) {
+	if id == "" {
+		panic("no id")
+	}
+}
+
+func catch() { recover() }
+
+func (s *store) findPanicBefore(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicBefore(id string) string {
+	u, err := s.findPanicBefore(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicDirect(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer func() {
+		if id == "" {
+			panic("no id")
+		}
+		if err == nil {
+			err = errNone
+		}
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicDirect(id string) string {
+	u, err := s.findPanicDirect(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicIndex(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer func() {
+		_ = id[0]
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicIndex(id string) string {
+	u, err := s.findPanicIndex(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicCallback(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer func() {
+		s.keep()
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicCallback(id string) string {
+	u, err := s.findPanicCallback(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicInner(id string) (u *user, err error) {
+	defer func() {
+		defer func() { recover() }()
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicInner(id string) string {
+	u, err := s.findPanicInner(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicDeep(id string) (u *user, err error) {
+	defer func() {
+		defer func() {
+			defer func() { recover() }()
+			maybePanic(id)
+			err = errNone
+		}()
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicDeep(id string) string {
+	u, err := s.findPanicDeep(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicNamed(id string) (u *user, err error) {
+	defer catch()
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicNamed(id string) string {
+	u, err := s.findPanicNamed(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicReset(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer setError(&err)
+	defer func() {
+		err = nil
+		maybePanic(id)
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicReset(id string) string {
+	u, err := s.findPanicReset(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicAfter(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer func() {
+		err = errNone
+		maybePanic(id)
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicAfter(id string) string {
+	u, err := s.findPanicAfter(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicNoRecover(id string) (u *user, err error) {
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicNoRecover(id string) string {
+	u, err := s.findPanicNoRecover(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicRecoverItself(id string) (u *user, err error) {
+	defer recover()
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicRecoverItself(id string) string {
+	u, err := s.findPanicRecoverItself(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicHandled(id string) (u *user, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicHandled(id string) string {
+	u, err := s.findPanicHandled(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicHandledIgnored(id string) (u *user, err error) {
+	defer func() {
+		if r := recover(); r == nil {
+			err = errNone
+		}
+	}()
+	defer func() { maybePanic(id) }()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadPanicHandledIgnored(id string) string {
+	u, err := s.findPanicHandledIgnored(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findPanicThenSet(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer setError(&err)
+	defer func() { maybePanic(id) }()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicThenSet(id string) string {
+	u, err := s.findPanicThenSet(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findPanicRecoverLater(id string) (u *user, err error) {
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	defer func() { recover() }()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodPanicRecoverLater(id string) string {
+	u, err := s.findPanicRecoverLater(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findRecoverPlain(id string) (u *user, err error) {
+	defer func() { recover() }()
+	defer setError(&err)
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodRecoverPlain(id string) string {
+	u, err := s.findRecoverPlain(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findRecoverNested(id string) (u *user, err error) {
+	defer func() { func() { recover() }() }()
+	defer func() {
+		maybePanic(id)
+		err = errNone
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodRecoverNested(id string) string {
+	u, err := s.findRecoverNested(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findDeepReset(id string) (u *user, err error) {
+	defer func() {
+		err = errNone
+		func() { func() { func() { func() { err = nil }() }() }() }()
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadDeepReset(id string) string {
+	u, err := s.findDeepReset(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findDeepPointer(id string) (u *user, err error) {
+	defer func() {
+		err = errNone
+		func() { func() { func() { func() { resetError(&err) }() }() }() }()
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadDeepPointer(id string) string {
+	u, err := s.findDeepPointer(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findChangedType(id string) (u *user, err error) {
+	defer setError(&err)
+	defer func() {
+		p := (*failure)(&err)
+		*p = nil
+	}()
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) GoodChangedType(id string) string {
+	u, err := s.findChangedType(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name
+}
+
+func (s *store) findChangedTypeReset(id string) (u *user, err error) {
+	p := (*failure)(&err)
+	defer func() { *p = nil }()
+	defer setError(&err)
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadChangedTypeReset(id string) string {
+	u, err := s.findChangedTypeReset(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+
+func (s *store) findChangedTypeUnclear(id string) (u *user, err error) {
+	p, other := (*failure)(&err), failure(nil)
+	if s.off {
+		p = &other
+	}
+	defer func(p *failure) { *p = nil }(p)
+	defer setError(&err)
+	name := ""
+	err = s.db.QueryRow("select", id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user{name}, nil
+}
+
+func (s *store) BadChangedTypeUnclear(id string) string {
+	u, err := s.findChangedTypeUnclear(id)
+	if err != nil {
+		return ""
+	}
+	return u.Name // want "can give nil and no error"
+}
+`)
+}
+
 // TestNilResultDeferredPackage uses the results of a different package.
 func TestNilResultDeferredPackage(t *testing.T) {
 	t.Parallel()

@@ -44,7 +44,7 @@ var NilResultAnalyzer = &analysis.Analyzer{
 	FactTypes:  []analysis.Fact{new(facts.NilWithoutError)},
 	ResultType: reflect.TypeFor[nilResults](),
 	Run: func(pass *analysis.Pass) (any, error) {
-		n := nilResults{pass, map[*ssa.Function]*ssa.Return{}}
+		n := nilResults{pass, map[*ssa.Function]*ssa.Return{}, map[*ssa.Return]bool{}}
 		// A function can pass on the results of a different one, so the search continues until it finds no new
 		// function.
 		engine.Repeat(pass.ResultOf[engine.Analyzer].(*engine.Program).Funcs, func(fn *ssa.Function) bool {
@@ -74,6 +74,8 @@ type nilResults struct {
 	pass *analysis.Pass
 	// known holds a return statement that gives nil without an error.
 	known map[*ssa.Function]*ssa.Return
+	// stays holds the answers of staysNil. The search of Run asks again for each round.
+	stays map[*ssa.Return]bool
 }
 
 // sendsData matches the names of functions that send data to a server. The server then usually gives an answer, and
@@ -280,7 +282,6 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 	if !givesNilOrError(fn.Signature) {
 		return nil
 	}
-	outcomes := n.pass.ResultOf[outcome.Analyzer].(*outcome.Results)
 	var found *ssa.Return
 	other := false
 	for _, b := range fn.Blocks {
@@ -290,7 +291,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 		}
 		value, err := engine.ReturnedValue(ret, 0), engine.ReturnedValue(ret, len(ret.Results)-1)
 		if engine.IsNilConst(value) && engine.IsNilConst(err) {
-			if found == nil && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) && staysNil(outcomes, ret) {
+			if found == nil && !knownToCaller(ret) && !callsArgument(ret) && !neverRuns(ret) && n.staysNil(ret) {
 				found = ret
 			}
 			continue
@@ -302,7 +303,7 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 			continue
 		}
 		if call, ok := first.Tuple.(*ssa.Call); ok && call.Call.StaticCallee() != nil && len(inspect.NilCheckEdges(first, true)) == 0 {
-			if _, ok := n.gives(call.Call.StaticCallee()); ok && staysNil(outcomes, ret) {
+			if _, ok := n.gives(call.Call.StaticCallee()); ok && n.staysNil(ret) {
 				found = ret
 			}
 		}
@@ -311,6 +312,16 @@ func (n nilResults) nilReturn(fn *ssa.Function) *ssa.Return {
 		return nil
 	}
 	return found
+}
+
+// staysNil is the function staysNil with a memory.
+func (n nilResults) staysNil(ret *ssa.Return) bool {
+	stays, ok := n.stays[ret]
+	if !ok {
+		stays = staysNil(n.pass.ResultOf[outcome.Analyzer].(*outcome.Results), ret)
+		n.stays[ret] = stays
+	}
+	return stays
 }
 
 // knownToCaller reports whether the nearest conditions of ret depend only on the arguments of the function:

@@ -9352,6 +9352,182 @@ func show(name string) {
 	fmt.Println(c.text)
 }
 `},
+	{name: "nilresultpanic", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() { recover() }()
+	defer func() {
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultinnerpanic", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		defer func() { recover() }()
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultdeepreset", rule: report.RuleNilResultUse, shows: "panic", unproven: true, code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		err = errors.New("default")
+		func() { func() { func() { func() { err = nil }() }() }() }()
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultpanicset", rule: "", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() { recover() }()
+	defer func() { err = errors.New("missing") }()
+	defer func() { maybePanic(name) }()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
+	{name: "nilresultpanichandled", rule: "", code: `
+type config struct{ text string }
+
+func demo() { show("missing") }
+
+func maybePanic(name string) {
+	if name == "missing" {
+		panic("no name")
+	}
+}
+
+func load(name string) (c *config, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	defer func() {
+		maybePanic(name)
+		err = errors.New("missing")
+	}()
+	data, err := os.ReadFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &config{string(data)}, nil
+}
+
+func show(name string) {
+	c, err := load(name)
+	if err != nil {
+		return
+	}
+	fmt.Println(c.text)
+}
+`},
 	{name: "nilresultvalue", rule: "", code: `
 type config struct{ text string }
 

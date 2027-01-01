@@ -3,6 +3,7 @@ package errcheck
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -26,44 +27,56 @@ import (
 // The search follows the two results, from the return statement back to the start of the function. In this direction, it finds the defer
 // statements of a run in the order in which the deferred calls run.
 
-// nilStates is a set of states of the two results. The state has bit 0 if the value is nil, and bit 1 if the error is nil. The set has the
-// bit s if the state s is possible.
-type nilStates uint8
+// A deferred call that panics stops before its next change. The other deferred calls then run, and the function returns if one of them
+// recovers. Thus the search also follows the panics.
+
+// lateStates is a set of states. Each state has the bits below, and the set has the bit s if the state s is possible.
+type lateStates uint16
 
 const (
-	bothNil   nilStates = 1 << 3
-	anyStates nilStates = 1<<4 - 1
+	valueNil  = iota // the value of the function is nil
+	errorNil         // the error of the function is nil
+	panicking        // a panic is in progress
+	recovered        // the last call of recover gave a value
+	stateBits
 )
 
-// where returns the states in which the result i is nil, or is not nil.
-func (s nilStates) where(i int, isNil bool) nilStates {
-	out := nilStates(0)
-	for state := range 4 {
-		if s&(1<<state) != 0 && (state>>i&1 == 1) == isNil {
+// where returns the states in which the given bit is on, or is off.
+func (s lateStates) where(bit int, on bool) lateStates {
+	out := lateStates(0)
+	for state := range 1 << stateBits {
+		if s&(1<<state) != 0 && (state>>bit&1 == 1) == on {
 			out |= 1 << state
 		}
 	}
 	return out
 }
 
-// set returns the states after the result i gets a value that is nil, or is not nil.
-func (s nilStates) set(i int, isNil bool) nilStates {
-	out := nilStates(0)
-	for state := range 4 {
+// set returns the states after the given bit changes to on or off.
+func (s lateStates) set(bit int, on bool) lateStates {
+	out := lateStates(0)
+	for state := range 1 << stateBits {
 		if s&(1<<state) == 0 {
 			continue
 		}
-		if isNil {
-			out |= 1 << (state | 1<<i)
+		if on {
+			out |= 1 << (state | 1<<bit)
 		} else {
-			out |= 1 << (state &^ (1 << i))
+			out |= 1 << (state &^ (1 << bit))
 		}
 	}
 	return out
 }
 
-// maxLateCalls is the largest number of calls, each inside of the one before, that the search follows.
-const maxLateCalls = 4
+// unknown returns the states after the given bit possibly changes.
+func (s lateStates) unknown(bit int) lateStates { return s.set(bit, true) | s.set(bit, false) }
+
+const (
+	// maxLateCalls is the largest number of calls, each inside of the one before, that the search follows.
+	maxLateCalls = 4
+	// maxLateBodies is the largest number of functions that one search examines. It counts a function again for each call.
+	maxLateBodies = 100
+)
 
 // lateResults examines the changes of the results of a function after a return statement.
 type lateResults struct {
@@ -72,6 +85,7 @@ type lateResults struct {
 	variables [2]*ssa.Alloc
 	// shared tells that code which the search does not follow can have the address of the variable.
 	shared [2]bool
+	bodies int // the number of functions that the search examined
 }
 
 // staysNil reports whether a run possibly gives nil and no error at ret, although ret sets both results to nil before the deferred calls.
@@ -85,7 +99,12 @@ func staysNil(outcomes *outcome.Results, ret *ssa.Return) bool {
 			}
 		}
 	}
-	return l.variables == [2]*ssa.Alloc{} || l.afterDeferred(ret, nil, bothNil, 0)&bothNil != 0
+	if l.variables == [2]*ssa.Alloc{} {
+		return true
+	}
+	start := lateStates(1 << (1<<valueNil | 1<<errorNil))
+	after := l.afterDeferred(ret, nil, start, 0)
+	return after.where(panicking, false).where(valueNil, true).where(errorNil, true) != 0
 }
 
 // hasOtherUser reports whether code that lateResults does not follow possibly has the address addr: the code keeps it, or gives it to a function
@@ -155,104 +174,153 @@ func (l *lateResults) resultAt(addr ssa.Value, args lateArgs) (i int, ok bool) {
 	return 0, false
 }
 
-// afterDeferred returns the states after the deferred calls of a run that gets to ret with one of the given states.
-func (l *lateResults) afterDeferred(ret *ssa.Return, args lateArgs, before nilStates, depth int) (after nilStates) {
-	start := ret.Parent().Blocks[0]
-	seen := make(map[*ssa.BasicBlock]nilStates)
-	var visit func(b *ssa.BasicBlock, states nilStates)
-	visit = func(b *ssa.BasicBlock, states nilStates) {
-		if states &^= seen[b]; states == 0 {
-			return
-		}
-		seen[b] |= states
-		engine.Work(b.Parent(), len(b.Instrs))
-		for _, instr := range slices.Backward(b.Instrs) {
+// afterDeferred returns the states after the deferred calls of a function that ends at the instruction end: a return statement, or a panic.
+// A run with a panic in progress after them does not return.
+func (l *lateResults) afterDeferred(end ssa.Instruction, args lateArgs, before lateStates, depth int) (after lateStates) {
+	start := end.Parent().Blocks[0]
+	seen := make(map[*ssa.BasicBlock]lateStates)
+	var visit func(b *ssa.BasicBlock, instrs []ssa.Instruction, states lateStates)
+	visit = func(b *ssa.BasicBlock, instrs []ssa.Instruction, states lateStates) {
+		engine.Work(b.Parent(), len(instrs))
+		for _, instr := range slices.Backward(instrs) {
 			if deferred, ok := instr.(*ssa.Defer); ok {
-				states = l.afterCall(&deferred.Call, args, states, depth)
+				returns, panics := l.afterCall(deferred, args, states, depth)
+				states = returns | panics.set(panicking, true)
 			}
 		}
 		if b == start {
 			after |= states
 		}
 		for _, pred := range b.Preds {
-			visit(pred, states)
+			if next := states &^ seen[pred]; next != 0 {
+				seen[pred] |= next
+				visit(pred, pred.Instrs, next)
+			}
 		}
 	}
-	visit(ret.Block(), before)
+	b := end.Block()
+	visit(b, b.Instrs[:slices.Index(b.Instrs, end)], before)
 	return after
 }
 
-// afterCall returns the states after call.
-func (l *lateResults) afterCall(call *ssa.CallCommon, args lateArgs, before nilStates, depth int) nilStates {
+// afterCall returns the states after a call or a deferred call that returns, and those of a call that panics.
+func (l *lateResults) afterCall(instr ssa.CallInstruction, args lateArgs, before lateStates, depth int) (returns, panics lateStates) {
+	call := instr.Common()
+	_, isDeferred := instr.(*ssa.Defer)
 	var fn *ssa.Function
 	captures := false
 	switch x := engine.Origin(call.Value).(type) {
 	case *ssa.Builtin:
-		return before
+		switch {
+		case x.Name() == "close":
+			return before, before
+		case x.Name() != "recover" || isDeferred: // a defer statement of recover itself does not stop a panic
+			return before, 0
+		}
+		return before.set(recovered, false), 0 // see afterBody for a call that recovers
 	case *ssa.Function:
 		fn = x
 	case *ssa.MakeClosure:
 		fn, captures = x.Fn.(*ssa.Function), true
 	}
-	isKnown := fn != nil && len(fn.Blocks) > 0 && len(fn.Params) == len(call.Args) && depth < maxLateCalls
+	isKnown := fn != nil && len(fn.Blocks) > 0 && len(fn.Params) == len(call.Args) && depth < maxLateCalls && l.bodies < maxLateBodies
 	// A function literal can use the parameters of the function around it.
 	inner := make(lateArgs)
 	if captures {
-		for p, i := range args {
-			inner[p] = i
-		}
+		maps.Copy(inner, args)
 	}
 	after, gets := before, false
 	for i, arg := range call.Args {
 		if result, ok := l.resultAt(arg, args); ok {
 			gets = true
+			after = after.unknown(result)
 			if isKnown {
 				inner[fn.Params[i]] = result
-			} else {
-				after = after.set(result, true) | after.set(result, false)
 			}
 		} else if isKnown {
 			delete(inner, fn.Params[i])
 		}
 	}
-	if isKnown && (gets || captures) {
-		return l.afterBody(fn, inner, before, depth+1)
+	// A deferred function can recover.
+	if isKnown && (gets || captures || isDeferred) {
+		return l.afterBody(fn, inner, before, depth+1, isDeferred)
 	}
-	return l.afterUnknown(after, nil)
+	after = l.afterUnknown(after)
+	if captures {
+		for i, variable := range l.variables {
+			if variable != nil {
+				after = after.unknown(i) // the function literal possibly has the variable
+			}
+		}
+	}
+	isStandard := fn != nil && fn.Pkg != nil && engine.IsStdlibPkg(fn.Pkg.Pkg.Path())
+	if isDeferred {
+		if !isStandard {
+			after |= after.where(panicking, true).set(panicking, false)
+		}
+		return after, after
+	}
+	if isStandard && !l.outcomes.Unwinds(instr) {
+		return after, 0
+	}
+	return after, after
 }
 
-// afterUnknown returns the states after code that is not known. If typ is not nil, the code stores only to an address of this type.
-func (l *lateResults) afterUnknown(states nilStates, typ types.Type) nilStates {
+// afterUnknown returns the states after code that the search does not follow.
+func (l *lateResults) afterUnknown(states lateStates) lateStates {
 	for i, variable := range l.variables {
-		if variable != nil && l.shared[i] && (typ == nil || types.Identical(typ, variable.Type())) {
-			states |= states.set(i, true) | states.set(i, false)
+		if variable != nil && l.shared[i] {
+			states = states.unknown(i)
 		}
 	}
 	return states
 }
 
-// afterBody returns the states when fn returns, if it starts with one of the given states. A run that does not return has no state.
-func (l *lateResults) afterBody(fn *ssa.Function, args lateArgs, before nilStates, depth int) (after nilStates) {
-	seen := make(map[*ssa.BasicBlock]nilStates)
-	var visit func(b *ssa.BasicBlock, states nilStates)
-	visit = func(b *ssa.BasicBlock, states nilStates) {
+// afterBody returns the states when fn returns, if it starts with one of the given states, and the states when it panics. A run that does
+// neither has no state. Only a deferred function can recover.
+func (l *lateResults) afterBody(fn *ssa.Function, args lateArgs, before lateStates, depth int, isDeferred bool) (returns, panics lateStates) {
+	l.bodies++
+	// end adds the states after the deferred calls of fn. These calls do not see a panic that was in progress before fn.
+	end := func(at ssa.Instruction, states lateStates, isPanic bool) {
+		for _, outer := range []bool{true, false} {
+			if from := states.where(panicking, outer); from != 0 {
+				after := l.afterDeferred(at, args, from.set(panicking, isPanic), depth)
+				returns |= after.where(panicking, false).set(panicking, outer)
+				panics |= after.where(panicking, true)
+			}
+		}
+	}
+	seen := make(map[*ssa.BasicBlock]lateStates)
+	var visit func(b *ssa.BasicBlock, states lateStates)
+	visit = func(b *ssa.BasicBlock, states lateStates) {
 		if states &^= seen[b]; states == 0 {
 			return
 		}
 		seen[b] |= states
 		engine.Work(fn, len(b.Instrs))
 		for _, instr := range b.Instrs {
+			if l.canPanic(instr, args) {
+				end(instr, states, true)
+			}
 			switch x := instr.(type) {
 			case *ssa.Store:
 				states = l.afterStore(x, args, states)
 			case *ssa.Call:
-				states = l.afterCall(&x.Call, args, states, depth)
+				if isDeferred && isRecover(x) {
+					states = states.where(panicking, true).set(panicking, false).set(recovered, true) |
+						states.where(panicking, false).set(recovered, false)
+					continue
+				}
+				after, aborted := l.afterCall(x, args, states, depth)
+				if states = after; aborted != 0 {
+					end(x, aborted, true)
+				}
 			case *ssa.Return:
-				after |= l.afterDeferred(x, args, states, depth)
+				end(x, states, false)
 			case *ssa.If:
-				if i, nilStep, ok := l.nilTest(x, args); ok {
-					visit(b.Succs[nilStep], states.where(i, true))
-					visit(b.Succs[1-nilStep], states.where(i, false))
+				if bit, step, ok := l.test(x, args); ok {
+					visit(b.Succs[step], states.where(bit, true))
+					visit(b.Succs[1-step], states.where(bit, false))
 					return
 				}
 			}
@@ -262,13 +330,73 @@ func (l *lateResults) afterBody(fn *ssa.Function, args lateArgs, before nilState
 		}
 	}
 	visit(fn.Blocks[0], before)
-	return after
+	return returns, panics
 }
 
-func (l *lateResults) afterStore(store *ssa.Store, args lateArgs, states nilStates) nilStates {
+// isRecover reports whether call is a call of the function recover.
+func isRecover(call *ssa.Call) bool {
+	builtin, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && builtin.Name() == "recover"
+}
+
+// canPanic reports whether instr possibly panics. It is false for a call; see afterCall.
+func (l *lateResults) canPanic(instr ssa.Instruction, args lateArgs) bool {
+	// isObject reports whether the pointer v is surely not nil.
+	isObject := func(v ssa.Value) bool {
+		if _, ok := l.resultAt(v, args); ok {
+			return true
+		}
+		for _, v := range []ssa.Value{v, engine.Origin(v)} {
+			switch v.(type) {
+			case *ssa.Alloc, *ssa.Global, *ssa.FreeVar, *ssa.FieldAddr, *ssa.IndexAddr:
+				return true
+			}
+		}
+		return false
+	}
+	switch x := instr.(type) {
+	case *ssa.Panic:
+		return l.outcomes.Unwinds(x)
+	case *ssa.UnOp:
+		return x.Op == token.MUL && !isObject(x.X)
+	case *ssa.Store:
+		return !isObject(x.Addr)
+	case *ssa.FieldAddr:
+		return !isObject(x.X)
+	case *ssa.TypeAssert:
+		return !x.CommaOk
+	case *ssa.BinOp:
+		// A comparison of two interfaces can also panic, but not one with nil.
+		switch x.Op {
+		case token.QUO, token.REM:
+			return inspect.IsBasic(x.Type(), types.IsInteger)
+		case token.EQL, token.NEQ:
+			return types.IsInterface(x.X.Type()) && !engine.IsNilConst(x.X) && !engine.IsNilConst(x.Y)
+		}
+		return false
+	case *ssa.IndexAddr:
+		_, isConst := x.Index.(*ssa.Const)
+		_, isNew := x.X.(*ssa.Alloc) // the list of arguments of a call
+		return !isConst || !isNew
+	case *ssa.Slice:
+		_, isNew := x.X.(*ssa.Alloc)
+		return !isNew || x.Low != nil || x.High != nil
+	case *ssa.Index, *ssa.MapUpdate, *ssa.Send, *ssa.MakeSlice, *ssa.SliceToArrayPointer, *ssa.Select:
+		return true
+	case *ssa.Lookup:
+		return true // a key can have a type without a comparison
+	}
+	return false
+}
+
+func (l *lateResults) afterStore(store *ssa.Store, args lateArgs, states lateStates) lateStates {
 	i, ok := l.resultAt(store.Addr, args)
 	if !ok {
-		return l.afterUnknown(states, store.Addr.Type())
+		switch engine.Origin(store.Addr).(type) {
+		case *ssa.Alloc, *ssa.Global, *ssa.FieldAddr, *ssa.IndexAddr:
+			return states // a different variable
+		}
+		return l.afterUnknown(states)
 	}
 	if from, ok := l.loaded(store.Val, store, args); ok {
 		return states.where(from, true).set(i, true) | states.where(from, false).set(i, false)
@@ -279,11 +407,12 @@ func (l *lateResults) afterStore(store *ssa.Store, args lateArgs, states nilStat
 	case inspect.IsDefinitelyNonNil(store.Val), inspect.IsError(store.Val.Type()) && l.outcomes.NeverNil(store.Val, store):
 		return states.set(i, false)
 	}
-	return states.set(i, true) | states.set(i, false)
+	return states.unknown(i)
 }
 
-// nilTest returns the result that branch compares with nil, and the step of the function if the result is nil.
-func (l *lateResults) nilTest(branch *ssa.If, args lateArgs) (i, nilStep int, ok bool) {
+// test returns the bit of the states that branch examines, and the step of the function if the bit is on: a comparison of a result, or of the
+// value of recover, with nil.
+func (l *lateResults) test(branch *ssa.If, args lateArgs) (bit, step int, ok bool) {
 	cond, holds := engine.PeelNot(branch.Cond, true)
 	test, ok := cond.(*ssa.BinOp)
 	if !ok || test.Op != token.EQL && test.Op != token.NEQ {
@@ -295,28 +424,38 @@ func (l *lateResults) nilTest(branch *ssa.If, args lateArgs) (i, nilStep int, ok
 	} else if !engine.IsNilConst(test.Y) {
 		return 0, 0, false
 	}
-	if i, ok = l.loaded(v, branch, args); ok && holds != (test.Op == token.EQL) {
-		nilStep = 1
+	isNilFirst := holds == (test.Op == token.EQL)
+	if call, isCall := v.(*ssa.Call); isCall && isRecover(call) && isUnchanged(call, branch) {
+		bit, ok, isNilFirst = recovered, true, !isNilFirst
+	} else {
+		bit, ok = l.loaded(v, branch, args)
 	}
-	return i, nilStep, ok
+	if !isNilFirst {
+		step = 1
+	}
+	return bit, step, ok
 }
 
 // loaded returns the index of the result that v has, if this result surely has the same value at the instruction at.
 func (l *lateResults) loaded(v ssa.Value, at ssa.Instruction, args lateArgs) (i int, ok bool) {
 	load, isLoad := v.(*ssa.UnOp)
-	if !isLoad || load.Op != token.MUL || load.Block() != at.Block() {
+	if !isLoad || load.Op != token.MUL || !isUnchanged(load, at) {
 		return 0, false
 	}
-	instrs := at.Block().Instrs
-	between := instrs[slices.Index(instrs, ssa.Instruction(load)):slices.Index(instrs, at)]
-	if slices.ContainsFunc(between, func(instr ssa.Instruction) bool {
+	return l.resultAt(load.X, args)
+}
+
+// isUnchanged reports whether the two instructions are in one block, and no store or call is between them.
+func isUnchanged(from, to ssa.Instruction) bool {
+	if from.Block() != to.Block() {
+		return false
+	}
+	instrs := to.Block().Instrs
+	return !slices.ContainsFunc(instrs[slices.Index(instrs, from)+1:slices.Index(instrs, to)], func(instr ssa.Instruction) bool {
 		switch instr.(type) {
 		case *ssa.Store, *ssa.Call:
 			return true
 		}
 		return false
-	}) {
-		return 0, false
-	}
-	return l.resultAt(load.X, args)
+	})
 }
