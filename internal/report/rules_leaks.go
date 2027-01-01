@@ -601,7 +601,7 @@ var leaksRules = []RuleInfo{
 		Severity:    SeverityError,
 		Selection:   OnRequest,
 		Summary:     "Test that does not find a wrapped error",
-		Finds:       "A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf` or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As`",
+		Finds:       "A test with `os.IsNotExist`, `==`, or a type assertion for an error from a function that always puts its errors inside a new one with `fmt.Errorf`, `errors.Join`, or `errors.Wrap`. The test never succeeds; use `errors.Is` or `errors.As`",
 		Cause:       "os.IsNotExist, the operator ==, and a type assertion examine only the outer error. If the called function always puts the error inside a new one, for example with fmt.Errorf, the test never succeeds. The code for this error then never runs.",
 		Fix:         "Use errors.Is or errors.As, which also examine the wrapped errors.",
 		Consequence: ConsequenceWrong,

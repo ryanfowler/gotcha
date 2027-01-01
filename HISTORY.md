@@ -3515,3 +3515,11 @@ Now a call before the use counts if it possibly ends the run:
 statement sets it before the deferred call runs, but the call kept the nil value from the `defer` statement. Now such a return statement counts as an
 assignment. `return nil` and `return err` do not count, and neither does a result without a name or a different result. If the function also has an
 assignment, the finding still names the assignment, so the earlier findings stay the same.
+
+## More errors that are always new
+
+`wrapped-error-test` now also knows `errors.Join`, which never gives one of its arguments. It also follows a variable that has more than one possible
+value, or that a deferred function literal captures. This is true for the error of the test, and for the error that the called function returns, as in
+`all = errors.Join(all, err)` in a loop. Each possible value must be nil or a new error, or the rule stays silent. The search examines a value only one
+time, and it does not look into the arguments of a call, so a variable that gets its own value does not give a search without an end. The rule also stays silent
+if a function that is not deferred can change the variable, such as the body of a loop over a function.

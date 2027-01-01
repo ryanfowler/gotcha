@@ -196,5 +196,138 @@ func Good(name string) bool {
 	}
 	return os.IsNotExist(direct(name))
 }
+
+func join(name string) error {
+	if err := os.Remove(name); err != nil {
+		return errors.Join(errors.New("remove"), err)
+	}
+	return nil
+}
+
+func joinAll(names []string) error {
+	var all error
+	for _, name := range names {
+		all = errors.Join(all, os.Remove(name))
+	}
+	return all
+}
+
+func joinEach(each func(yield func(string) bool)) error {
+	var all error
+	for name := range each {
+		all = errors.Join(all, os.Remove(name))
+	}
+	return all
+}
+
+func BadJoin(name string) bool {
+	return join(name) == os.ErrNotExist // want "the comparison with os.ErrNotExist never finds its error"
+}
+
+func BadJoinAll(names []string) bool {
+	return os.IsNotExist(joinAll(names)) // want "never finds its error"
+}
+
+// The body of the loop is a function literal that changes the variable, so the value is not known.
+func UnknownJoinEach(each func(yield func(string) bool)) bool {
+	return os.IsNotExist(joinEach(each))
+}
+
+func BadCaptured(name string) error {
+	var err error
+	defer func() {
+		if err != nil {
+			fmt.Println(err)
+		}
+	}()
+	_, err = load(name)
+	if err == os.ErrNotExist { // want "never finds its error"
+		return nil
+	}
+	return err
+}
+
+func BadReplaced(name string) bool {
+	err := os.Remove(name)
+	defer func() { fmt.Println(err) }()
+	err = join(name)
+	return err == os.ErrNotExist // want "never finds its error"
+}
+
+func BadEither(name string, all bool) bool {
+	err := join(name)
+	if all {
+		_, err = load(name)
+	}
+	return err == os.ErrNotExist // want "never finds its error"
+}
+
+func GoodEither(name string, all bool) bool {
+	err := join(name)
+	if all {
+		err = os.Remove(name)
+	}
+	return err == os.ErrNotExist
+}
+
+func GoodCapturedEither(name string, all bool) bool {
+	var err error
+	defer func() { fmt.Println(err) }()
+	err = join(name)
+	if all {
+		err = os.Remove(name)
+	}
+	return err == os.ErrNotExist
+}
+
+func GoodLoop(names []string) bool {
+	var err error
+	defer func() { fmt.Println(err) }()
+	for _, name := range names {
+		if err == os.ErrNotExist {
+			return true
+		}
+		err = join(name)
+		if name == "" {
+			err = os.Remove(name)
+		}
+	}
+	return false
+}
+
+func GoodChanged(name string) bool {
+	var err error
+	set := func() { err = os.Remove(name) }
+	err = join(name)
+	set()
+	return err == os.ErrNotExist
+}
+
+func GoodAddress(name string) bool {
+	err := join(name)
+	change(&err)
+	return err == os.ErrNotExist
+}
+
+func change(err *error) { *err = os.ErrNotExist }
+
+func GoodParameter(err error, name string) bool {
+	defer func() { fmt.Println(err) }()
+	if name != "" {
+		err = join(name)
+	}
+	return err == os.ErrNotExist
+}
+
+func joinOrPlain(name string) (err error) {
+	if name == "" {
+		err = errors.Join(io.EOF, os.ErrNotExist)
+	} else {
+		err = os.Remove(name)
+	}
+	return err
+}
+
+func GoodJoinOrPlain(name string) bool { return joinOrPlain(name) == os.ErrNotExist }
 `)
 }
