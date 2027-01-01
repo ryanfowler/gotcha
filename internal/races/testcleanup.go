@@ -8,25 +8,20 @@ import (
 
 // hasCleanup reports whether the test of s can run code after it returns that possibly waits for a signal of release: a function that the
 // test, or other code that gets the test, gives to Cleanup.
+//
+// The search does not examine the code of other goroutines. The test ends without their cleanups, unless it waits until they exist. The
+// order of the signals shows such a wait.
 func (c *checker) hasCleanup(s *summary, release channel) bool {
-	inGoroutine := &cleanupSearch{c: c, s: s, release: release, seen: make(map[ssa.Value]bool)}
-	inGoroutine.inGoroutine = inGoroutine
-	search := &cleanupSearch{c: c, s: s, release: release, unknown: true, inGoroutine: inGoroutine, seen: make(map[ssa.Value]bool)}
+	search := &cleanupSearch{c: c, release: release, seen: make(map[ssa.Value]bool)}
 	return search.held(s.fn.Params[0])
 }
 
 // cleanupSearch follows a test through the code that gets it. Each method reports true if it finds a cleanup that possibly waits for a
-// signal of release.
+// signal of release, or a use of the test that it cannot follow, such as a field that holds the test.
 type cleanupSearch struct {
 	c       *checker
-	s       *summary // of the test
 	release channel
-	// unknown is the answer for a use of the test that the search cannot follow, such as a field that holds the test.
-	unknown bool
-	// inGoroutine is the search for the code of other goroutines. They can add a cleanup before the test ends, and then tell the test. But
-	// most of their unknown uses are assertions, so unknown is false there.
-	inGoroutine *cleanupSearch
-	seen        map[ssa.Value]bool
+	seen    map[ssa.Value]bool
 }
 
 // waits examines a call of Cleanup.
@@ -40,12 +35,13 @@ func (f *cleanupSearch) waits(call ssa.CallInstruction) bool {
 func (f *cleanupSearch) passed(call ssa.CallInstruction, i int) bool {
 	callee := f.c.callee(call)
 	if callee == nil || len(callee.Blocks) == 0 || len(callee.Params) != len(call.Common().Args) {
-		return f.unknown
+		return true
 	}
 	return f.held(callee.Params[i])
 }
 
-// held examines the uses of v, which is the test, an interface that contains it, or the address of a variable that holds one of them.
+// held examines the uses of v, which is the test, an interface that contains it, its method value Cleanup, or the address of a variable
+// that holds one of them.
 func (f *cleanupSearch) held(v ssa.Value) bool {
 	if f.seen[v] {
 		return false
@@ -57,7 +53,7 @@ func (f *cleanupSearch) held(v ssa.Value) bool {
 // used examines one use of v; see held.
 func (f *cleanupSearch) used(v ssa.Value, instr ssa.Instruction) bool {
 	switch x := instr.(type) {
-	case *ssa.BinOp, *ssa.DebugRef:
+	case *ssa.Go, *ssa.BinOp, *ssa.DebugRef:
 		return false
 	case *ssa.UnOp, *ssa.FieldAddr, *ssa.Phi, *ssa.MakeInterface, *ssa.ChangeInterface:
 		return f.held(x.(ssa.Value)) // most methods of T come from an embedded struct
@@ -70,11 +66,11 @@ func (f *cleanupSearch) used(v ssa.Value, instr ssa.Instruction) bool {
 		}
 	case *ssa.MakeClosure:
 		if m, _ := testMethodValue(x); m != nil {
-			return m.Name() == "Cleanup"
+			return m.Name() == "Cleanup" && f.held(x)
 		}
 		fn := x.Fn.(*ssa.Function)
 		if f.c.onlyInGoroutine(x) {
-			f = f.inGoroutine
+			return false
 		}
 		for i, bound := range x.Bindings {
 			if bound == v && f.held(fn.FreeVars[i]) {
@@ -82,16 +78,17 @@ func (f *cleanupSearch) used(v ssa.Value, instr ssa.Instruction) bool {
 			}
 		}
 		return false
-	case *ssa.Go:
-		return f.inGoroutine.called(v, x)
 	case ssa.CallInstruction:
 		return f.called(v, x)
 	}
-	return f.unknown
+	return true
 }
 
-// called examines a call that has v as its receiver or as an argument.
+// called examines a call that has v as its function, its receiver, or an argument.
 func (f *cleanupSearch) called(v ssa.Value, call ssa.CallInstruction) bool {
+	if common := call.Common(); common.Value == v && !common.IsInvoke() {
+		return f.waits(call) // v is the method value Cleanup
+	}
 	m, _ := testMethod(call)
 	if common := call.Common(); m == nil && common.IsInvoke() && common.Value == v {
 		m = common.Method // the code has its own interface for a test

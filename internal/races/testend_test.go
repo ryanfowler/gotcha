@@ -94,6 +94,45 @@ func TestGoroutineAddsOtherCleanup(t *testing.T) {
 	}()
 }
 
+// The test does not wait until the goroutine adds the cleanup.
+func TestGoroutineAddsWaitingCleanup(t *testing.T) {
+	end := make(chan int)
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		t.Cleanup(func() { <-end })
+		close(end)
+	}()
+}
+
+func TestOtherGoroutineAddsCleanup(t *testing.T) {
+	end := make(chan int)
+	go func() { t.Cleanup(func() { <-end }) }()
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		close(end)
+	}()
+}
+
+func TestStartedVariable(t *testing.T) {
+	end := make(chan int)
+	work := func() {
+		t.Error("late") // want "t is used in the goroutine"
+		helper.Check(t)
+		close(end)
+	}
+	go work()
+}
+
+func TestOtherCleanupByValue(t *testing.T) {
+	end := make(chan int)
+	add := t.Cleanup
+	add(func() {})
+	go func() {
+		t.Error("late") // want "t is used in the goroutine"
+		close(end)
+	}()
+}
+
 // The search for a cleanup ends in functions that call each other.
 func TestRecursive(t *testing.T) {
 	countDown(t, 3)
@@ -326,6 +365,67 @@ func work(t *testing.T, ready, end chan int) {
 	close(ready)
 	t.Error("in time")
 	close(end)
+}
+
+// A second goroutine adds the cleanup before the test can end.
+func TestHandshakeWithOther(t *testing.T) {
+	ready, end := make(chan int), make(chan int)
+	go func() {
+		t.Cleanup(func() { <-end })
+		close(ready)
+	}()
+	go func() {
+		t.Error("in time")
+		close(end)
+	}()
+	<-ready
+}
+
+func TestHandshakeWithOtherElsewhere(t *testing.T) {
+	ready, end := make(chan int), make(chan int)
+	go func() {
+		helper.Wait(t, end)
+		close(ready)
+	}()
+	go func() {
+		t.Error("in time")
+		close(end)
+	}()
+	<-ready
+}
+
+// The goroutine uses t before it tells the test to continue.
+func TestHandshakeAfterUse(t *testing.T) {
+	ready, end := make(chan int), make(chan int)
+	go func() {
+		t.Error("in time")
+		t.Cleanup(func() { <-end })
+		close(ready)
+		close(end)
+	}()
+	<-ready
+}
+
+func TestCleanupValueFirst(t *testing.T) {
+	end := make(chan int)
+	add := t.Cleanup
+	add(func() { <-end })
+	startOn(t, end)
+}
+
+func TestCleanupValueToHelper(t *testing.T) {
+	end := make(chan int)
+	addWait(t.Cleanup, end)
+	startOn(t, end)
+}
+
+func addWait(add func(func()), end chan int) { add(func() { <-end }) }
+
+func TestCleanupValueInClosure(t *testing.T) {
+	end := make(chan int)
+	add := t.Cleanup
+	func() { add(func() { <-end }) }()
+	startOn(t, end)
 }
 
 // The same closure also runs in the test, and adds the cleanup there.
