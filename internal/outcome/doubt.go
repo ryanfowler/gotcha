@@ -110,10 +110,14 @@ func testedPart(cond ast.Expr, b *ssa.BasicBlock) sourceTest {
 	}
 	add(cond, false)
 	// A block for a later part comes after the blocks of all the parts from which a run gets to it.
+	known := make(map[*ssa.BasicBlock]int) // many runs of a long condition get to one block
 	var before func(b *ssa.BasicBlock) int
 	before = func(b *ssa.BasicBlock) int {
 		for strings.HasPrefix(b.Comment, "binop.") {
 			b = b.Idom()
+		}
+		if parts, ok := known[b]; ok {
+			return parts
 		}
 		parts := 0
 		if b.Comment == "cond.true" || b.Comment == "cond.false" {
@@ -121,6 +125,7 @@ func testedPart(cond ast.Expr, b *ssa.BasicBlock) sourceTest {
 				parts = max(parts, before(pred)+1)
 			}
 		}
+		known[b] = parts
 		return parts
 	}
 	return parts[min(before(b), len(parts)-1)]

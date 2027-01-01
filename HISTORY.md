@@ -3664,6 +3664,9 @@ other searches have a small limit, or remember their values.
 `canSucceed` in `internal/outcome` still doubled for `err = errors.Join(err, err)`: 25 such lines needed 71 seconds. Its exact search did not use the
 memory of the first search, because its answer also depends on the way to the call. It now keeps its answers until the end of one question.
 
+The search for the line of a condition (`testedPart` in `internal/outcome`) had this problem too, for a condition such as `(a || b) && (a || b) && ...`.
+Now it remembers the number of each block.
+
 ## A body that the code replaced
 
 `use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in

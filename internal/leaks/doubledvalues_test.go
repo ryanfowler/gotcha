@@ -84,6 +84,21 @@ func Close(name, text string) error {
 	}
 	return f.Close()
 }`,
+		"condition with many parts": `
+import "os"
+
+func Close(name string, n int) error {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if (n > 1 || name == "a") &&
+		(n > 1 || name == "a") && // 40 times
+		name != "b" {
+		return nil
+	}
+	return f.Close()
+}`,
 		"text without a constant part": `
 import "os"
 
