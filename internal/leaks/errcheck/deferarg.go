@@ -49,7 +49,8 @@ func checkDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.D
 	if statement == nil {
 		return
 	}
-	for i, arg := range statement.Call.Args {
+	receivers := sourceReceivers(c, statement.Call, &deferred.Call)
+	for i, arg := range statement.Call.Args[receivers:] {
 		id, ok := ast.Unparen(arg).(*ast.Ident)
 		if !ok {
 			continue
@@ -80,8 +81,22 @@ func deferStatement(function ast.Node, pos token.Pos) (found *ast.DeferStmt) {
 	return found
 }
 
-// sourceArgument returns the value of the argument with the index i in the source of a call, or nil. The
-// source does not have the receiver, and it can have many arguments for the last parameter.
+// sourceReceivers returns the number of arguments in source, a call, that are the receiver of its method: one for a method expression
+// such as logger.done(l, err), if call has the method itself as its callee, and none for l.done(err).
+func sourceReceivers(c *inspect.Checker, source *ast.CallExpr, call *ssa.CallCommon) int {
+	if call.IsInvoke() || call.Signature().Recv() == nil {
+		return 0
+	}
+	if selector, ok := ast.Unparen(source.Fun).(*ast.SelectorExpr); ok {
+		if selection := c.Pass.TypesInfo.Selections[selector]; selection != nil && selection.Kind() == types.MethodVal {
+			return 0
+		}
+	}
+	return 1 // also for a variable with the method expression
+}
+
+// sourceArgument returns the value of the argument with the index i in the source of a call, or nil. The index does not count the
+// receiver. The source can have many arguments for the last parameter.
 func sourceArgument(call *ssa.CallCommon, i int) ssa.Value {
 	args, params := call.Args, call.Signature().Params().Len()
 	if len(args) > params {
