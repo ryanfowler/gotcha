@@ -142,7 +142,7 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.
 - **Exposure**: where the code is reached from (`request-handler`, `background`,
-  `startup`, `command`, `test`, or `library`).
+  `library`, `command`, `startup`, or `test`).
 
 gotcha uses all the code of the module to find the calls of a function: also
 files for other systems, build tags, and nested modules. Other modules can call

@@ -49,7 +49,7 @@ const (
 	ExposureLibrary    = "library"         // code that other packages call
 )
 
-// Exposures lists the exposures, the most exposed first. A request or a goroutine can run the
+// Exposures lists the exposures in the order of their priority in the output. A request or a goroutine can run the
 // defect again and again in a process that keeps running. For library code, gotcha does not know
 // this. A command and an init function usually run one time.
 var Exposures = []string{ExposureRequest, ExposureBackground, ExposureLibrary, ExposureCommand, ExposureStartup, ExposureTest}

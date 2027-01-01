@@ -62,6 +62,9 @@ const (
 // steps, and how to correct the code. A summary ends the output; it is also
 // there if there are no findings.
 //
+// The findings have the order of WriteText in reverse, so the most important
+// ones are at the end. Findings with equal priority keep the order of the report.
+//
 // The format can change between versions. A program must read the
 // output of WriteText, WriteJSON, or WriteSARIF.
 func (r *Report) WritePretty(w io.Writer, o PrettyOptions) error {
