@@ -50,6 +50,8 @@ type bufferedWriter struct {
 	// boundary is true if the function writes a boundary of a multipart.Writer itself, for example
 	// to send a large file between two buffers.
 	boundary bool
+	// unsure is true if a function gets the writer and possibly ends it, but its code does not show this.
+	unsure bool
 }
 
 // CheckFlushes reports a function that reads a buffer before the writer that fills it gave
@@ -81,6 +83,10 @@ func confirmIf(c *inspect.Checker, w *bufferedWriter, sure bool, f *claim.Findin
 		call, ok := write.(ssa.CallInstruction)
 		return ok && slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return canHaveAnyLength(c, arg, 0) })
 	}) {
+		return
+	}
+	if w.unsure {
+		f.Confirm("No function that gets the writer ends it.")
 		return
 	}
 	f.Confirm()
@@ -154,10 +160,12 @@ func (w *bufferedWriter) follow() bool {
 }
 
 // trace is follow for one value that holds the writer. depth is the number of functions
-// between the maker of the writer and the function of the value.
+// between the maker of the writer and the function of the value. After a use that is not known, trace continues, because a later use can show that
+// the function ends the writer.
 func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 	values := []ssa.Value{writer}
 	seen := make(map[ssa.Value]bool)
+	known := true
 	unknown := false // a function that has no code here gets the writer
 	for len(values) > 0 {
 		v := values[len(values)-1]
@@ -166,30 +174,41 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 			continue
 		}
 		seen[v] = true
+		isInterface := types.IsInterface(v.Type()) && isWriterOnly(v.Type())
 		for _, ref := range *v.Referrers() {
 			switch x := ref.(type) {
 			case *ssa.DebugRef, *ssa.BinOp:
 			case *ssa.FieldAddr:
-				if !onlySets(x) {
-					return false
-				}
+				known = known && onlySets(x)
 			case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.UnOp:
 				values = append(values, x.(ssa.Value))
+			case *ssa.TypeAssert:
+				switch {
+				case depth == 0:
+					known = false // the function expects different writers
+				case w.canHaveType(x.AssertedType):
+					values = append(values, x)
+				}
+			case *ssa.Extract: // of a type assertion
+				if x.Index == 0 {
+					values = append(values, x)
+				}
 			case *ssa.Store:
 				if x.Addr == v {
 					continue
 				}
 				cell, ok := x.Addr.(*ssa.Alloc)
 				if !ok {
-					return false
+					known = false
+					continue
 				}
 				values = append(values, cell)
 			case *ssa.MakeClosure:
 				lit := x.Fn.(*ssa.Function)
 				inner, ok := w.usedIn(lit.FreeVars[slices.Index(x.Bindings, v)], depth)
+				known = known && ok
+				w.unsure = w.unsure || inner.unsure
 				switch {
-				case !ok:
-					return false
 				case !inner.isEnded():
 					if len(inner.writes) > 0 {
 						w.writes = append(w.writes, x)
@@ -197,7 +216,7 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 				case engine.OnlyDeferred(x):
 					w.deferred = x
 				default:
-					return false
+					w.ends, known = append(w.ends, x), false
 				}
 			case ssa.CallInstruction:
 				name, on := inspect.MethodCall(x.Common())
@@ -208,43 +227,63 @@ func (w *bufferedWriter) trace(writer ssa.Value, depth int) bool {
 				case on == v && endsWriter(name):
 					w.ends = append(w.ends, x)
 				case on == v && name == "Reset": // the writer now fills a different buffer
-					return false
+					known = false
 				case on == v:
 					w.boundary = w.boundary || name == "Boundary" && makesBoundary(x)
 					if !slices.Contains(notWrites, name) {
 						w.writes = append(w.writes, x)
 					}
-				case types.IsInterface(v.Type()) && isWriterOnly(v.Type()):
-					if w.copiesDirectly(x.Common()) {
-						continue
-					}
-					if !w.canOnlyWrite(x.Common()) {
-						return false
-					}
-					if callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v); callee != nil && i >= 0 && i < len(callee.Params) && len(callee.Blocks) > 0 {
-						if inner, ok := w.usedIn(callee.Params[i], depth); ok && len(inner.writes) == 0 {
-							continue // for example, a function that calls io.Copy
-						}
-					}
-					w.writes = append(w.writes, x)
+				case isInterface && w.copiesDirectly(x.Common()):
+				case isInterface && w.canFlushItself(x.Common()):
+					known = false
 				default:
+					w.writes = append(w.writes, x)
 					callee, i := x.Common().StaticCallee(), slices.Index(x.Common().Args, v)
 					if callee == nil || i < 0 || i >= len(callee.Params) || len(callee.Blocks) == 0 {
-						unknown = true
-					} else if inner, ok := w.usedIn(callee.Params[i], depth); inner.isEnded() || !ok {
-						return false
-					} else if len(inner.writes) == 0 {
+						// A function of the standard library does not end a writer that it gets as an io.Writer.
+						w.unsure = w.unsure || !isInterface || !isStandard(x.Common())
+						unknown = unknown || !isInterface
 						continue
 					}
-					w.writes = append(w.writes, x)
+					inner, ok := w.usedIn(callee.Params[i], depth)
+					switch {
+					case inner.isEnded():
+						w.ends, known = append(w.ends, x), false
+					case ok && len(inner.writes) == 0: // for example, a function that calls io.Copy
+						w.writes = w.writes[:len(w.writes)-1]
+					default:
+						w.unsure = w.unsure || inner.unsure || !ok
+						known = known && (ok || isInterface)
+					}
 				}
 			default:
-				return false
+				known = false
 			}
 		}
 	}
 	// If the function has the deferred call, it does not expect that other code ends the writer.
-	return !unknown || w.deferred != nil
+	return known && (!unknown || w.deferred != nil)
+}
+
+// canHaveType reports whether a type assertion of the writer to t can succeed.
+func (w *bufferedWriter) canHaveType(t types.Type) bool {
+	made := w.made.Type()
+	if results, ok := made.(*types.Tuple); ok {
+		made = results.At(0).Type()
+	}
+	if types.IsInterface(made) {
+		return true
+	}
+	if methods, ok := t.Underlying().(*types.Interface); ok {
+		return types.Implements(made, methods)
+	}
+	return types.Identical(made, t)
+}
+
+// isStandard reports whether call calls a known function of the standard library.
+func isStandard(call *ssa.CallCommon) bool {
+	callee := engine.CalleeOf(call)
+	return call.StaticCallee() != nil && callee != nil && callee.Pkg() != nil && engine.IsStdlibPkg(callee.Pkg().Path())
 }
 
 // onlySets reports whether the code only sets the field, as in w.Comma = ';'.
@@ -294,14 +333,10 @@ var neverFlushes = engine.NewFuncSet(map[string]string{
 	"(*text/template.Template) (*html/template.Template)": "Execute ExecuteTemplate",
 })
 
-// canOnlyWrite reports whether a function that gets a bufio.Writer as an interface cannot flush it. For example,
+// canFlushItself reports whether the writer is a bufio.Writer, and a function that gets it as an interface can flush it. For example,
 // jpeg.Encode, csv.NewWriter, and xml.NewEncoder use the bufio.Writer itself, and flush it.
-func (w *bufferedWriter) canOnlyWrite(call *ssa.CallCommon) bool {
-	if engine.CalleeOf(&w.made.Call).Pkg().Path() != "bufio" {
-		return true
-	}
-	callee := engine.CalleeOf(call)
-	return neverFlushes.HasFunc(callee)
+func (w *bufferedWriter) canFlushItself(call *ssa.CallCommon) bool {
+	return engine.CalleeOf(&w.made.Call).Pkg().Path() == "bufio" && !neverFlushes.HasFunc(engine.CalleeOf(call))
 }
 
 // usedIn follows the writer in a function that gets it as a parameter or as a captured variable.

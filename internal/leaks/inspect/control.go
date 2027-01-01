@@ -124,7 +124,7 @@ func DecidedStep(from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	if !ok {
 		return nil
 	}
-	switch v := valueAfter(branch.Cond, from, to); {
+	switch v := (&valuesAfter{from: from, to: to}).of(branch.Cond); {
 	case v == nil || v.Kind() != constant.Bool:
 		return nil
 	case constant.BoolVal(v):
@@ -133,9 +133,32 @@ func DecidedStep(from, to *ssa.BasicBlock) *ssa.BasicBlock {
 	return to.Succs[1]
 }
 
-// valueAfter returns the constant that v, an operand of the branch at the end of block
-// to, has after a step from block from to block to. It returns nil if v is not known.
-func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
+// valuesAfter finds the constants that the operands of the branch at the end of block to
+// have after a step from block from to block to.
+type valuesAfter struct {
+	from, to *ssa.BasicBlock
+	sums     map[*ssa.BinOp]constant.Value // the results that are known
+}
+
+// of returns the constant v, or nil if v is not known.
+func (s *valuesAfter) of(v ssa.Value) constant.Value {
+	op, ok := v.(*ssa.BinOp)
+	if !ok {
+		return s.find(v)
+	}
+	value, ok := s.sums[op]
+	if !ok {
+		value = s.find(v)
+		if s.sums == nil {
+			s.sums = make(map[*ssa.BinOp]constant.Value)
+		}
+		s.sums[op] = value
+	}
+	return value
+}
+
+// find is of for a value that is not in sums.
+func (s *valuesAfter) find(v ssa.Value) constant.Value {
 	switch x := v.(type) {
 	case *ssa.Const:
 		return x.Value
@@ -145,19 +168,19 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		}
 	}
 	// A value from a different block can be from an earlier iteration.
-	if instr, ok := v.(ssa.Instruction); !ok || instr.Block() != to {
+	if instr, ok := v.(ssa.Instruction); !ok || instr.Block() != s.to {
 		return nil
 	}
 	switch x := v.(type) {
 	case *ssa.Phi:
-		if k, ok := x.Edges[slices.Index(to.Preds, from)].(*ssa.Const); ok {
+		if k, ok := x.Edges[slices.Index(s.to.Preds, s.from)].(*ssa.Const); ok {
 			return k.Value
 		}
 	case *ssa.UnOp:
 		if x.Op != token.NOT {
 			return nil
 		}
-		if operand := valueAfter(x.X, from, to); operand != nil {
+		if operand := s.of(x.X); operand != nil {
 			return constant.UnaryOp(token.NOT, operand, 0)
 		}
 	case *ssa.BinOp:
@@ -165,7 +188,7 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		if !isText && !IsBasic(x.X.Type(), types.IsInteger) {
 			return nil
 		}
-		a, b := valueAfter(x.X, from, to), valueAfter(x.Y, from, to)
+		a, b := s.of(x.X), s.of(x.Y)
 		if a == nil || b == nil {
 			return nil
 		}
@@ -181,7 +204,7 @@ func valueAfter(v ssa.Value, from, to *ssa.BasicBlock) constant.Value {
 		}
 	case *ssa.Extract:
 		next, ok := x.Tuple.(*ssa.Next)
-		if !ok || x.Index != 0 || to.Dominates(from) {
+		if !ok || x.Index != 0 || s.to.Dominates(s.from) {
 			return nil
 		}
 		if rng, ok := next.Iter.(*ssa.Range); ok && engine.HasEntry(rng) {

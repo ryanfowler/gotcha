@@ -3630,6 +3630,39 @@ could change the output, and now have a fixed order:
 - `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
 - The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
 
+## A function that ends the writer that it gets
+
+`unflushed-writer` gave a proven finding for correct code: a function got a `gzip.Writer` as an `io.Writer`, wrote the data, and closed the writer with
+`w.(io.Closer)`. The rule now follows the type assertion in a function of the same package:
+
+- There is no finding if the function calls `Close` or `Flush` after the type assertion, also through a second function.
+- A type assertion that fails for the writer has no effect. For example, the method `Flush` of a `gzip.Writer` gives an error, so `w.(http.Flusher)` fails.
+- If the function puts the writer in an object, or gives it to a method of an interface, the finding is `likely`.
+
+For a function of another package, the finding is `likely`. Before, it was `proven`. No fact tells what such a function does with a writer. The functions of
+the standard library are the exception: their code has no type assertion that can end one of these writers, apart from a `bufio.Writer`.
+
+Real projects did not help with the choice between `likely` and no finding. The rule has no finding in 9 projects (3 of them loaded only in part) or in the
+dependencies of 6 of them, before and after the change. `likely` stays, because a function that gets an `io.Writer` rarely closes it.
+
+Known gap: a function of another package that closes the writer still gives a wrong `likely` finding.
+
+## More searches whose time doubles
+
+`needsContent` of `drained-reader` did not remember the values that it examined, so 27 lines such as `s = s + s` needed a long time. All the functions in
+`internal/leaks` and `internal/locks` that call themselves were then read, and the tests of both packages also ran with such lines after each
+assignment. Five more searches had the same problem, and a small program shows it for each of them:
+
+- `partsOf` and `isOwn` of `lost-deferred-error`, for `err = errors.Join(err, err)` and `f = either(f, f)`.
+- `isFile` of `unchecked-download`, for `w = io.MultiWriter(w, w)`.
+- `DecidedStep` in `internal/leaks/inspect`, for the sums in a condition.
+- `endsAfterFirst` in `internal/locks`, for the sums in the condition of a loop.
+
+`IsNotEmpty` in `internal/engine` had it too, for a text that the code compares with a constant. All of them now remember their results. The
+other searches have a small limit, or remember their values.
+
+Known gap: `canSucceed` in `internal/outcome` still doubles for `err = errors.Join(err, err)`.
+
 ## A body that the code replaced
 
 `use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in

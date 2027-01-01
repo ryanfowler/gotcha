@@ -242,10 +242,23 @@ func lastIsNil(fn *ssa.Function) bool {
 
 // IsNotEmpty reports whether v is a string with a constant part, such as "a" + b + c.
 func IsNotEmpty(v ssa.Value) bool {
-	if sum, ok := v.(*ssa.BinOp); ok && sum.Op == token.ADD {
-		return IsNotEmpty(sum.X) || IsNotEmpty(sum.Y)
+	var seen map[*ssa.BinOp]bool // the sums without a constant part
+	var visit func(v ssa.Value) bool
+	visit = func(v ssa.Value) bool {
+		sum, ok := v.(*ssa.BinOp)
+		if !ok || sum.Op != token.ADD {
+			return IsConstString(v, false)
+		}
+		if seen[sum] {
+			return false
+		}
+		if seen == nil {
+			seen = make(map[*ssa.BinOp]bool)
+		}
+		seen[sum] = true
+		return visit(sum.X) || visit(sum.Y)
 	}
-	return IsConstString(v, false)
+	return visit(v)
 }
 
 // IsConstString reports whether v is a constant string that is empty, or that is not.

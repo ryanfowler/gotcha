@@ -112,13 +112,23 @@ func responseCall(response ssa.Value) *ssa.Call {
 }
 
 // isFile reports whether writer writes to a file that the function opens.
-func isFile(writer ssa.Value) bool {
-	switch x := engine.Origin(inspect.MadeFrom(writer)).(type) {
+func isFile(writer ssa.Value) bool { return isFileSeen(writer, make(map[ssa.Value]bool)) }
+
+// isFileSeen is isFile. seen has the writers that the search already followed.
+func isFileSeen(writer ssa.Value, seen map[ssa.Value]bool) bool {
+	writer = engine.Origin(inspect.MadeFrom(writer))
+	if seen[writer] {
+		return false
+	}
+	seen[writer] = true
+	switch x := writer.(type) {
 	case *ssa.Extract:
 		open, ok := x.Tuple.(*ssa.Call)
 		return ok && opensFile.HasFunc(engine.CalleeOf(&open.Call))
 	case *ssa.Call:
-		return passesData.HasFunc(engine.CalleeOf(&x.Call)) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), isFile)
+		return passesData.HasFunc(engine.CalleeOf(&x.Call)) && slices.ContainsFunc(inspect.ArgsOf(&x.Call), func(arg ssa.Value) bool {
+			return isFileSeen(arg, seen)
+		})
 	}
 	return false
 }

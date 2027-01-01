@@ -43,6 +43,75 @@ func unproven(tc pathCase) pathCase {
 }
 
 var pathCases = []pathCase{
+	// A function gets the writer as an io.Writer, and closes it with a type assertion.
+	{name: "helpercloseswriter", code: `
+func demo() {
+	data, err := compress([]byte("text"))
+	if err != nil {
+		panic(err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		panic(err)
+	}
+	if _, err := io.ReadAll(zr); err != nil {
+		panic(err)
+	}
+}
+
+func compress(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if err := write(gw, data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func write(w io.Writer, data []byte) error {
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	if c, ok := w.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
+`},
+	// A type assertion for a method that only writes.
+	{name: "helperwritestext", rule: report.RuleUnflushedWriter, shows: "panic", code: `
+func demo() {
+	data, err := compress([]byte("text"))
+	if err != nil {
+		panic(err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		panic(err)
+	}
+	if _, err := io.ReadAll(zr); err != nil {
+		panic(err)
+	}
+}
+
+func compress(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if err := write(gw, data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func write(w io.Writer, data []byte) error {
+	if s, ok := w.(io.StringWriter); ok {
+		_, err := s.WriteString(string(data))
+		return err
+	}
+	_, err := w.Write(data)
+	return err
+}
+`},
 	// A statement that ignores the file and the error.
 	{name: "ignoredfile", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { os.Open(".") }
@@ -11014,6 +11083,7 @@ var pathImports = []struct {
 	name, pkg, ref string
 }{
 	{"bufio", "bufio", "_ bufio.Writer"},
+	{"gzip", "compress/gzip", "_ gzip.Reader"},
 	{"bytes", "bytes", "_ bytes.Buffer"},
 	{"context", "context", "_ context.Context"},
 	{"sql", "database/sql", "_ sql.DB"},

@@ -304,20 +304,27 @@ func causeOf(c *inspect.Checker, v ssa.Value) *ssa.Call {
 }
 
 // partsOf returns the values that the error v consists of: the arguments of fmt.Errorf and errors.Join, or v. The part for a result of a call is the call.
-func partsOf(v ssa.Value) (parts []ssa.Value) {
+func partsOf(v ssa.Value) []ssa.Value { return partsOfSeen(v, make(map[ssa.Value]bool)) }
+
+// partsOfSeen is partsOf without the parts of the values in seen, which the search already followed.
+func partsOfSeen(v ssa.Value, seen map[ssa.Value]bool) (parts []ssa.Value) {
 	v = engine.LastValue(v)
 	if result, ok := v.(*ssa.Extract); ok {
 		v = result.Tuple
 	}
 	if change, ok := v.(*ssa.ChangeInterface); ok {
-		return partsOf(change.X)
+		return partsOfSeen(change.X, seen)
 	}
+	if seen[v] {
+		return nil
+	}
+	seen[v] = true
 	call, ok := v.(*ssa.Call)
 	if !ok || !engine.SSAFuncIs(call.Call.StaticCallee(), "fmt.Errorf", "errors.Join") {
 		return []ssa.Value{v}
 	}
 	for _, arg := range inspect.ArgsOf(&call.Call) {
-		parts = append(parts, partsOf(arg)...)
+		parts = append(parts, partsOfSeen(arg, seen)...)
 	}
 	return parts
 }
@@ -372,6 +379,16 @@ func losesPanic(c *inspect.Checker, deferred *ssa.Defer, store *ssa.Store, stopp
 // file. The caller of fn can examine a different object after the failure. The same is true for the call that gave an object: a
 // function such as newWriter(status) can keep an object of the caller.
 func isOwn(call *ssa.Call, fn *ssa.Function) bool {
+	return isOwnSeen(call, fn, make(map[*ssa.Call]bool))
+}
+
+// isOwnSeen is isOwn. seen has the calls that the search already followed. They have only such objects, because the first different object
+// ends the search.
+func isOwnSeen(call *ssa.Call, fn *ssa.Function, seen map[*ssa.Call]bool) bool {
+	if seen[call] {
+		return true
+	}
+	seen[call] = true
 	args := call.Call.Args
 	if call.Call.IsInvoke() {
 		args = append([]ssa.Value{call.Call.Value}, args...)
@@ -383,7 +400,7 @@ func isOwn(call *ssa.Call, fn *ssa.Function) bool {
 			return false
 		}
 		source := sourceOf(arg)
-		return source == nil || source.Parent() != fn || call.Parent() == fn && !engine.Dominates(source, call) || !isOwn(source, fn)
+		return source == nil || source.Parent() != fn || call.Parent() == fn && !engine.Dominates(source, call) || !isOwnSeen(source, fn, seen)
 	})
 }
 
