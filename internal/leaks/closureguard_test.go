@@ -190,6 +190,17 @@ func BadChangedByGoroutine(dir string) error {
 	})
 }
 
+// LimitNested is correct, but the rule does not follow a literal in the literal.
+func LimitNested(dir string) error {
+	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if func() bool { return func() bool { return err != nil }() }() {
+			return err
+		}
+		fmt.Println(info.Name()) // want "no file information"
+		return nil
+	})
+}
+
 func BadResultChanged(dir string) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if func() (failed bool) {
@@ -322,6 +333,23 @@ func (s *store) BadChanged(id string) {
 	}
 	fmt.Println(u.Name) // want "find can give nil and no error"
 }
+
+// LimitCaptured is correct, but the variable belongs to the function around the one that examines it. Other code can have such a variable,
+// so the rule does not follow it.
+func (s *store) LimitCaptured(id string) {
+	var u *user
+	var err error
+	func() {
+		u, err = s.find(id)
+		if err != nil {
+			return
+		}
+		if func() bool { return u == nil }() {
+			return
+		}
+		fmt.Println(u.Name) // want "find can give nil and no error"
+	}()
+}
 `)
 }
 
@@ -370,7 +398,7 @@ func UseAfter(id string) {
 	}
 }
 
-// The literal always gives false, so the use never runs.
+// The literal never gives true. Thus its result shows nothing about the error, and the rule must not report the use in the branch for true.
 func NeverRuns(id string) {
 	u, err := find(id)
 	if func() bool {
