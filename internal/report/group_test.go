@@ -116,3 +116,22 @@ func TestGroupIgnoresExposure(t *testing.T) {
 		t.Errorf("got %+v, want one finding with the impact of the first write", got)
 	}
 }
+
+func TestOneAtPlace(t *testing.T) {
+	at := func(rule string, line, column int) Finding {
+		return Finding{Rule: rule, File: "/p/p.go", Line: line, Column: column}
+	}
+	findings := []Finding{
+		at(RuleGoroutineRace, 1, 1), // the other modules count for nothing
+		at(RuleReadableKey, 1, 1),
+		at(RuleResourceLeak, 1, 1),
+		at(RuleSelfDeadlock, 1, 1),
+		at(RuleReadableKey, 1, 2),
+		at(RuleReadableKey, 2, 1),
+	}
+	want := slices.Delete(slices.Clone(findings), 1, 2)
+	got := OneAtPlace(findings)
+	if !slices.EqualFunc(got, want, func(a, b Finding) bool { return a.Rule == b.Rule && a.Line == b.Line && a.Column == b.Column }) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}

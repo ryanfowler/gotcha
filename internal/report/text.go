@@ -23,6 +23,7 @@ type TextOptions struct {
 	// Filtered is the number of findings outside the selected files.
 	// Unsure is the number of findings below the selected confidence.
 	// Unsupported is the number of findings without whole-program evidence.
+	// The first three tell how many more findings the report would have without the filter.
 	// These counts are printed in the summary only when the report has at
 	// least one finding; clean runs write nothing.
 	Accepted    int
