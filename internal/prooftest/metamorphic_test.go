@@ -308,7 +308,6 @@ func checkNames(t *testing.T, forms []form) {
 // metamorphicImports has the packages that only this test uses, in addition to pathImports.
 var metamorphicImports = []struct{ name, pkg, ref string }{
 	{"exec", "os/exec", "_ exec.Cmd"},
-	{"gzip", "compress/gzip", "_ gzip.Reader"},
 	{"hash", "hash", "_ hash.Hash"},
 	{"hex", "encoding/hex", "_ = hex.EncodeToString"},
 	{"hmac", "crypto/hmac", "_ = hmac.Equal"},

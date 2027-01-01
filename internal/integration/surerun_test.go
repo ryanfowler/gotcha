@@ -295,7 +295,14 @@ func TestInternalRuns(t *testing.T) {
 // compareConfidence compares the findings of the rules in source with the comments of the functions, such as "// proven".
 func compareConfidence(t *testing.T, file, source, rules string) {
 	t.Helper()
-	dir := clitest.WriteModule(t, map[string]string{file: source})
+	compareConfidenceIn(t, map[string]string{file: source}, file, rules)
+}
+
+// compareConfidenceIn is compareConfidence for a module with more files. Only file has findings.
+func compareConfidenceIn(t *testing.T, files map[string]string, file, rules string) {
+	t.Helper()
+	source := files[file]
+	dir := clitest.WriteModule(t, files)
 	report := clitest.JSONReportIn(t, dir, "--enable="+rules, "./...")
 	lines := strings.Split(source, "\n")
 	want := make(map[string]string)
