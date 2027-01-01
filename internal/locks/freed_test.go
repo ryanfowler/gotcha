@@ -3,6 +3,8 @@ package locks_test
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/clitest"
@@ -122,6 +124,22 @@ func TestFreedLock(t *testing.T) {
 		{"a copy of the locked mutex comes back after the release", embedded, "s.Lock(); t := *s; sync.Locker(s).Unlock(); *s = t; s.count()", "", true},
 		{"a copy of the free mutex", embedded, "s.Lock(); sync.Locker(s).Unlock(); t := *s; t.n = 1; *s = t; s.count()", "", false},
 		{"a copy from before the lock", embedded, "t := *s; s.Lock(); *s = t; s.count()", "", false},
+		{"the helper releases, and then waits for its own second lock", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); l.Lock(); l.Lock(); l.Unlock() }\n", true},
+		{"the helper releases, and then waits in the second iteration", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); for range 2 { l.Lock() }; l.Unlock() }\n", true},
+		{"the helper locks again two times, and releases each time", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); l.Lock(); l.Unlock(); l.Lock(); l.Unlock() }\n", false},
+		{"the helper locks and releases in each iteration", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { l.Unlock(); for range 2 { l.Lock(); l.Unlock() } }\n", false},
+		{"the deferred lock of the helper waits", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Unlock(); defer l.Lock() }\n", true},
+		{"the deferred lock comes after a release", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Unlock(); defer l.Lock(); l.Unlock() }\n", false},
+		{"the deferred lock comes after a deferred release", embedded, "s.Lock(); helper(s); s.count()", "func helper(l sync.Locker) { defer l.Unlock(); defer l.Lock(); defer l.Unlock() }\n", false},
+		{"a function literal stores the complete owner after the new pointer", hasPointer, "s.mu.Lock(); var t T; t.mu = new(sync.Mutex); func() { t = *s }(); *s = t; s.count()", "", true},
+		{"a function literal changes a different field after the new pointer", hasPointer, "s.mu.Lock(); var t T; t.mu = new(sync.Mutex); func() { t.n = 1 }(); *s = t; s.count()", "", false},
+		{"a helper gets the address of the copy after the new pointer", hasPointer, "s.mu.Lock(); var t T; t.mu = new(sync.Mutex); fill(&t, s); *s = t; s.count()", "func fill(t, s *T) { *t = *s }\n", true},
+		{"the last of many helpers locks again", embedded, "s.Lock(); sync.Locker(s).Unlock(); h0(s); s.count()", "func h0(l sync.Locker) { h1(l) }\nfunc h1(l sync.Locker) { h2(l) }\nfunc h2(l sync.Locker) { h3(l) }\nfunc h3(l sync.Locker) { h4(l) }\nfunc h4(l sync.Locker) { h5(l) }\nfunc h5(l sync.Locker) { h6(l) }\nfunc h6(l sync.Locker) { h7(l) }\nfunc h7(l sync.Locker) { l.Lock() }\n", true},
+		{"the last of many helpers with the owner locks again", embedded, "s.Lock(); sync.Locker(s).Unlock(); h0(s); s.count()", "func h0(s *T) { h1(s) }\nfunc h1(s *T) { h2(s) }\nfunc h2(s *T) { h3(s) }\nfunc h3(s *T) { h4(s) }\nfunc h4(s *T) { h5(s) }\nfunc h5(s *T) { h6(s) }\nfunc h6(s *T) { h7(s) }\nfunc h7(s *T) { h8(s) }\nfunc h8(l sync.Locker) { l.Lock() }\n", true},
+		{"a helper releases, and the last of many helpers locks again", embedded, "s.Lock(); helper(s); s.count()", "func helper(s *T) { sync.Locker(s).Unlock(); h0(s) }\nfunc h0(s *T) { h1(s) }\nfunc h1(s *T) { h2(s) }\nfunc h2(s *T) { h3(s) }\nfunc h3(s *T) { h4(s) }\nfunc h4(s *T) { h5(s) }\nfunc h5(s *T) { h6(s) }\nfunc h6(s *T) { h7(s) }\nfunc h7(s *T) { h8(s) }\nfunc h8(l sync.Locker) { l.Lock() }\n", true},
+		{"the last of many helpers locks and releases", embedded, "s.Lock(); sync.Locker(s).Unlock(); h0(s); s.count()", "func h0(l sync.Locker) { h1(l) }\nfunc h1(l sync.Locker) { h2(l) }\nfunc h2(l sync.Locker) { h3(l) }\nfunc h3(l sync.Locker) { h4(l) }\nfunc h4(l sync.Locker) { h5(l) }\nfunc h5(l sync.Locker) { h6(l) }\nfunc h6(l sync.Locker) { h7(l) }\nfunc h7(l sync.Locker) { l.Lock(); l.Unlock() }\n", false},
+		{"the last of many helpers releases", embedded, "s.Lock(); h0(s); s.count()", "func h0(l sync.Locker) { h1(l) }\nfunc h1(l sync.Locker) { h2(l) }\nfunc h2(l sync.Locker) { h3(l) }\nfunc h3(l sync.Locker) { h4(l) }\nfunc h4(l sync.Locker) { h5(l) }\nfunc h5(l sync.Locker) { h6(l) }\nfunc h6(l sync.Locker) { h7(l) }\nfunc h7(l sync.Locker) { l.Unlock() }\n", false},
+		{"two parameters in a different order", embedded, "s.Lock(); f(s, s, 1); s.count()", "func f(a, b sync.Locker, n int) { if n > 0 { f(b, a, n-1); return }; a.Unlock(); b.Lock() }\n", true},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for i, tc := range cases {
@@ -134,6 +152,9 @@ func TestFreedLock(t *testing.T) {
 	}
 	found := make(map[string]int)
 	for _, f := range rep.Findings {
+		if i, err := strconv.Atoi(filepath.Base(filepath.Dir(f.File))[1:]); err == nil && strings.Contains(cases[i].name, "waits") && f.Confidence == report.ConfidenceProven {
+			t.Errorf("%s: the call after the helper never runs, but the finding is proven", cases[i].name)
+		}
 		found[filepath.Base(filepath.Dir(f.File))]++
 	}
 	for i, tc := range cases {

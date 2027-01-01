@@ -3,7 +3,6 @@ package locks
 import (
 	"fmt"
 	"go/types"
-	"maps"
 	"slices"
 	"strings"
 
@@ -35,6 +34,7 @@ const (
 	replacesLock               // the name refers to a new mutex
 	givesLockBack              // the name refers to the same mutex as before a replacement, or the mutex is a copy of its earlier state
 	possiblyChanges            // the instruction changes the lock in some runs, or this search does not know
+	isTooDeep                  // a helper takes or changes some lock, and the search ends before it. This is important only after freesLock
 )
 
 // lockEffect is what one instruction does to a lock.
@@ -49,6 +49,8 @@ type lockEffect struct {
 type lockEffects struct {
 	of     map[ssa.Instruction]lockEffect
 	copies map[ssa.Instruction]bool // the instructions that read a copy of the lock for givesLockBack
+	// givesBack tells that an effect is givesLockBack.
+	givesBack bool
 }
 
 // runState is the state of a lock in a run.
@@ -56,6 +58,7 @@ type runState struct {
 	held     bool
 	saved    bool // the earlier mutex is locked, or the copy of the mutex is
 	replaced bool // the name refers to a different mutex than before
+	waited   bool // the run took the lock when it already had it. A write lock then waits without end
 }
 
 // then returns the states after an instruction with the effect e. keepsCopy tells that saved is about a copy, which a later change of the lock
@@ -63,7 +66,7 @@ type runState struct {
 func (s runState) then(e lockEffect, keepsCopy bool) []runState {
 	switch e.change {
 	case takesLock:
-		s.held = true
+		s.held, s.waited = true, s.waited || s.held
 	case releasesLock, freesLock:
 		s.held, s.saved = false, s.saved && keepsCopy
 	case replacesLock:
@@ -73,7 +76,7 @@ func (s runState) then(e lockEffect, keepsCopy bool) []runState {
 		s.replaced = true
 		s.held = false
 	case givesLockBack:
-		other := runState{saved: s.saved, replaced: true}
+		other := runState{saved: s.saved, replaced: true, waited: s.waited}
 		if e.isCopy || s.replaced {
 			s.held, s.replaced = s.saved, false
 		}
@@ -96,13 +99,19 @@ type lockSearch struct {
 // lockQuestion asks about the lock with these names in fn. Two parameters can have the same lock, so it can have more than one name.
 type lockQuestion struct {
 	fn      *ssa.Function
-	names   string
+	name    engine.LockKey
+	others  string // the other names
 	depth   int
 	onEntry bool
 }
 
+// questionOf returns the question for the names keys, which are in a fixed order.
 func questionOf(fn *ssa.Function, keys []engine.LockKey, depth int, onEntry bool) lockQuestion {
-	return lockQuestion{fn, fmt.Sprintf("%#v", keys), depth, onEntry}
+	question := lockQuestion{fn: fn, name: keys[0], depth: depth, onEntry: onEntry}
+	if len(keys) > 1 {
+		question.others = fmt.Sprintf("%#v", keys[1:])
+	}
+	return question
 }
 
 // lockPlan tells where the runs of a function start and stop to hold a lock.
@@ -160,7 +169,7 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 	ds.search.plans[question] = plan
 	effects := ds.effectsOf(fn, keys, 0)
 	back := make(map[ssa.Instruction][2]bool) // whether the lock is free, and whether it is held, after givesLockBack
-	if slices.ContainsFunc(slices.Collect(maps.Values(effects.of)), func(e lockEffect) bool { return e.change == givesLockBack }) {
+	if effects.givesBack {
 		effects.walk(fn, runState{held: onEntry}, func(instr ssa.Instruction, s runState) bool {
 			if effects.of[instr].change == givesLockBack {
 				is := back[instr]
@@ -170,6 +179,7 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 			return true
 		})
 	}
+	var deep []ssa.Instruction
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if _, isDefer := instr.(*ssa.Defer); isDefer {
@@ -184,6 +194,8 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 				plan.stops[instr], plan.isNew = true, true
 			case possiblyChanges:
 				plan.unsure = append(plan.unsure, instr)
+			case isTooDeep:
+				deep = append(deep, instr)
 			case givesLockBack:
 				is := back[instr]
 				if is[1] {
@@ -197,11 +209,14 @@ func (ds *deadlockState) planOf(fn *ssa.Function, key engine.LockKey, onEntry bo
 			}
 		}
 	}
+	if plan.isNew { // the helper possibly takes the lock again
+		plan.starts, plan.unsure = append(plan.starts, deep...), append(plan.unsure, deep...)
+	}
 	return plan
 }
 
 // walk follows each run of fn from its start, where the lock has the state start. It calls visit with each instruction that changes the lock and
-// each return statement, and with the state after it. It stops a run if visit returns false. There are only 8 states, so the cost is linear.
+// each return statement, and with the state after it. It stops a run if visit returns false. There are only 16 states, so the cost is linear.
 func (e *lockEffects) walk(fn *ssa.Function, start runState, visit func(instr ssa.Instruction, s runState) bool) {
 	type point struct {
 		block *ssa.BasicBlock
@@ -275,6 +290,9 @@ func (e *lockEffects) deferredAt(at ssa.Instruction) []lockEffect {
 		}
 	}
 	slices.SortFunc(calls, func(a, b ssa.Instruction) int {
+		if a == b {
+			return 0
+		}
 		if engine.Dominates(a, b) {
 			return 1 // the last deferred call runs first
 		}
@@ -303,6 +321,7 @@ func (ds *deadlockState) effectsOf(fn *ssa.Function, keys []engine.LockKey, dept
 			}
 			if effect.change != changesNothing {
 				effects.of[instr] = effect
+				effects.givesBack = effects.givesBack || effect.change == givesLockBack
 			}
 		}
 	}
@@ -322,6 +341,9 @@ func (e *lockEffects) ofStore(keys []engine.LockKey, store *ssa.Store) lockEffec
 		}
 		from := lockSources{keys: keys, seen: make(map[partValue]bool)}
 		from.add(partValue{v: store.Val, path: path})
+		if from.isUnknown {
+			return lockEffect{change: possiblyChanges}
+		}
 		if !from.isSame {
 			return lockEffect{change: replacesLock}
 		}
@@ -361,6 +383,7 @@ func isPartOfValue(t types.Type, path string) bool {
 type lockSources struct {
 	keys            []engine.LockKey
 	isSame, isOther bool              // the lock with the names keys, or a different one
+	isUnknown       bool              // other code can store a lock in the value
 	reads           []ssa.Instruction // the instructions that read the lock with the names keys
 	seen            map[partValue]bool
 }
@@ -412,19 +435,27 @@ func (s *lockSources) add(val partValue) {
 			for _, value := range values {
 				s.add(value)
 			}
-			s.isOther = s.isOther || len(values) == 0 || isGiven(variable)
+			s.isOther = s.isOther || len(values) == 0
+			s.isUnknown = s.isUnknown || isGiven(variable)
 			return
 		}
 	}
 	s.isOther = true
 }
 
-// isGiven reports whether the code gives the address of a variable to other code, which can change it.
-func isGiven(variable *ssa.Alloc) bool {
-	return slices.ContainsFunc(*variable.Referrers(), func(ref ssa.Instruction) bool {
-		switch ref.(type) {
-		case *ssa.Store, *ssa.FieldAddr, *ssa.UnOp, *ssa.DebugRef:
+// isGiven reports whether the code gives the address of a variable, or of a part of it, to code that the search for its values does not see.
+func isGiven(addr ssa.Value) bool {
+	return slices.ContainsFunc(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		switch x := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
 			return false
+		case *ssa.Store:
+			return x.Val == addr
+		case *ssa.FieldAddr:
+			return isGiven(x)
+		case *ssa.MakeClosure:
+			captured := capturedAs(x, addr)
+			return captured == nil || isGiven(captured)
 		}
 		return true
 	})
@@ -448,8 +479,8 @@ type partValue struct {
 }
 
 // storedIn returns the values that the part of a variable with this field path can have at the instruction read, which can also be in a function
-// literal. A value for the field itself
-// replaces the one from a value for the complete variable only if each run stores it, and stores it later.
+// literal. A value for the field itself replaces the one from a value for the complete variable only if each run stores it, and stores it later.
+// The time of a store in a function literal is not known.
 func storedIn(addr ssa.Value, path string, read ssa.Instruction) []partValue {
 	var whole, parts []partValue
 	name, rest, _ := strings.Cut(path, ".")
@@ -463,16 +494,32 @@ func storedIn(addr ssa.Value, path string, read ssa.Instruction) []partValue {
 			if field, ok := engine.FieldVar(x); ok && path != "" && field.Name() == name {
 				parts = append(parts, storedIn(x, rest, read)...)
 			}
+		case *ssa.MakeClosure:
+			if captured := capturedAs(x, addr); captured != nil {
+				whole = append(whole, storedIn(captured, path, read)...)
+			}
 		}
+	}
+	inOrder := func(stores ...*ssa.Store) bool {
+		return !slices.ContainsFunc(stores, func(store *ssa.Store) bool { return store.Parent() != read.Parent() })
 	}
 	for _, value := range whole {
 		if !slices.ContainsFunc(parts, func(part partValue) bool {
-			return part.store.Parent() == read.Parent() && engine.Dominates(part.store, read) && !engine.MayPrecede(part.store, value.store, nil)
+			return inOrder(part.store, value.store) && engine.Dominates(part.store, read) && !engine.MayPrecede(part.store, value.store, nil)
 		}) {
 			parts = append(parts, value)
 		}
 	}
 	return parts
+}
+
+// capturedAs returns the name of the variable addr in the function literal of closure, or nil.
+func capturedAs(closure *ssa.MakeClosure, addr ssa.Value) ssa.Value {
+	i := slices.Index(closure.Bindings, addr)
+	if fn, ok := closure.Fn.(*ssa.Function); ok && i >= 0 && i < len(fn.FreeVars) {
+		return fn.FreeVars[i]
+	}
+	return nil
 }
 
 // effectOfCall returns what a call in fn does to the lock when it returns.
@@ -491,70 +538,73 @@ func (ds *deadlockState) effectOfCall(fn *ssa.Function, keys []engine.LockKey, c
 	}
 	callee := engine.Declared(call.StaticCallee())
 	info := ds.r.sched.infos[callee]
-	if info == nil || info.Opaque || info.Summary == nil || depth == maxFreeHelpers {
+	if info == nil || info.Opaque || info.Summary == nil {
 		return lockEffect{}
 	}
 	var names []engine.LockKey
 	for _, key := range keys {
-		for _, name := range keysInCallee(fn, key, call, callee) {
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
+		names = append(names, keysInCallee(fn, key, call, callee)...)
 	}
 	if len(names) == 0 {
 		return lockEffect{}
 	}
-	if len(names) == 1 { // the summary does not know that two names are one lock
-		isName := func(t facts.LockTransition) bool { return t.Lock == names[0] }
-		switch {
-		case slices.ContainsFunc(info.Summary.Acquires, isName):
-			return lockEffect{change: takesLock}
-		case slices.ContainsFunc(info.Summary.Releases, isName):
-			return lockEffect{change: freesLock}
-		}
+	slices.SortFunc(names, facts.CompareLockKeys) // f(a, b) and f(b, a) ask the same question
+	names = slices.Compact(names)
+	// The summary does not know that two names are one lock.
+	isIn := func(list []facts.LockTransition) bool {
+		return len(names) == 1 && slices.ContainsFunc(list, func(t facts.LockTransition) bool { return t.Lock == names[0] })
 	}
-	question := questionOf(callee, names, depth+1, false)
-	effect, ok := ds.search.calls[question]
-	if !ok {
-		effect = ds.effectsOf(callee, names, depth+1).whole(callee)
-		ds.search.calls[question] = effect
+	if isIn(info.Summary.Acquires) {
+		return lockEffect{change: takesLock}
+	}
+	var effect lockEffect
+	if depth < maxFreeHelpers {
+		question := questionOf(callee, names, depth+1, false)
+		known := false
+		if effect, known = ds.search.calls[question]; !known {
+			effect = ds.effectsOf(callee, names, depth+1).whole(callee)
+			ds.search.calls[question] = effect
+		}
+	} else if sum := info.Summary; len(sum.Acquires) > 0 || len(sum.Uncertain) > 0 || sum.UnknownAcquired {
+		effect.change = isTooDeep
+	}
+	if effect.change == changesNothing && isIn(info.Summary.Releases) {
+		effect.change = freesLock
 	}
 	return effect
 }
 
 // whole returns the effect of a complete run of fn. It is changesNothing if the lock state knows all the effects.
 func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
-	isNew, givesBack := false, lockEffect{}
-	for _, effect := range e.of {
-		switch effect.change {
-		case givesLockBack:
-			isNew = true
-			givesBack = lockEffect{givesLockBack, givesBack.isCopy || effect.isCopy, givesBack.isOther || effect.isOther}
-		case takesLock, releasesLock:
-		default:
-			isNew = true
-		}
-	}
-	if !isNew && len(e.of) == 0 {
+	if len(e.of) == 0 {
 		return lockEffect{}
 	}
-	// ends tells how the runs from the state start return: with the lock, and without it. If a run waits for the lock that it holds, or if
-	// an effect is not sure, the answer is not sure.
+	isNew, isDeep, isSure := false, false, true
+	givesBack := lockEffect{change: givesLockBack}
+	for _, effect := range e.of {
+		switch effect.change {
+		case takesLock, releasesLock:
+			continue
+		case isTooDeep:
+			isDeep = true
+			continue
+		case possiblyChanges:
+			isSure = false
+		case givesLockBack:
+			givesBack.isCopy, givesBack.isOther = givesBack.isCopy || effect.isCopy, givesBack.isOther || effect.isOther
+		}
+		isNew = true
+	}
+	// ends tells how the runs from the state start return: with the lock, without it, and with a new mutex. The answer is not sure if a run
+	// waits for the lock that it has: the call then does not return, and the deadlock is in fn.
 	ends := func(start runState) (held, free, replaced, unsure bool) {
-		holds := start.held
+		unsure = !isSure || isDeep
 		e.walk(fn, start, func(instr ssa.Instruction, s runState) bool {
 			if _, ok := instr.(*ssa.Return); ok {
-				held, free, replaced = held || s.held, free || !s.held, replaced || s.replaced
-				return true
+				held, free, replaced, unsure = held || s.held, free || !s.held, replaced || s.replaced, unsure || s.waited
+			} else if _, ok := instr.(*ssa.RunDefers); ok {
+				unsure = unsure || slices.ContainsFunc(e.deferredAt(instr), func(e lockEffect) bool { return e.change == possiblyChanges })
 			}
-			change := e.of[instr].change
-			if _, ok := instr.(*ssa.RunDefers); ok {
-				for _, later := range e.deferredAt(instr) {
-					unsure = unsure || later.change == possiblyChanges
-				}
-			}
-			unsure = unsure || change == possiblyChanges || change == takesLock && holds && !e.releasesBefore(instr)
 			return true
 		})
 		return held, free, replaced, unsure
@@ -563,9 +613,12 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 		return lockEffect{change: takesLock}
 	}
 	if !isNew {
+		if isDeep {
+			return lockEffect{change: isTooDeep}
+		}
 		return lockEffect{}
 	}
-	if givesBack.change == givesLockBack && !givesBack.isCopy {
+	if e.givesBack && !givesBack.isCopy {
 		if held, free, _, unsure := ends(runState{saved: true, replaced: true}); held && !free && !unsure {
 			return givesBack
 		}
@@ -579,22 +632,6 @@ func (e *lockEffects) whole(fn *ssa.Function) lockEffect {
 		return lockEffect{change: freesLock}
 	}
 	return lockEffect{}
-}
-
-// releasesBefore reports whether an instruction that releases the lock comes before instr in each run.
-func (e *lockEffects) releasesBefore(instr ssa.Instruction) bool {
-	for other, effect := range e.of {
-		if _, isDefer := other.(*ssa.Defer); isDefer {
-			continue
-		}
-		switch effect.change {
-		case releasesLock, freesLock, replacesLock:
-			if engine.Dominates(other, instr) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // keysInCallee returns the names of the lock key of fn in the function that call calls.
