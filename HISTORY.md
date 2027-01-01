@@ -3447,3 +3447,15 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## The order of a map in the output
+
+`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
+user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
+the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
+
+All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
+could change the output, and now have a fixed order:
+
+- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
+- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.

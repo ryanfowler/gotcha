@@ -206,17 +206,21 @@ func (d *draft) renew(values []int) {
 		}
 		return is
 	}
-	kept := make(map[int]fact)
+	type keptFact struct {
+		value int
+		fact  fact
+	}
+	var kept []keptFact // in order, because keep can make new terms
 	for value, t := range d.holds.all() {
 		if slices.Contains(values, value) {
 			d.holds.delete(value)
 		} else if old(t) {
-			kept[value] = d.valueOf(t)
+			kept = append(kept, keptFact{value, d.valueOf(t)})
 		}
 	}
 	d.facts.deleteFunc(func(t int, _ fact) bool { return old(t) })
-	for value, f := range kept {
-		d.keep(value, f)
+	for _, k := range kept {
+		d.keep(k.value, k.fact)
 	}
 }
 
