@@ -234,13 +234,16 @@ func fitsAfter(s, added ssa.Value) (doubt string, fits bool) {
 	if end < 0 || limit < 0 {
 		return possiblyFull, !sameNumber(part.High, made.Call.Args[1])
 	}
-	count := int64(1) // the smallest number for which append writes
-	if text, ok := added.(*ssa.Const); ok {
-		count = int64(len(constant.StringVal(text.Value)))
-	} else if list, ok := added.(*ssa.Slice); ok && list.Low == nil && list.High == nil && arrayOf(pointee(list.X.Type())) != nil {
-		count = arrayOf(pointee(list.X.Type())).Len()
+	if end >= limit {
+		return "", false
 	}
-	return "", limit-end >= count
+	if text, ok := added.(*ssa.Const); ok {
+		return "", int64(len(constant.StringVal(text.Value))) <= limit-end
+	}
+	if list, ok := added.(*ssa.Slice); ok && list.Low == nil && list.High == nil && arrayOf(pointee(list.X.Type())) != nil {
+		return "", arrayOf(pointee(list.X.Type())).Len() <= limit-end
+	}
+	return possiblyFull, true
 }
 
 // constantNumber returns the value of a constant, or of the length of a constant string. It is negative for a different value.

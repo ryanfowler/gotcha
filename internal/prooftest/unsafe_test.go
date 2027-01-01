@@ -221,6 +221,8 @@ var appendCases = []pathCase{
 	appendCase("appendfits", "panic", "_ = append(b[:2], \"all\"...)"),
 	appendCase("appendvariable", "panic", "c := b; c = c[:2]; d := c; _ = append(d[:len(d)], '!')"),
 	unproven(appendCase("appendcallee", "panic", "add(b, 2)")),
+	copies("appendfullmany", "other := []byte(s); _ = append(b[:5], other...)"),
+	appendCase("appendmany", "", "other := []byte(\"toolong\"); _ = append(b[:2], other...); _ = append(b[:2], make([]byte, 10)...)"),
 	appendCase("appendfullnumber", "", "add(b, 5)"),
 	appendCase("appendunknown", "", "n, _ := strconv.Atoi(\"5\"); _ = append(b[:n], '!')"),
 }
