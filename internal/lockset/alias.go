@@ -325,7 +325,8 @@ func lockHeldOnReturn(s *facts.LockSummary, k engine.LockKey) bool {
 		}
 	}
 	for _, u := range s.Uncertain {
-		if u.Lock == k {
+		// If a function that takes the lock itself then releases it, no caller without the lock gets it.
+		if u.Lock == k && (u.Bits&facts.MayIfFree != 0 || !u.Takes) {
 			return true
 		}
 	}

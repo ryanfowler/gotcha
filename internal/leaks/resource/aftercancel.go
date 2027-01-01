@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -226,16 +227,15 @@ func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acqui
 	if v.name != "response" || !c.GetsBody(a) {
 		return false
 	}
-	closes := followBound(c, a.Value).closes
-	isClosed := func(instr ssa.Instruction) bool { return slices.Contains(closes, instr) }
+	flow := followBound(c, a.Value)
 	if _, deferred := cancel.(*ssa.Defer); !deferred && !engine.Dominates(v.call, cancel) {
 		return false
 	}
-	if !a.BodyGetsTo(c.Outcomes(), use, isClosed) {
-		return false
-	}
 	if _, returns := use.(*ssa.Return); !returns {
-		return true
+		return flow.readsFirstBody(c, a, use, true)
+	}
+	if !a.BodyGetsTo(c.Outcomes(), use, flow.isClose) {
+		return false
 	}
 	calls, _ := c.Prog.CallsOf(fn)
 	return c.CalledOutside(fn) || slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
@@ -244,8 +244,24 @@ func isSurelyLate(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acqui
 			return false
 		}
 		got := inspect.Acquired(value)
-		return got.Value != nil && slices.ContainsFunc(followBound(c, got.Value).reads, func(read ssa.Instruction) bool {
-			return got.BodyGetsTo(c.Outcomes(), read, inspect.Never)
+		if got.Value == nil {
+			return false
+		}
+		flow := followBound(c, got.Value)
+		return slices.ContainsFunc(flow.reads, func(read boundRead) bool { return flow.readsFirstBody(c, got, read.at, false) })
+	})
+}
+
+// readsFirstBody reports whether a run gets the response of a and reads the body that the response had first with the instruction at. If
+// isOpen, the run does not close the response before. The result is false if the code possibly replaces this body, also on only some paths.
+func (flow boundFlow) readsFirstBody(c *inspect.Checker, a inspect.Acquisition, at ssa.Instruction, isOpen bool) bool {
+	mayReplace := inspect.BodyChangesIn(at.Parent()).MayReplace(a.Value)
+	return slices.ContainsFunc(flow.reads, func(read boundRead) bool {
+		return read.at == at && !engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			return mayReplace(instr) && engine.MayPrecede(instr, read.from, a.Call)
+		}) && a.BodyGetsTo(c.Outcomes(), at, func(instr ssa.Instruction) bool {
+			// A new body does not change a reader that the code got before.
+			return isOpen && flow.isClose(instr) || mayReplace(instr) && !engine.Dominates(read.from, instr)
 		})
 	})
 }
@@ -261,8 +277,8 @@ func useAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acq
 				continue
 			}
 			for _, read := range flow.reads {
-				if engine.Dominates(instr, read) && engine.Reaches(v.call, instr, inspect.Never, nil) && !expectsCancel(read) {
-					return instr, read
+				if engine.Dominates(instr, read.at) && engine.Reaches(v.call, instr, inspect.Never, nil) && !expectsCancel(read.at) {
+					return instr, read.at
 				}
 			}
 		}
@@ -270,10 +286,9 @@ func useAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acq
 	if flow.closed || flow.unknown {
 		return nil, nil // the caller cannot read the value, or the function can read the body and replace it
 	}
-	isClosed := func(instr ssa.Instruction) bool { return slices.Contains(flow.closes, instr) }
 	failed := a.NothingAfter()
 	for _, ret := range flow.returns {
-		if engine.Reaches(v.call, ret, isClosed, failed) && !engine.Reaches(made, ret, isCancel, nil) && callersRead(c, fn, v) {
+		if engine.Reaches(v.call, ret, flow.isClose, failed) && !engine.Reaches(made, ret, isCancel, nil) && callersRead(c, fn, v) {
 			for _, b := range fn.Blocks {
 				if i := slices.IndexFunc(b.Instrs, func(instr ssa.Instruction) bool {
 					return isCancel(instr) && engine.MayPrecede(instr, ret, nil)
@@ -319,43 +334,63 @@ const grpcCanceled = 1
 
 // boundFlow is what a function does with a bound value.
 type boundFlow struct {
-	reads   []ssa.Instruction // the instructions that need the context
+	reads   []boundRead       // the instructions that need the context
 	returns []ssa.Instruction // the returns that give the value to the caller
 	closes  []ssa.Instruction // direct calls that close the value
 	closed  bool              // a deferred call closes the value
 	unknown bool              // other code gets the value, or its body has a new value
 }
 
-// followBound finds the uses of the bound value v.
+func (flow boundFlow) isClose(instr ssa.Instruction) bool { return slices.Contains(flow.closes, instr) }
+
+// boundRead is an instruction that needs the context of a bound value.
+type boundRead struct {
+	at ssa.Instruction
+	// from is the instruction that gets the body from the response. It is at if the code gives the complete value to a method.
+	from ssa.Instruction
+}
+
+// followBound finds the uses of the bound value v. A body that the code stored in a response does not need the context.
 func followBound(c *inspect.Checker, v ssa.Value) boundFlow {
 	var flow boundFlow
-	seen := make(map[ssa.Value]bool)
-	var visit func(v ssa.Value)
-	visit = func(v ssa.Value) {
-		if seen[v] || v.Referrers() == nil {
+	type part struct {
+		value ssa.Value
+		from  ssa.Instruction // see boundRead, or nil for the complete value
+	}
+	seen, values := make(map[part]bool), make(map[ssa.Value]bool)
+	changes := sync.OnceValue(func() inspect.BodyChanges { return inspect.BodyChangesIn(v.Parent()) })
+	var visit func(v ssa.Value, from ssa.Instruction)
+	visit = func(v ssa.Value, from ssa.Instruction) {
+		if seen[part{v, from}] || v.Referrers() == nil {
 			return
 		}
-		seen[v] = true
+		seen[part{v, from}], values[v] = true, true
 		for _, ref := range *v.Referrers() {
 			switch x := ref.(type) {
 			case *ssa.DebugRef, *ssa.BinOp, *ssa.Return:
 			case *ssa.Phi, *ssa.MakeInterface, *ssa.ChangeInterface:
-				visit(x.(ssa.Value))
+				visit(x.(ssa.Value), from)
 			case *ssa.FieldAddr:
 				if field, ok := engine.FieldVar(x); ok && field.Name() == "Body" {
-					visit(x)
+					visit(x, from)
 				}
 			case *ssa.UnOp:
-				visit(x)
+				if field, ok := x.X.(*ssa.FieldAddr); !ok || from != nil {
+					visit(x, from)
+				} else if !changes().IsNewAt(field.X, x) {
+					visit(x, x)
+				}
 			case *ssa.Store:
 				switch addr := x.Addr.(type) {
 				case *ssa.Alloc:
-					visit(addr) // a named result
+					visit(addr, from) // a named result
 				case *ssa.FieldAddr:
 					// A new object that holds the value.
 					object, ok := addr.X.(*ssa.Alloc)
 					if ok && x.Val == v {
-						visit(object)
+						if !inspect.IsOnlyCloser(v.Type()) { // the object only closes the value
+							visit(object, from)
+						}
 						continue
 					}
 					flow.unknown = true
@@ -363,17 +398,20 @@ func followBound(c *inspect.Checker, v ssa.Value) boundFlow {
 					flow.unknown = true
 				}
 			case ssa.CallInstruction:
-				boundCall(c, &flow, x, v, visit)
+				if from == nil && engine.PointsTo(v.Type(), "net/http.Response") && changes().IsNewAt(v, x) {
+					continue
+				}
+				boundCall(c, &flow, x, v, from, func(v ssa.Value) { visit(v, from) })
 			default:
 				flow.unknown = true
 			}
 		}
 	}
-	visit(v)
+	visit(v, nil)
 	for _, b := range v.Parent().Blocks {
 		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && b != v.Parent().Recover {
 			for i := range ret.Results {
-				if seen[engine.ReturnedValue(ret, i)] {
+				if values[engine.ReturnedValue(ret, i)] {
 					flow.returns = append(flow.returns, ret)
 					break
 				}
@@ -383,8 +421,8 @@ func followBound(c *inspect.Checker, v ssa.Value) boundFlow {
 	return flow
 }
 
-// boundCall adds to flow what a call does with the bound value v.
-func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v ssa.Value, visit func(ssa.Value)) {
+// boundCall adds to flow what a call does with v, a bound value or a part of it. For from, see boundRead. It calls visit for a reader that wraps v.
+func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v ssa.Value, from ssa.Instruction, visit func(ssa.Value)) {
 	common := call.Common()
 	callee := engine.CalleeOf(common)
 	value, isCall := call.(*ssa.Call)
@@ -396,19 +434,22 @@ func boundCall(c *inspect.Checker, flow *boundFlow, call ssa.CallInstruction, v 
 		}
 		return
 	}
+	if from == nil {
+		from = call
+	}
 	isReceiver := common.Value == v || !common.IsInvoke() && callee.Signature().Recv() != nil && common.Args[0] == v
 	if isReceiver {
 		if callee.Name() == "Close" {
 			flow.closes = append(flow.closes, call)
 		} else if !inspect.IsSafeHTTPResponseMethod(common) && !needsNoContext[callee.Name()] {
-			flow.reads = append(flow.reads, call)
+			flow.reads = append(flow.reads, boundRead{call, from})
 		}
 		return
 	}
 	switch {
 	case inspect.IsSafeNonClosingBodyReader(common):
 		if _, tuple := value.Type().(*types.Tuple); tuple {
-			flow.reads = append(flow.reads, call) // io.ReadAll, io.Copy
+			flow.reads = append(flow.reads, boundRead{call, from}) // io.ReadAll, io.Copy
 			flow.unknown = true
 			return
 		}

@@ -3383,6 +3383,36 @@ The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
 
 Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
 
+## The order of a map in the output
+
+`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
+user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
+the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
+
+All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
+could change the output, and now have a fixed order:
+
+- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
+- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
+
+## A body that the code replaced
+
+`use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
+`resp.Body`, and then read `resp.Body`. The rule did not examine the stores in this field.
+
+`inspect.BodyChanges` now tells which body a response has at a place:
+
+- There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
+  object can keep the first body as an `io.Closer`, because a read does not use it.
+- The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
+  the response, such as `httputil.DumpResponse`, or an object with the response.
+- The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
+
+`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
+assumption if the code possibly replaced the body. `drained-reader` already examined the
+stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
+a read of `resp.Body` after `Close`.
+
 ## Data that has a value before the first request
 
 `lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests
@@ -3397,6 +3427,18 @@ findings, and no real or minor one:
 
 2 wrong findings stay. In one, `main` gives the value to the constructor as an argument. In the other, a function makes a new object for each operation, but
 gotcha does not see that the requests do not share it. The rule stays off by default: 8 of 31 wrong was too much, and most of the other findings are minor.
+
+## Three wrong answers of the engine
+
+A scan found three functions of the engine with a wrong answer. Many rules use them.
+
+- A loop such as `for i := 0; i < 1; i++` has one iteration only if its body does not change `i`. For a variable that a function literal captures,
+  the engine did not examine the body. Thus `if retry() { i-- }` hid a race of the goroutines that the loop starts. Now a store in the body, a store in
+  the literal, or the address of the variable makes the number of iterations unknown.
+- A variable that a literal reads is not nil only if a store comes before the read on each path. The engine examined only the values of the stores. Thus it
+  said that `p` is not nil after `var p *int; if ok { p = new(int) }`. The result of a function that recovers from a panic can also be nil.
+- A default branch is a doubt only if the switch has all constants of the type. A type without constants met this condition, so `lost-result` was `likely`
+  and not `proven`. Now the switch must have two constants of the type. One constant is often only a special value.
 
 ## The opt-in security rules on new projects
 
@@ -3434,6 +3476,20 @@ method of gin, and `TokenVerify` is a name of the project. Each of them is suffi
 status 401, itself or in a function of its package. It also finds this case, and one test of the rule fails: a middleware that calls only `Abort`. Only 9 of
 the 629 projects search a text in the full address, and only 1 of them does this in a login check. So the samples cannot show how exact this form is.
 
+## Three wrong proofs of the unsafe rules
+
+- `unsafe-align` had a proof for a cast of `&buf[i]` to a type with pointers, although each `i` was a multiple of 16. An index that the code shows as a
+  multiple now gives no finding. The finding for each other index that is not constant and that lowers the alignment is `likely`. The type of an array
+  of bytes gives the alignment 1, so a cast of its address is still `proven`.
+- `readonly-mutation` had a proof for `append(b[:len(b)], '!')`, where `b` has the memory of a string. The slice is full, so `append` makes a new array.
+  Now a proof needs a constant length and a constant capacity. If they are not known, the finding is `likely`.
+- `atomic-align-32` had a proof for a call in `if bits.UintSize == 64 { ... }`, which never runs on a 32-bit platform. If a constant condition is around
+  each call, or returns before it, the finding is now `likely`. A variable with the result of the condition, and a helper, are known gaps.
+
+Rejected: a larger version found a value of the index that misaligns the address, followed lengths through helpers, and used the constants of the
+32-bit type check to find the calls that never run. It kept more exact proofs and removed more findings, but it needed about 860 more lines. No finding
+of a real project changed.
+
 ## Peak memory on three large projects
 
 In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), gotcha stopped on three projects: `pingcap/tiflow`,
@@ -3451,6 +3507,20 @@ In a scan of 408 projects with a 4 GB limit (`--cache=false`, `GOMAXPROCS=3`), g
 - Rejected: running `engine.Syntax` analyzers first in `runAnalyzers` to free ASTs and `types.Info` earlier. With a barrier before the other analyzers,
   `terraform-provider-panos` completed at 6,518 MB RSS, but `nats-server` wall time rose by 23.5 % (23.76 s to 29.35 s). Without a barrier (syntax-first
   order), `terraform-provider-panos` used 7,611 MB RSS and `nats-server` user instructions rose by 4.1 % (194.4B to 202.4B), above the 2 % limit.
+
+## A hidden finding that hid another one
+
+The modules `leaks` and `security` show one finding at each position. The analysis made this choice first, before the filters. So a finding that the
+user did not see could hide another one: `//gotcha:ignore resource-leak` at an `os.OpenFile` also hid `missing-truncate` and `readable-private-key`.
+A baseline and `--confidence=proven` did the same. With the last one, a `likely` `use-before-error-check` hid a proven `unchecked-iteration-error`.
+
+Now the analysis keeps the findings of all rules, and the report makes the choice after all filters. The first rule of the catalog wins.
+A new baseline has all the findings of a position. With an old baseline, a finding that was hidden before can appear.
+
+- In 6 projects with all rules (bbolt, caddy, syncthing, prometheus, moby, consul), no position has findings of two rules. Packages of caddy and
+  syncthing that need missing modules are not in this number.
+- Accepted limit: in the modules `races` and `locks`, one finding at a position still hides the others, also if the user ignores it. The rules there
+  often tell the same defect. `reach.Program.Settle` also drops a finding that needs evidence if a different finding is at the same position.
 
 ## Lock helpers of other packages
 
@@ -3472,6 +3542,26 @@ lock, and `Enter` was not. Now the lock summary of the function tells which lock
 - A race between two mutexes that the caller cannot name stays `likely`: the check for a lock that goes from one goroutine to the other does not know them.
 - Known gaps: a call through an interface, and a local function with a name such as `lock`, still have a lock without a name and without an end.
 
+## A helper that releases the lock of its caller
+
+`func (s *S) step(held bool)` releases the lock if the caller holds it, and takes and releases it for other callers. gotcha thought that the caller
+still has the lock after `step(true)`. This gave false findings of `missing-unlock` and `self-deadlock`, and it hid a write without the lock.
+
+The cause was the join of two paths. A path that takes the lock again never continues if the caller holds it, but it still counted for such a caller.
+The lock state now tells which paths occur if the caller holds the lock, and a join uses only those.
+
+- A path with a second `RLock` can continue. It thus still counts, and the lock of the caller is then only possibly held.
+- It is not enough to change `||` to `&&` for the old flag. In `if !held { mu.Lock() }; ...; if !held { mu.Unlock() }`, the release would then read as a
+  release of the lock of the caller, and real deadlocks go away. If only some paths took the lock, its release is now doubtful, and the other paths
+  tell what happens to the lock of the caller. If all paths release it, the caller possibly still has it, and there is no finding.
+- An early visit of the code after a loop does not know yet that the loop takes the lock. The dataflow now calculates the states of such a function
+  again from the last states only. It does this only if some paths of the function hold its lock and others do not.
+- Such a helper is no handoff of the lock, so it does not stop the deadlock rules for this lock in the package.
+- The facts tell this about a helper of another package too. `goroutine-race` uses them: after `step(&mu, true)` the lock is free, and after a helper that
+  takes the lock for some callers and releases it for others, a lock that the caller held is only possible.
+- Two programs of the path tests, `lockreleased` and `lockreleasedearly`, had such a wrong finding of `self-deadlock`. They now need no finding.
+- Known gap: after `if !held { mu.Lock() }; mu.Unlock()`, gotcha does not report a write without the lock in a caller that held it.
+
 ## Functions that examine a response
 
 `resource-leak` followed a file or a result set into a function of the same package, but `http-body-leak` did not do this for a response. Each call
@@ -3491,6 +3581,29 @@ one of them, or a value that is not a constant. A status below 200 is no such ca
 A function that compares the text `resp.Status` or a header such as `Content-Length`, or that puts the status in an interface before the comparison,
 still counts as one that tells nothing about the body.
 
+## The order around a callback of a different package
+
+Three forms of correct code had a proven `goroutine-race`, because the fact about a function of a different package did not have the order around a
+callback:
+
+- A signal after the callback, as in `defer wg.Done(); fn()`.
+- A wait before the callback, if a `go` statement calls the function: `go lib.AfterWait(ch, fn)`.
+- A wait for a context or a lock, in a goroutine that the function starts.
+
+The fact now has the same two masks for a callback that it has for an access: what the goroutine can avoid before the callback, and what it can signal
+after it. The masks do not tell the object. So the fact also names the parameters for which the function waits. With them, a race stays proven if the
+wait ends before the access of the starter: the starter closes the channel, makes the counter of the group zero, or cancels the context first.
+The search now also finds the early `close` for a function that starts a goroutine and waits in it for a channel. It had no finding before.
+
+Known gaps, all without a finding. The first four have no finding in one package either:
+
+- The function waits in a helper, or for an object in a field, and the wait ends early.
+- The function signals one channel before the callback and a different one after it, and the starter waits only for the first one.
+- The function signals only in some runs, and a different goroutine also gives the signal.
+- A timeout ends the context before the access of the starter.
+- The goroutine first gives a different callback to a function of a different package, and the starter then waits for something else. The caller takes it
+  that the first function can wait for anything.
+
 ## A deferred release of an earlier round
 
 `resource-leak` and `http-body-leak` gave no finding if a deferred release could run before the call that gets the resource. In a loop, this was always true,
@@ -3499,6 +3612,25 @@ because the next round comes after the `defer` statement. So a return between th
 Now a deferred release of an earlier round does not count if the call comes before it on each path, and if all its values are constants or come from
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
+
+## The order of deferred calls in a race
+
+Deferred calls run in the reverse order of their `defer` statements. `goroutine-race` did not know this order. It assumed that each deferred call can come
+before and after the others. So it gave no finding if a goroutine has `defer func() { x = 1 }()` first and `defer wg.Done()` second, although `Done` runs
+before the write.
+
+Now only the deferred calls that can run after an access can signal after it, and only the ones that can run before it can wait before it. In a loop, both
+orders are possible, so the rule still gives no finding there. It also gives none in two other cases with a race: an access after a deferred `Unlock`,
+because the lock set does not know that the lock is free again, and an access in a goroutine with a `defer` statement in a condition.
+
+## A goroutine that signals through its starter
+
+A function can start a goroutine that calls the same function again and gives it the channel: `go func() { s.x = 1; s.Run(ch) }()`, where `Run` closes the
+channel that it gets. `goroutine-race` ignored all signals of the starter, so it said that the wait for `ch` cannot hear this goroutine, and it gave a
+finding in correct code. The same occurred with a wait group, with the end of a context, and with a wait in a second goroutine.
+
+Now a signal of the starter counts if another run of it can get the object as a parameter or as a captured variable. It does not count if each run signals
+only on its own object. Without this difference, a recursive function that calls `wg.Add(1)` could lose its findings.
 
 ## A lock that is free because the mutex is a different one
 

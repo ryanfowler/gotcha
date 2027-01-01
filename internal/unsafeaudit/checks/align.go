@@ -65,7 +65,7 @@ func (c *checker) checkAlign(fn *ssa.Function, instr ssa.Instruction) {
 			"cast from *%s to *%s: the code uses %d bytes at this address, but the object has only %d",
 			from, target, end, max(mem.size, 0)))
 	} else if toAlign > mem.align() && hasPointers(to) && !hasAlignCheck(fn, back) {
-		c.emit(fn, report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
+		c.emitTogether(nil, back, mem.doubts(), report.RuleUnsafeAlign, back.Pos(), fmt.Sprintf(
 			"cast from *%s (alignment %d) to *%s (alignment %d): the address may not be aligned for the new type",
 			from, mem.align(), target, toAlign))
 	}
@@ -122,7 +122,7 @@ func (c *checker) checkUnsafeSliceString(fn *ssa.Function, call *ssa.Call) {
 		toAlign := c.pass.TypesSizes.Alignof(elem)
 		if toAlign > mem.align() && !hasAlignCheck(fn, call) {
 			qual := types.RelativeTo(c.pass.Pkg)
-			c.emit(fn, report.RuleUnsafeAlign, call.Pos(), fmt.Sprintf(
+			c.emitTogether(nil, call, mem.doubts(), report.RuleUnsafeAlign, call.Pos(), fmt.Sprintf(
 				"unsafe.Slice of *%s (alignment %d) from address with alignment %d: the address may not be aligned for the element type",
 				types.TypeString(elem, qual), toAlign, mem.align()))
 		}
@@ -226,6 +226,19 @@ type memory struct {
 	// offsets (such as +4 then +4) recover higher alignment.
 	baseAlign int64
 	offset    int64
+	// byIndex tells that the alignment is smaller because of an index that is not constant. Each index possibly gives a larger one.
+	byIndex bool
+}
+
+// unknownIndex is the assumption of a finding about such an index.
+const unknownIndex = "The index can have a value for which the address is not aligned."
+
+// doubts returns the assumptions of a finding that needs an address without a larger alignment.
+func (m memory) doubts() []string {
+	if m.byIndex {
+		return []string{unknownIndex}
+	}
+	return nil
 }
 
 func (m memory) align() int64 {
@@ -234,7 +247,9 @@ func (m memory) align() int64 {
 
 // at returns the memory that starts offset bytes after m.
 func (m memory) at(offset int64) memory {
-	return memory{size: m.size - offset, baseAlign: m.baseAlign, offset: m.offset + offset}
+	m.size -= offset
+	m.offset += offset
+	return m
 }
 
 // memoryAt describes the memory that v refers to, where v is a pointer
@@ -332,7 +347,46 @@ func (m memory) element(index ssa.Value, elemSize int64) memory {
 	if idx, ok := index.(*ssa.Const); ok {
 		return m.at(idx.Int64() * elemSize)
 	}
-	return memory{size: m.size, baseAlign: alignAt(m.align(), elemSize)}
+	align := m.align()
+	for !alwaysMultiple(index, align/alignAt(align, elemSize), make(map[ssa.Value]bool)) {
+		align /= 2
+	}
+	return memory{size: m.size, baseAlign: align, byIndex: m.byIndex || align < m.align()}
+}
+
+// alwaysMultiple reports whether the code shows that each value of v is a multiple of n, a power of 2. An overflow does not change this.
+// seen has the values that the search examines: a variable of a loop depends on itself.
+func alwaysMultiple(v ssa.Value, n int64, seen map[ssa.Value]bool) bool {
+	if n == 1 || seen[v] {
+		return true
+	}
+	if k, ok := engine.ConstantLen(v); ok {
+		return k%n == 0
+	}
+	switch x := v.(type) {
+	case *ssa.Phi:
+		seen[v] = true
+		return !slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool { return !alwaysMultiple(edge, n, seen) })
+	case *ssa.Convert:
+		from, ok := x.X.Type().Underlying().(*types.Basic)
+		return ok && from.Info()&types.IsInteger != 0 && alwaysMultiple(x.X, n, seen)
+	case *ssa.BinOp:
+		k, isConst := engine.ConstantLen(x.Y)
+		switch x.Op {
+		case token.ADD, token.SUB:
+			return alwaysMultiple(x.X, n, seen) && alwaysMultiple(x.Y, n, seen)
+		case token.MUL:
+			if factor, ok := engine.ConstantLen(x.X); ok {
+				return factor%n == 0 || alwaysMultiple(x.Y, n, seen)
+			}
+			return isConst && k%n == 0 || alwaysMultiple(x.X, n, seen)
+		case token.SHL:
+			return isConst && k >= 0 && (k > 30 || (int64(1)<<k)%n == 0)
+		case token.AND_NOT:
+			return isConst && k&(n-1) == n-1
+		}
+	}
+	return false
 }
 
 // alignAt returns the alignment of an address that is offset bytes
@@ -489,7 +543,31 @@ func (c *checker) checkAtomicAlign(fn *ssa.Function, instr ssa.Instruction) {
 	}
 	// Two struct types without a name can look the same.
 	key := fmt.Sprint(types.TypeString(outer, nil), " ", firstField(outer))
-	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), outer, path, offset})
+	c.misaligned[key] = append(c.misaligned[key], atomicUse{fn, instr.Pos(), obj.Name(), outer, path, offset, hasConstantCondition(instr)})
+}
+
+// otherConstant is the assumption about a call for which hasConstantCondition is true.
+const otherConstant = "The constant condition around the call has the same result in a 32-bit build."
+
+// hasConstantCondition reports whether instr runs only for one result of a condition that is constant in this build, such as
+// bits.UintSize == 64, or of several ones with ||. In a 32-bit build, it possibly never runs.
+func hasConstantCondition(instr ssa.Instruction) bool {
+	isConst := func(v ssa.Value) bool { _, ok := v.(*ssa.Const); return ok }
+	isOther := func(pred *ssa.BasicBlock) bool {
+		branch, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+		if !ok || pred.Succs[0] == pred.Succs[1] {
+			return true
+		}
+		compare, ok := branch.Cond.(*ssa.BinOp) // a case of a switch statement
+		return !isConst(branch.Cond) && !(ok && isConst(compare.X) && isConst(compare.Y))
+	}
+	for b := instr.Block(); b != nil; b = b.Idom() {
+		if len(b.Preds) > 0 && !slices.ContainsFunc(b.Preds, isOther) {
+			return true
+		}
+	}
+	closure := engine.ClosureOf(instr.Parent())
+	return closure != nil && hasConstantCondition(closure)
 }
 
 // firstField returns the position of the first field of a struct type.
@@ -509,17 +587,27 @@ type atomicUse struct {
 	outer  types.Type
 	path   string // of the field
 	offset int64
+	// guarded is the result of hasConstantCondition.
+	guarded bool
 }
 
 // maxOtherUses is the largest number of other calls that a finding shows.
 const maxOtherUses = 3
 
 // emitMisaligned reports each struct that checkAtomicAlign found, at the first of
-// its calls. The finding names the other fields with the same defect.
+// its calls, or at the first one without a constant condition. The finding names the other fields with the same defect.
 func (c *checker) emitMisaligned() {
 	structs := slices.Collect(maps.Values(c.misaligned))
 	for _, uses := range structs {
-		slices.SortFunc(uses, func(a, b atomicUse) int { return cmp.Compare(a.pos, b.pos) })
+		slices.SortFunc(uses, func(a, b atomicUse) int {
+			if a.guarded != b.guarded {
+				if a.guarded {
+					return 1
+				}
+				return -1
+			}
+			return cmp.Compare(a.pos, b.pos)
+		})
 	}
 	slices.SortFunc(structs, func(a, b []atomicUse) int { return cmp.Compare(a[0].pos, b[0].pos) })
 	for _, uses := range structs {
@@ -558,6 +646,9 @@ func (c *checker) emitMisaligned() {
 			first.op, first.path, first.offset, more, advice), evidence[:min(len(evidence), maxOtherUses)]...)
 		if f != nil {
 			f.Field = first.field()
+			if first.guarded {
+				f.Assume(otherConstant)
+			}
 		}
 	}
 }

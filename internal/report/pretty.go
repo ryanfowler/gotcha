@@ -42,6 +42,7 @@ type PrettyOptions struct {
 	// them.
 	// Unsure is the number of findings below the selected confidence.
 	// Unsupported is the number of findings without evidence from the program.
+	// The first three tell how many more findings the report would have without the filter.
 	Accepted    int
 	Filtered    int
 	Unsure      int
