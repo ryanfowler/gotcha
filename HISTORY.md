@@ -3351,6 +3351,36 @@ The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
 
 Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
 
+## The order of a map in the output
+
+`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
+user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
+the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
+
+All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
+could change the output, and now have a fixed order:
+
+- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
+- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
+
+## A body that the code replaced
+
+`use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
+`resp.Body`, and then read `resp.Body`. The rule did not examine the stores in this field.
+
+`inspect.BodyChanges` now tells which body a response has at a place:
+
+- There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
+  object can keep the first body as an `io.Closer`, because a read does not use it.
+- The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
+  the response, such as `httputil.DumpResponse`, or an object with the response.
+- The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
+
+`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
+assumption if the code possibly replaced the body. `drained-reader` already examined the
+stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
+a read of `resp.Body` after `Close`.
+
 ## Data that has a value before the first request
 
 `lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests
@@ -3468,36 +3498,6 @@ Now a deferred release of an earlier round does not count if the call comes befo
 this call. It still counts if it is in an inner loop, because an earlier round of this loop possibly has the same value. It also counts if it has another value: a variable that lives longer than the round, the database of a statement, or a function that ends the context. Thus
 a deferred function literal that also uses a different variable, such as a name for a message, still hides the leak.
 
-## The order of a map in the output
-
-`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
-user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
-the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
-
-All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
-could change the output, and now have a fixed order:
-
-- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
-- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
-
-## A body that the code replaced
-
-`use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
-`resp.Body`, and then read `resp.Body`. The rule did not examine the stores in this field.
-
-`inspect.BodyChanges` now tells which body a response has at a place:
-
-- There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
-  object can keep the first body as an `io.Closer`, because a read does not use it.
-- The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
-  the response, such as `httputil.DumpResponse`, or an object with the response.
-- The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
-
-`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
-assumption if the code possibly replaced the body. `drained-reader` already examined the
-stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
-a read of `resp.Body` after `Close`.
-
 ## A lock that is free because the mutex is a different one
 
 Two pairs of a test that changes the form of programs had wrong `likely` findings of `self-deadlock`, and similar programs had wrong proofs. In the
@@ -3523,3 +3523,17 @@ mutex again, as in `*s = Store{mu: s.mu}`. The search starts only when there is 
 - Accepted limit: after the release, one branch calls `Unlock`, the other one calls `Lock`, and then the code calls `Lock` again. Before, the finding was
   at the `Lock` of the branch, which does not wait. The lock state joins the two branches, so the last `Lock`, which can wait forever, has no finding.
 - An old limit stays: if the package gives a new pointer to the field of a lock somewhere, `self-deadlock` does not examine this lock.
+
+## Goroutines of other packages in one mode of a program
+
+A program often has modes: one branch of `main` starts a worker, and the other one starts the HTTP server. The two never run together. `request-race`
+knows this, but it still gave a wrong proof if the function of the worker is in a different package. The join of the packages makes the entry of such
+a goroutine from the `go` statement, and this copy did not have the conditions around the statement.
+
+- One function now makes each entry from the call that starts it. So no entry can lose the conditions, the tests, or the doubt of the call.
+- If two branches start the same goroutine, each of them has an entry. So the race stays proven if the branch of the server also starts the worker.
+  In a loop, the branches differ only in their tests. So two entries with different tests are also different, in one package and in more than one.
+- In a loop, one round can start the worker, and a later round the server. This finding is `likely` if both depend on the same variable, as before in
+  one package.
+- Known gap, also in one package: code that the program calls through a function value, such as the function of a command, possibly runs more than one
+  time. gotcha then does not use its branches, and gives a proof.
