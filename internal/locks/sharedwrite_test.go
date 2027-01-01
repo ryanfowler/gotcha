@@ -1,6 +1,7 @@
 package locks_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -221,4 +222,97 @@ func (s *Sender) Take(name string) {
 `,
 	})
 	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{MinAccesses: 4, DominanceRatio: 0.75, Rules: map[string]bool{report.RulePossibleRLockWrite: true}}), "p", "q")
+}
+
+// TestSharedWriteOfTwoLocks tests that the finding always names the same lock if two locks fit. The functions are equal, because one of
+// them can get the correct name by chance.
+func TestSharedWriteOfTwoLocks(t *testing.T) {
+	src := `package p
+
+import "sync"
+
+type Queue struct {
+	a, b  sync.RWMutex
+	items []int
+}
+
+func (q *Queue) Push(item int) {
+	q.a.Lock()
+	defer q.a.Unlock()
+	q.b.Lock()
+	defer q.b.Unlock()
+	q.items = append(q.items, item)
+}
+
+type Track struct{ count int }
+
+type Sender struct {
+	a, b   sync.RWMutex
+	tracks []*Track
+}
+`
+	for i := range 40 {
+		src += fmt.Sprintf(`
+func (q *Queue) Pop%[1]d() { q.pop%[1]d() }
+
+func (q *Queue) PopWith%[1]d(l sync.Locker) {
+	l.Lock()
+	defer l.Unlock()
+	q.pop%[1]d()
+}
+
+func (q *Queue) pop%[1]d() {
+	q.a.RLock()
+	defer q.a.RUnlock()
+	q.b.RLock()
+	defer q.b.RUnlock()
+	if len(q.items) > 0 {
+		q.items = q.items[1:] // want "only a read lock on Queue.a "
+	}
+}
+
+func (s *Sender) Send%[1]d(i int) {
+	s.a.RLock()
+	defer s.a.RUnlock()
+	s.b.RLock()
+	defer s.b.RUnlock()
+	s.tracks[i].count++ // want "only a read lock on (Sender|s).a "
+}
+`, i)
+	}
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{MinAccesses: 4, DominanceRatio: 0.75, Rules: map[string]bool{report.RulePossibleRLockWrite: true}}), "p")
+}
+
+// TestHandoutOfTwoLocks is like TestSharedWriteOfTwoLocks for a function that returns an object of the shared data.
+func TestHandoutOfTwoLocks(t *testing.T) {
+	src := "package p\n\nimport \"sync\"\n"
+	for i := range 40 {
+		src += fmt.Sprintf(`
+type Item%[1]d struct{ Tags []string }
+
+type Store%[1]d struct {
+	a, b  sync.Mutex
+	items map[string]*Item%[1]d
+}
+
+func (s *Store%[1]d) Item(id string) *Item%[1]d {
+	s.a.Lock()
+	defer s.a.Unlock()
+	s.b.Lock()
+	defer s.b.Unlock()
+	return s.items[id]
+}
+
+func (s *Store%[1]d) Clear(id string) {
+	s.a.Lock()
+	defer s.a.Unlock()
+	s.b.Lock()
+	defer s.b.Unlock()
+	s.items[id].Tags = nil // want "is written with p.Store%[1]d.a held, but Item returns the same object"
+}
+`, i)
+	}
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src})
+	analyzertest.Run(t, dir, locks.NewAnalyzer(locks.Config{MinAccesses: 4, DominanceRatio: 0.75, Rules: map[string]bool{report.RuleProtectedData: true}}), "p")
 }

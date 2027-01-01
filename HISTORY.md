@@ -3351,6 +3351,36 @@ The limit for a default finding is 10 % wrong. Decided on 2027-01-01.
 
 Known gap: a method that works with nil, but gives a nil value to the next call, as in `obj.GetObjectKind().GroupVersionKind()` of config-sync.
 
+## The order of a map in the output
+
+`resource-leak` for a helper of another package that gives `*sql.Rows` was there in 11 of 14 runs. The fact of the helper had the name of the resource for the
+user. `sql.Rows` and `pgx.Rows` have the same name, "result set", but only an error of `Scan` of pgx closes the rows. A loop over a map decided which of the two
+the fact named. Each kind of resource now has an ID for the facts, and a test checks that no two kinds have the same one.
+
+All 675 `range` statements over a map or a function in the code were then read. Most of them fill a set, sort their result, or ask a question with one answer. These
+could change the output, and now have a fixed order:
+
+- `possible-write-under-rlock` and the finding about a returned object named one of two locks by chance, if both locks fit.
+- The search for possible runs (`internal/outcome`) gave numbers to its terms in the order of a map. The first term that fits decides some answers.
+
+## A body that the code replaced
+
+`use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
+`resp.Body`, and then read `resp.Body`. The rule did not examine the stores in this field.
+
+`inspect.BodyChanges` now tells which body a response has at a place:
+
+- There is no finding if each path to the load has a store of a value that surely has nothing of the first body, and no later code can bring this body back. A new
+  object can keep the first body as an `io.Closer`, because a read does not use it.
+- The finding is not proven if the code possibly replaced the body: with a store on only some paths, with a value that is not known, or in a function that gets
+  the response, such as `httputil.DumpResponse`, or an object with the response.
+- The finding stays proven for a read before the store, for a reader that the code got before the store, and for a wrapper around the first body.
+
+`unchecked-iteration-error` had the same gap for a `bufio.Scanner` that reads such a body from memory: its connection cannot fail. Its finding also has an
+assumption if the code possibly replaced the body. `drained-reader` already examined the
+stores. `http-body-leak` takes a store as an unknown use, and `unchecked-download` is still correct, because the stored data is the same error page. No rule reports
+a read of `resp.Body` after `Close`.
+
 ## Data that has a value before the first request
 
 `lazy-init-race` has 31 findings in 24 of 467 projects. All were read in the source: 4 are real, 19 are minor, and 8 are wrong. Minor means that two requests

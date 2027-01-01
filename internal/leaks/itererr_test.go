@@ -1335,3 +1335,49 @@ func BadInLoop(db *sql.DB, wanted string)  {
 }
 `)
 }
+
+// TestIterationsOfReplacedBody tests a scanner that reads a body from memory. Its connection cannot fail.
+func TestIterationsOfReplacedBody(t *testing.T) {
+	t.Parallel()
+	runRule(t, report.RuleIterationError, `package p
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"net/http"
+)
+
+func Good(url string) (n int, err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() {
+		n++
+	}
+	return n, nil
+}
+
+func Bad(url string) (n int, err error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	resp.Body = io.NopCloser(io.LimitReader(resp.Body, 1<<20))
+	s := bufio.NewScanner(resp.Body)
+	for s.Scan() { // want "Scan also gives false if the connection fails"
+		n++
+	}
+	return n, nil
+}
+`)
+}

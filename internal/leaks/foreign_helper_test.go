@@ -209,3 +209,94 @@ func Pass(url string) (*http.Response, error) { return api.Get(url) }
 		report.RuleHTTPBodyLeak: true,
 	}}), "p")
 }
+
+// TestForeignRows tests the helpers of a different package for the two kinds of result sets. Only an error of Scan of pgx closes the rows.
+func TestForeignRows(t *testing.T) {
+	t.Parallel()
+	dir := analyzertest.WriteFiles(t, map[string]string{
+		"github.com/jackc/pgx/v5/pgx.go": `package pgx
+
+type Rows interface {
+	Close()
+	Next() bool
+	Scan(dest ...any) error
+}
+`,
+		"github.com/jackc/pgx/v5/pgxpool/pool.go": `package pgxpool
+
+import "github.com/jackc/pgx/v5"
+
+type Pool struct{}
+
+func (p *Pool) Query(query string) (pgx.Rows, error) { return nil, nil }
+`,
+		"store/store.go": `package store
+
+import (
+	"database/sql"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func Query(db *sql.DB) (*sql.Rows, error) { return db.Query("SELECT 1") }
+
+func QueryPgx(db *pgxpool.Pool) (pgx.Rows, error) { return db.Query("SELECT 1") }
+`,
+		"p/p.go": `package p
+
+import (
+	"database/sql"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"store"
+)
+
+func BadScan(db *sql.DB) (v int, err error) {
+	rows, err := store.Query(db) // want "the result set from Query is not closed"
+	if err != nil {
+		return 0, err
+	}
+	if rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return 0, err
+		}
+	}
+	rows.Close()
+	return v, nil
+}
+
+func GoodScan(db *pgxpool.Pool) (v int, err error) {
+	rows, err := store.QueryPgx(db)
+	if err != nil {
+		return 0, err
+	}
+	if rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return 0, err
+		}
+	}
+	rows.Close()
+	return v, nil
+}
+
+func BadPgx(db *pgxpool.Pool) (v int, err error) {
+	rows, err := store.QueryPgx(db) // want "the result set from QueryPgx is not closed"
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			return 0, nil
+		}
+	}
+	return v, nil
+}
+`,
+	})
+	a := leaks.NewAnalyzer(leaks.Config{Rules: map[string]bool{report.RuleResourceLeak: true}})
+	analyzertest.Run(t, dir, a, "p")
+}
