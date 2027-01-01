@@ -284,17 +284,21 @@ func storedIn(variable *ssa.Alloc, at ssa.Instruction, keeps bool) (values []ssa
 	return values
 }
 
-// hasVariable reports whether the variable at the address whole is the variable at part, or a struct that contains it.
+// hasVariable reports whether the variable at the address whole is the variable at part, or a struct or an array that
+// contains it.
 func hasVariable(whole, part ssa.Value) bool {
 	for {
 		if engine.SameAddress(whole, part) {
 			return true
 		}
-		field, ok := part.(*ssa.FieldAddr)
-		if !ok {
+		switch x := part.(type) {
+		case *ssa.FieldAddr:
+			part = x.X
+		case *ssa.IndexAddr:
+			part = x.X
+		default:
 			return false
 		}
-		part = field.X
 	}
 }
 

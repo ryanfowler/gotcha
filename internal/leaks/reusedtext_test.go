@@ -224,6 +224,22 @@ func replacesStruct(c *fiber.Ctx) error {
 	return nil
 }
 
+func replacesArray(c *fiber.Ctx) error {
+	var ids [2]string
+	ids[0] = c.Params("id")
+	ids = [2]string{}
+	go func() { save(ids[0]) }()
+	return nil
+}
+
+func replacesElement(c *fiber.Ctx) error {
+	var ids [2]string
+	ids[0] = c.Params("id")
+	ids[1] = "none"
+	go func() { save(ids[0]) }() // want "a goroutine keeps the result of c.Params"
+	return nil
+}
+
 func replacesField(c *fiber.Ctx) error {
 	var user User
 	if c.Query("fast") != "" {
