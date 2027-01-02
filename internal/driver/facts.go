@@ -63,7 +63,9 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 			sample[i] = gobFact{Fact: f}
 		}
 		var discard bytes.Buffer
-		_ = gob.NewEncoder(&discard).Encode(sample)
+		if err := gob.NewEncoder(&discard).Encode(sample); err != nil {
+			panic(fmt.Sprintf("registerAnalyzerFacts: %v", err))
+		}
 	}
 }
 
@@ -266,9 +268,6 @@ func (pf *pkgFacts) encodeGob(pkgPath string) ([]byte, error) {
 	}
 	slices.SortFunc(gfacts, func(x, y gobFact) int {
 		if c := strings.Compare(string(x.Object), string(y.Object)); c != 0 {
-			return c
-		}
-		if c := strings.Compare(x.Name, y.Name); c != 0 {
 			return c
 		}
 		return strings.Compare(reflect.TypeOf(x.Fact).String(), reflect.TypeOf(y.Fact).String())

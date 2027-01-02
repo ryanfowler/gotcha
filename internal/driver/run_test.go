@@ -141,8 +141,8 @@ func TestCacheDamagedResult(t *testing.T) {
 	cache := t.TempDir()
 	for _, damage := range []string{"", "null", "{}"} {
 		files, _ := filepath.Glob(filepath.Join(cache, "*", "*.json"))
-		if damage != "" && len(files) != 1 {
-			t.Fatalf("the cache has the results %v, want one", files)
+		if damage != "" && len(files) != 2 {
+			t.Fatalf("the cache has the results %v, want two (source and content keys)", files)
 		}
 		for _, file := range files {
 			if err := os.WriteFile(file, []byte(damage), 0o644); err != nil {

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -234,9 +235,17 @@ func C() {}
 	wg.Wait()
 }
 
-// TestFactsDeterministic verifies that two cold runs produce byte-for-byte
-// identical .facts files, including for methods used as bound method values.
+// TestFactsDeterministic verifies that two cold runs in separate processes
+// produce byte-for-byte identical .facts files, including for methods used as
+// bound method values.
 func TestFactsDeterministic(t *testing.T) {
+	if dir := os.Getenv("GOTCHA_TEST_FACTS_DIR"); dir != "" {
+		s := testSuite(t)
+		if _, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: dir}); err != nil || broken != nil {
+			t.Fatalf("Run: err=%v broken=%v", err, broken)
+		}
+		return
+	}
 	testModule(t, map[string]string{
 		"dep/dep.go": `package dep
 
@@ -268,11 +277,12 @@ func main() {
 `,
 	})
 
-	s := testSuite(t)
 	d1, d2 := t.TempDir(), t.TempDir()
 	for _, dir := range []string{d1, d2} {
-		if _, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: dir}); err != nil || broken != nil {
-			t.Fatalf("Run: err=%v broken=%v", err, broken)
+		cmd := exec.Command(os.Args[0], "-test.run=^TestFactsDeterministic$")
+		cmd.Env = append(os.Environ(), "GOTCHA_TEST_FACTS_DIR="+dir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("child process failed: %v\n%s", err, out)
 		}
 	}
 	checked := 0

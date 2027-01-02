@@ -34,7 +34,7 @@ import (
 
 const (
 	factsFileMagic  = "GTFA"
-	typesFileMagic  = "GTTY"
+	typesFileMagic  = "GTT2"
 	resultFileMagic = "GTRE"
 )
 
@@ -217,6 +217,30 @@ type diskCache struct {
 	files          map[string]sourceFile
 	factHashes     map[*packages.Package]string // "" for a package without a key
 	stored         atomic.Bool                  // the run wrote a result or facts
+}
+
+// pkgContentKeys holds the content-based cache keys and output digests for one
+// pkgNode. All fields are managed by diskCache.
+type pkgContentKeys struct {
+	factKey             string // content key for .facts
+	rootKey             string // content key for .json (only stored if !hasDepPosition)
+	transTypesNoPosHash string // transitive exported types without positions
+	transFactsHash      string // transitive exported facts
+}
+
+type keyPart struct {
+	name   string
+	values []string
+}
+
+func hashKeyParts(parts []keyPart) string {
+	h := sha256.New()
+	for _, p := range parts {
+		for _, v := range p.values {
+			writePart(h, v)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // sourceFile describes a source file at the time of the cache keys.
@@ -436,6 +460,38 @@ func (c *diskCache) rootKey(factKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ownKeyParts returns the named key parts for pkg itself (config, identity,
+// module, source file contents, and ignored file names). It returns false if
+// any source file is unreadable.
+func (c *diskCache) ownKeyParts(pkg *packages.Package) ([]keyPart, bool) {
+	var mod []string
+	if pkg.Module != nil {
+		mod = []string{pkg.Module.Path, pkg.Module.Version, pkg.Module.GoVersion}
+	} else {
+		mod = []string{""}
+	}
+	var srcVals []string
+	for _, f := range slices.Sorted(sourceFiles(pkg)) {
+		sum := c.files[f].sum
+		if sum == "" {
+			return nil, false
+		}
+		srcVals = append(srcVals, f, sum)
+	}
+	var ignVals []string
+	for _, f := range slices.Sorted(slices.Values(pkg.IgnoredFiles)) {
+		ignVals = append(ignVals, "ignored "+f)
+	}
+	return []keyPart{
+		{"factConfig", []string{c.factConfigHash}},
+		{"pkgID", []string{pkg.ID}},
+		{"pkgPath", []string{pkg.PkgPath}},
+		{"module", mod},
+		{"sourceFiles", srcVals},
+		{"ignoredFiles", ignVals},
+	}, true
+}
+
 // factKey returns the key for the facts of pkg. It depends on all that setFiles
 // gives to an analyzer, for pkg and for all its dependencies. It is "" if one of
 // these packages has errors, or files that are not readable.
@@ -447,30 +503,11 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 	if pkg.IllTyped || len(pkg.Errors) > 0 {
 		return ""
 	}
-
-	h := sha256.New()
-	writeStr := func(v string) { writePart(h, v) }
-	writeStr(c.factConfigHash)
-	writeStr(pkg.ID)
-	writeStr(pkg.PkgPath)
-	if pkg.Module != nil {
-		writeStr(pkg.Module.Path)
-		writeStr(pkg.Module.Version)
-		writeStr(pkg.Module.GoVersion)
-	} else {
-		writeStr("")
+	parts, ok := c.ownKeyParts(pkg)
+	if !ok {
+		return ""
 	}
-	for _, f := range slices.Sorted(sourceFiles(pkg)) {
-		sum := c.files[f].sum
-		if sum == "" {
-			return ""
-		}
-		writeStr(f)
-		writeStr(sum)
-	}
-	for _, f := range slices.Sorted(slices.Values(pkg.IgnoredFiles)) {
-		writeStr("ignored " + f)
-	}
+	var depVals []string
 	for _, impPath := range slices.Sorted(maps.Keys(pkg.Imports)) {
 		imp := pkg.Imports[impPath]
 		if imp != nil && imp.PkgPath == "unsafe" {
@@ -483,11 +520,9 @@ func (c *diskCache) factKey(pkg *packages.Package) string {
 		if depKey == "" {
 			return ""
 		}
-		writeStr(impPath)
-		writeStr(depKey)
+		depVals = append(depVals, impPath, depKey)
 	}
-
-	key := hex.EncodeToString(h.Sum(nil))
+	key := hashKeyParts(append(parts, keyPart{"deps", depVals}))
 	c.factHashes[pkg] = key
 	return key
 }
@@ -627,6 +662,522 @@ func (c *diskCache) lockKey(key string) func() {
 	}
 }
 
+// load tries to satisfy n from the cache, first by its source key and then by
+// its content key (using the already-computed digests of its dependencies).
+// factsHit reports whether n.ownFacts (and n.pkgResult if root) was loaded;
+// fullHit reports whether n needs no further work. A content-key hit never
+// loads .types so needed packages rebuild fresh types (with exact positions)
+// without running analyzers.
+func (c *diskCache) load(n *pkgNode, fset *token.FileSet, exportMu *sync.Mutex) (factsHit, fullHit bool) {
+	if (!n.isRoot || n.cached) && n.factCacheKey != "" {
+		if data, ok := c.getFacts(n.factCacheKey); ok {
+			if facts, err := decodeGobFacts(n.pkg.PkgPath, data); err == nil {
+				n.ownFacts = facts
+				factsHit = true
+				if n.needed && !c.hasEdited(n) {
+					if tpkg, files, noPosSum, ok := c.typesByKey(n, n.factCacheKey, fset, exportMu); ok {
+						n.tpkg = tpkg
+						n.files = files
+						c.recordDigests(n, data, noPosSum)
+						return true, true
+					}
+				}
+			}
+		}
+	}
+	if !factsHit && !c.hasEdited(n) {
+		return c.loadContent(n)
+	}
+	return factsHit, false
+}
+
+// isImmutablePkg reports whether pkg is in the Go standard library or a
+// versioned (non-replaced) module dependency. Such packages do not change
+// during normal edits, so their source-based factCacheKey serves directly as
+// their content digests without hashing export data or storing content entries.
+func isImmutablePkg(pkg *packages.Package) bool {
+	return pkg.Module == nil || (!pkg.Module.Main && pkg.Module.Replace == nil && pkg.Module.Version != "")
+}
+
+// loadContent computes n's content keys from its dependencies' output digests
+// and loads n's root result and/or facts if present.
+func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
+	if n.factCacheKey == "" || isImmutablePkg(n.pkg) {
+		return false, false
+	}
+	if n.content.factKey == "" {
+		parts, ok := c.contentFactKeyParts(n)
+		if !ok {
+			return false, false
+		}
+		n.content.factKey = hashKeyParts(parts)
+		if n.isRoot {
+			n.content.rootKey = hashKeyParts(c.contentRootKeyParts(n.content.factKey))
+		}
+	}
+
+	var res pkgResult
+	if n.isRoot && !n.cached {
+		var ok bool
+		if res, ok = c.get(n.content.rootKey); !ok {
+			return false, false
+		}
+	}
+	var facts *pkgFacts
+	var factsData []byte
+	if n.needed {
+		var ok bool
+		if factsData, ok = c.getFacts(n.content.factKey); !ok {
+			return false, false
+		}
+		var err error
+		if facts, err = decodeGobFacts(n.pkg.PkgPath, factsData); err != nil {
+			return false, false
+		}
+	}
+
+	now := time.Now()
+	if n.isRoot && !n.cached {
+		n.pkgResult = res
+		n.cached = true
+		markUsed(c.entryPath(n.content.rootKey), now)
+		c.put(n.rootCacheKey, res)
+	}
+	if !n.needed {
+		return true, true
+	}
+	n.ownFacts = facts
+	markUsed(c.factsPath(n.content.factKey), now)
+	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, factsData)
+	return true, false
+}
+
+func depNodeByPkg(n *pkgNode, pkg *packages.Package) *pkgNode {
+	for _, dn := range n.deps {
+		if dn.pkg == pkg {
+			return dn
+		}
+	}
+	return nil
+}
+
+// contentFactKeyParts returns the named parts of n's content-based fact key:
+// own package inputs plus transitive dependencies' position-free types and facts.
+func (c *diskCache) contentFactKeyParts(n *pkgNode) ([]keyPart, bool) {
+	pkg := n.pkg
+	if pkg.IllTyped || len(pkg.Errors) > 0 {
+		return nil, false
+	}
+	own, ok := c.ownKeyParts(pkg)
+	if !ok {
+		return nil, false
+	}
+	var typeVals, factVals []string
+	for _, impPath := range slices.Sorted(maps.Keys(pkg.Imports)) {
+		imp := pkg.Imports[impPath]
+		if imp != nil && imp.PkgPath == "unsafe" {
+			continue
+		}
+		if imp == nil {
+			return nil, false
+		}
+		dn := depNodeByPkg(n, imp)
+		if dn == nil || dn.content.transTypesNoPosHash == "" || dn.content.transFactsHash == "" {
+			return nil, false
+		}
+		typeVals = append(typeVals, impPath, dn.content.transTypesNoPosHash)
+		factVals = append(factVals, impPath, dn.content.transFactsHash)
+	}
+	parts := make([]keyPart, 0, len(own)+3)
+	parts = append(parts, keyPart{"version", []string{"content-facts-v1"}})
+	parts = append(parts, own...)
+	parts = append(parts,
+		keyPart{"transTypesNoPos", typeVals},
+		keyPart{"transFacts", factVals},
+	)
+	return parts, true
+}
+
+func (c *diskCache) contentRootKeyParts(contentFactKey string) []keyPart {
+	return []keyPart{
+		{"version", []string{"content-result-v1"}},
+		{"config", []string{c.configHash}},
+		{"factKey", []string{contentFactKey}},
+	}
+}
+
+// hasDepPosition reports whether any part of res records a file position
+// outside pkg's own source files. Such results cannot be cached under a
+// position-free content key because a line move in a dependency would make the
+// stored line stale.
+func hasDepPosition(pkg *packages.Package, res pkgResult) bool {
+	own := make(map[string]bool)
+	for f := range sourceFiles(pkg) {
+		own[f] = true
+	}
+	isDep := func(f string) bool { return f != "" && !own[f] }
+	for _, f := range res.Findings {
+		if isDep(f.File) {
+			return true
+		}
+		for _, ev := range f.Evidence {
+			if isDep(ev.File) {
+				return true
+			}
+		}
+		for _, fx := range f.Fixes {
+			for _, ed := range fx.Edits {
+				if isDep(ed.File) {
+					return true
+				}
+			}
+		}
+	}
+	for _, m := range res.Matrices {
+		if isDep(m.File) {
+			return true
+		}
+		for _, fld := range m.Fields {
+			for _, cell := range fld.Cells {
+				if isDep(cell.File) {
+					return true
+				}
+			}
+		}
+	}
+	if r := res.Reach; r != nil {
+		for _, tf := range r.TestFiles {
+			if isDep(tf) {
+				return true
+			}
+		}
+		for _, d := range r.Data {
+			for _, u := range d.Uses {
+				if isDep(u.File) {
+					return true
+				}
+			}
+		}
+		for _, e := range r.LockOrders {
+			if isDep(e.File) {
+				return true
+			}
+		}
+		for _, a := range r.LockAcqs {
+			if isDep(a.File) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// recordDigests computes n's position-free output digests (transTypesNoPosHash,
+// transFactsHash) so importers can form their content keys.
+func (c *diskCache) recordDigests(n *pkgNode, factsData []byte, noPosSum [sha256.Size]byte) {
+	if !n.needed || n.tpkg == nil || n.changed || n.defect != nil {
+		return
+	}
+	if isImmutablePkg(n.pkg) && n.factCacheKey != "" {
+		n.content.transTypesNoPosHash = "immutable:" + n.factCacheKey
+		n.content.transFactsHash = "immutable:" + n.factCacheKey
+		return
+	}
+
+	ht := sha256.New()
+	writePart(ht, "trans-types-nopos-v1")
+	writePart(ht, n.pkg.PkgPath)
+	ht.Write(noPosSum[:])
+
+	hf := sha256.New()
+	writePart(hf, "trans-facts-v1")
+	writePart(hf, n.pkg.PkgPath)
+	factsSum := sha256.Sum256(factsData)
+	hf.Write(factsSum[:])
+
+	for _, impPath := range slices.Sorted(maps.Keys(n.pkg.Imports)) {
+		imp := n.pkg.Imports[impPath]
+		if imp == nil || imp.PkgPath == "unsafe" {
+			continue
+		}
+		dn := depNodeByPkg(n, imp)
+		if dn == nil || dn.content.transTypesNoPosHash == "" || dn.content.transFactsHash == "" {
+			return
+		}
+		writePart(ht, impPath)
+		writePart(ht, dn.content.transTypesNoPosHash)
+		writePart(hf, impPath)
+		writePart(hf, dn.content.transFactsHash)
+	}
+	n.content.transTypesNoPosHash = hex.EncodeToString(ht.Sum(nil))
+	n.content.transFactsHash = hex.EncodeToString(hf.Sum(nil))
+}
+
+// hashPkgTypesNoPos computes a position-free SHA-256 digest of all declarations
+// exported by pkg (and any unexported types/fields/methods of pkg reachable from
+// them). External types are hashed by (PkgPath, Name, TypeArgs); their own
+// definitions are covered by transTypesNoPosHash of the imported packages.
+func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
+	h := sha256.New()
+	writePart(h, "pkg-types-nopos-v1")
+	writePart(h, pkg.Path())
+	writePart(h, pkg.Name())
+	var numBuf [8]byte
+	writeInt := func(v int64) {
+		binary.LittleEndian.PutUint64(numBuf[:], uint64(v))
+		h.Write(numBuf[:])
+	}
+	seen := make(map[types.Type]int)
+	var walkType func(t types.Type)
+	walkTypeParams := func(tps *types.TypeParamList) {
+		if tps == nil {
+			writeInt(0)
+			return
+		}
+		writeInt(int64(tps.Len()))
+		for i := range tps.Len() {
+			tp := tps.At(i)
+			writePart(h, tp.Obj().Name())
+			walkType(tp.Constraint())
+		}
+	}
+	walkMethods := func(n int, at func(int) *types.Func) {
+		writeInt(int64(n))
+		methods := make([]*types.Func, n)
+		for i := range methods {
+			methods[i] = at(i)
+		}
+		slices.SortFunc(methods, func(a, b *types.Func) int { return cmp.Compare(a.Name(), b.Name()) })
+		for _, m := range methods {
+			writePart(h, m.Name())
+			walkType(m.Type())
+		}
+	}
+	walkTuple := func(tup *types.Tuple) {
+		writeInt(int64(tup.Len()))
+		for i := range tup.Len() {
+			v := tup.At(i)
+			writePart(h, v.Name())
+			walkType(v.Type())
+		}
+	}
+	walkType = func(t types.Type) {
+		if t == nil {
+			writePart(h, "nil")
+			return
+		}
+		if id, ok := seen[t]; ok {
+			writePart(h, "ref")
+			writeInt(int64(id))
+			return
+		}
+		seen[t] = len(seen)
+		switch t := t.(type) {
+		case *types.Basic:
+			writePart(h, "basic")
+			writeInt(int64(t.Kind()))
+		case *types.Named:
+			obj := t.Obj()
+			if obj.Pkg() != pkg {
+				writePart(h, "ext-named")
+				if obj.Pkg() != nil {
+					writePart(h, obj.Pkg().Path())
+				} else {
+					writePart(h, "")
+				}
+				writePart(h, obj.Name())
+				if targs := t.TypeArgs(); targs != nil {
+					writeInt(int64(targs.Len()))
+					for i := range targs.Len() {
+						walkType(targs.At(i))
+					}
+				}
+				return
+			}
+			writePart(h, "named")
+			writePart(h, obj.Name())
+			if targs := t.TypeArgs(); targs != nil {
+				writeInt(int64(targs.Len()))
+				for i := range targs.Len() {
+					walkType(targs.At(i))
+				}
+			}
+			walkTypeParams(t.TypeParams())
+			walkType(t.Underlying())
+			walkMethods(t.NumMethods(), t.Method)
+		case *types.Alias:
+			obj := t.Obj()
+			if obj.Pkg() != pkg {
+				writePart(h, "ext-alias")
+				if obj.Pkg() != nil {
+					writePart(h, obj.Pkg().Path())
+				} else {
+					writePart(h, "")
+				}
+				writePart(h, obj.Name())
+				if targs := t.TypeArgs(); targs != nil {
+					writeInt(int64(targs.Len()))
+					for i := range targs.Len() {
+						walkType(targs.At(i))
+					}
+				}
+				return
+			}
+			writePart(h, "alias")
+			writePart(h, obj.Name())
+			if targs := t.TypeArgs(); targs != nil {
+				writeInt(int64(targs.Len()))
+				for i := range targs.Len() {
+					walkType(targs.At(i))
+				}
+			}
+			walkTypeParams(t.TypeParams())
+			walkType(t.Rhs())
+		case *types.Struct:
+			writePart(h, "struct")
+			writeInt(int64(t.NumFields()))
+			for i := range t.NumFields() {
+				f := t.Field(i)
+				writePart(h, f.Name())
+				if f.Embedded() {
+					writeInt(1)
+				} else {
+					writeInt(0)
+				}
+				writePart(h, t.Tag(i))
+				walkType(f.Type())
+			}
+		case *types.Interface:
+			writePart(h, "iface")
+			walkMethods(t.NumExplicitMethods(), t.ExplicitMethod)
+			writeInt(int64(t.NumEmbeddeds()))
+			for i := range t.NumEmbeddeds() {
+				walkType(t.EmbeddedType(i))
+			}
+		case *types.Signature:
+			writePart(h, "sig")
+			if t.Variadic() {
+				writeInt(1)
+			} else {
+				writeInt(0)
+			}
+			if recv := t.Recv(); recv != nil {
+				writePart(h, "recv")
+				walkType(recv.Type())
+				walkTypeParams(t.RecvTypeParams())
+			}
+			walkTypeParams(t.TypeParams())
+			walkTuple(t.Params())
+			walkTuple(t.Results())
+		case *types.Pointer:
+			writePart(h, "ptr")
+			walkType(t.Elem())
+		case *types.Slice:
+			writePart(h, "slice")
+			walkType(t.Elem())
+		case *types.Array:
+			writePart(h, "array")
+			writeInt(t.Len())
+			walkType(t.Elem())
+		case *types.Map:
+			writePart(h, "map")
+			walkType(t.Key())
+			walkType(t.Elem())
+		case *types.Chan:
+			writePart(h, "chan")
+			writeInt(int64(t.Dir()))
+			walkType(t.Elem())
+		case *types.TypeParam:
+			writePart(h, "tparam")
+			writeInt(int64(t.Index()))
+			writePart(h, t.Obj().Name())
+		case *types.Union:
+			writePart(h, "union")
+			writeInt(int64(t.Len()))
+			for i := range t.Len() {
+				term := t.Term(i)
+				if term.Tilde() {
+					writeInt(1)
+				} else {
+					writeInt(0)
+				}
+				walkType(term.Type())
+			}
+		default:
+			writePart(h, t.String())
+		}
+	}
+
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if obj == nil || obj.Pkg() != pkg {
+			continue
+		}
+		writePart(h, name)
+		switch o := obj.(type) {
+		case *types.Const:
+			writePart(h, "const")
+			writeInt(int64(o.Val().Kind()))
+			writePart(h, o.Val().ExactString())
+			walkType(o.Type())
+		case *types.Var:
+			writePart(h, "var")
+			walkType(o.Type())
+		case *types.Func:
+			writePart(h, "func")
+			walkType(o.Type())
+		case *types.TypeName:
+			if o.IsAlias() {
+				writePart(h, "typealias")
+			} else {
+				writePart(h, "typename")
+			}
+			walkType(o.Type())
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+// getTypes reads the stored position-free type digest and gcexportdata payload
+// from the .types cache file for key.
+func (c *diskCache) getTypes(key string) (exportData []byte, noPosSum [sha256.Size]byte, ok bool) {
+	if key == "" {
+		return nil, noPosSum, false
+	}
+	data, ok := c.getFramed(c.typesPath(key), typesFileMagic)
+	if !ok || len(data) < sha256.Size {
+		return nil, noPosSum, false
+	}
+	copy(noPosSum[:], data[:sha256.Size])
+	return data[sha256.Size:], noPosSum, true
+}
+
+// typesByKey loads the exported types of n and its stored position-free type
+// digest from disk under key.
+func (c *diskCache) typesByKey(n *pkgNode, key string, fset *token.FileSet, mu *sync.Mutex) (*types.Package, []*token.File, [sha256.Size]byte, bool) {
+	exportData, noPosSum, ok := c.getTypes(key)
+	if !ok {
+		return nil, nil, noPosSum, false
+	}
+	imports := make(map[string]*types.Package, len(n.transDeps)+1)
+	imports["unsafe"] = types.Unsafe
+	for _, dep := range n.transDeps {
+		if dep.tpkg != nil {
+			imports[dep.tpkg.Path()] = dep.tpkg
+		}
+	}
+	mu.Lock()
+	tpkg, err := gcexportdata.Read(bytes.NewReader(exportData), fset, imports, n.pkg.PkgPath)
+	mu.Unlock()
+	if err != nil || tpkg == nil {
+		return nil, nil, [sha256.Size]byte{}, false
+	}
+	return tpkg, collectExportFiles(fset, tpkg), noPosSum, true
+}
+
 // facts returns the facts of a package from an earlier run.
 func (c *diskCache) facts(n *pkgNode) (*pkgFacts, bool) {
 	if n.factCacheKey == "" {
@@ -638,24 +1189,6 @@ func (c *diskCache) facts(n *pkgNode) (*pkgFacts, bool) {
 	}
 	facts, err := decodeGobFacts(n.pkg.PkgPath, data)
 	return facts, err == nil
-}
-
-// types loads the exported types of a cached dependency package from disk.
-func (c *diskCache) types(n *pkgNode, fset *token.FileSet, imports map[string]*types.Package, mu *sync.Mutex) (*types.Package, []*token.File, bool) {
-	if n.factCacheKey == "" {
-		return nil, nil, false
-	}
-	data, ok := c.getFramed(c.typesPath(n.factCacheKey), typesFileMagic)
-	if !ok {
-		return nil, nil, false
-	}
-	mu.Lock()
-	tpkg, err := gcexportdata.Read(bytes.NewReader(data), fset, imports, n.pkg.PkgPath)
-	mu.Unlock()
-	if err != nil || tpkg == nil {
-		return nil, nil, false
-	}
-	return tpkg, collectExportFiles(fset, tpkg), true
 }
 
 // collectExportFiles returns the token.Files referenced by objects declared in pkg.
@@ -694,12 +1227,22 @@ func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
 	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {
 		return
 	}
+	var noPosSum [sha256.Size]byte
+	if !isImmutablePkg(n.pkg) {
+		noPosSum = hashPkgTypesNoPos(n.tpkg)
+	}
 	var buf bytes.Buffer
+	buf.Write(noPosSum[:])
 	if err := gcexportdata.Write(&buf, fset, n.tpkg); err != nil {
 		return
 	}
 	c.stored.Store(true)
 	c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
+	if n.needed && n.content.transTypesNoPosHash == "" {
+		if data, err := n.ownFacts.encodeGob(n.pkg.PkgPath); err == nil {
+			c.recordDigests(n, data, noPosSum)
+		}
+	}
 }
 
 // store writes the facts and the results of a package that the run analyzed. It
@@ -713,9 +1256,21 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 		return err
 	}
 	c.stored.Store(true)
-	c.putFacts(n.factCacheKey, data)
+	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, data)
+	if n.content.factKey != "" && n.content.factKey != n.factCacheKey {
+		c.putFramed(c.factsPath(n.content.factKey), factsFileMagic, data)
+	}
 	if n.tpkg != nil {
-		c.storeTypes(n, fset)
+		var noPosSum [sha256.Size]byte
+		if !isImmutablePkg(n.pkg) {
+			noPosSum = hashPkgTypesNoPos(n.tpkg)
+		}
+		c.recordDigests(n, data, noPosSum)
+		var buf bytes.Buffer
+		buf.Write(noPosSum[:])
+		if err := gcexportdata.Write(&buf, fset, n.tpkg); err == nil {
+			c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
+		}
 	}
 	if n.isRoot {
 		c.storeResult(n)
@@ -726,8 +1281,16 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 // storeResult writes the results of a root under the conditions of store.
 func (c *diskCache) storeResult(n *pkgNode) {
 	if c != nil && n.factCacheKey != "" && !n.changed {
+		var buf bytes.Buffer
+		if err := gob.NewEncoder(&buf).Encode(cacheableResult(n.pkgResult)); err != nil {
+			return
+		}
+		data := buf.Bytes()
 		c.stored.Store(true)
-		c.put(n.rootCacheKey, n.pkgResult)
+		c.putFramed(c.entryPath(n.rootCacheKey), resultFileMagic, data)
+		if n.content.rootKey != "" && n.content.rootKey != n.rootCacheKey && !hasDepPosition(n.pkg, n.pkgResult) {
+			c.putFramed(c.entryPath(n.content.rootKey), resultFileMagic, data)
+		}
 	}
 }
 
@@ -761,10 +1324,6 @@ func (c *diskCache) getFramed(path, magic string) ([]byte, bool) {
 		return nil, false
 	}
 	return payload, true
-}
-
-func (c *diskCache) putFacts(key string, data []byte) {
-	c.putFramed(c.factsPath(key), factsFileMagic, data)
 }
 
 func (c *diskCache) putFramed(path, magic string, data []byte) {

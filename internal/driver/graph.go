@@ -37,10 +37,12 @@ type pkgNode struct {
 	remDeps      atomic.Int32 // the direct imports that are not complete
 	remImporters atomic.Int32 // the direct and indirect importers that are not complete
 
-	// The keys of the cache. They are empty if there is no cache, or if it
+	// The keys and content digests of the cache. Managed by diskCache.
+	// rootCacheKey and factCacheKey are empty if there is no cache, or if it
 	// cannot store the package.
 	rootCacheKey string
 	factCacheKey string
+	content      pkgContentKeys
 
 	// needed is true if the run analyzes a package that depends on this one,
 	// so this package must supply its types and facts.
@@ -381,47 +383,24 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	if isAgain {
 		analyzers = []*analysis.Analyzer{reach.Analyzer} // the findings and the facts of the first analysis stay
 	}
-	// Fast path: load cached facts and types without locking.
-	tryLoadCache := func() bool {
-		if r.cache == nil || (!n.cached && n.isRoot) {
-			return false
-		}
-		if n.ownFacts, cached = r.cache.facts(n); !cached {
-			return false
-		}
-		if n.needed && !r.cache.hasEdited(n) {
-			imports := make(map[string]*types.Package, len(n.transDeps)+1)
-			imports["unsafe"] = types.Unsafe
-			for _, dep := range n.transDeps {
-				if dep.tpkg != nil {
-					imports[dep.tpkg.Path()] = dep.tpkg
-				}
-			}
-			if tpkg, files, ok := r.cache.types(n, r.fset, imports, &r.exportMu); ok {
-				n.tpkg = tpkg
-				n.files = files
-				return true
-			}
-		}
-		return false
-	}
-
-	if tryLoadCache() {
-		return true, nil
-	}
-
-	// On a cold-cache miss for a dependency, serialize on (cacheDir, factCacheKey)
-	// so concurrent runs in the same process do not analyze the same stdlib/dep
-	// package simultaneously.
-	if !n.isRoot && r.cache != nil && n.factCacheKey != "" && !r.cache.hasEdited(n) {
-		unlock := r.cache.lockKey(n.factCacheKey)
-		defer unlock()
-		if tryLoadCache() {
+	if !isAgain && r.cache != nil {
+		var full bool
+		if cached, full = r.cache.load(n, r.fset, &r.exportMu); full {
 			return true, nil
 		}
-	}
-	if cached { // the last call found the facts: another process can remove them between the calls
-		analyzers = nil
+		// On a cold-cache miss for a dependency, serialize on (cacheDir, factCacheKey)
+		// so concurrent runs in the same process do not analyze the same stdlib/dep
+		// package simultaneously.
+		if !n.isRoot && n.factCacheKey != "" && !r.cache.hasEdited(n) {
+			unlock := r.cache.lockKey(n.factCacheKey)
+			defer unlock()
+			if cached, full = r.cache.load(n, r.fset, &r.exportMu); full {
+				return true, nil
+			}
+		}
+		if cached { // the last call found the facts: another process can remove them between the calls
+			analyzers = nil
+		}
 	}
 
 	checked, err := r.check(n, cached, len(analyzers) > 0)
