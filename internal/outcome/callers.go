@@ -29,9 +29,11 @@ import (
 
 // callFact is what a run knows at a call: the result of a condition, or the value that the caller stores in a field of an argument.
 type callFact struct {
-	value   ssa.Value // that the tests are about, or nil if the search does not know what the condition tells
+	value   ssa.Value // that the tests are about; nil for a store, and if the search does not know what the condition tells
 	tests   []test
 	origins []any
+	since   ssa.Instruction // the condition or the store
+	at      ssa.CallInstruction
 }
 
 // given is the origin of a value that a caller examines and then gives to the function that it calls. The value itself can have no place: it
@@ -125,15 +127,8 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 			field, ok := store.Addr.(*ssa.FieldAddr)
 			if place := placeAt(store.Addr); ok && place != nil && stored[place] == nil && slices.Contains(call.Common().Args, field.X) {
 				stored[place] = store
-				k, ok := store.Val.(*ssa.Const)
-				if !ok || k.Value == nil && !k.IsNil() {
-					continue
-				}
-				switch r.changedBetween(store, call, place) {
-				case Impossible:
-					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}})
-				case Unclear:
-					facts = append(facts, callFact{origins: []any{place}})
+				if k, ok := store.Val.(*ssa.Const); ok && (k.Value != nil || k.IsNil()) {
+					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}, store, call})
 				}
 			}
 		}
@@ -150,11 +145,11 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 		})
 		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool {
 			store := stored[origin]
-			return store != nil && (!engine.Dominates(store, branch) || r.changedBetween(store, call, origin) == Impossible)
+			return store != nil && (!engine.Dominates(store, branch) || !r.newSources().changesBetween(store, origin, call))
 		}) {
 			return
 		}
-		known := callFact{origins: origins}
+		known := callFact{origins: origins, since: branch, at: call}
 		if step, list := iterationOf(branch.Cond); list != nil {
 			if holds != (step == 0) {
 				return // the end of a loop tells nothing
@@ -166,68 +161,6 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 		facts = append(facts, known)
 	})
 	return facts
-}
-
-// changedBetween tells if a run can give the field at place a different value after the store and before the call. An object that the function
-// makes is a different one than each other object of the function. The answer is Unclear if the conditions of the change and those of the call
-// possibly exclude each other.
-func (r *Results) changedBetween(store *ssa.Store, call ssa.CallInstruction, place any) Possibility {
-	object := store.Addr.(*ssa.FieldAddr).X
-	isOther := func(v ssa.Value) bool {
-		_, isMade := object.(*ssa.Alloc)
-		_, isNew := v.(*ssa.Alloc)
-		return isMade && isNew && v != object
-	}
-	changes := func(instr ssa.Instruction) bool {
-		switch x := instr.(type) {
-		case *ssa.Store:
-			if field, ok := x.Addr.(*ssa.FieldAddr); ok && placeAt(field) == place {
-				return !isOther(field.X) && !sameConstant(x.Val, store.Val) && !(engine.IsNilConst(x.Val) && engine.IsNilConst(store.Val))
-			}
-			return x.Addr == object // the complete object
-		case *ssa.Call:
-			return r.possiblyRuns(&x.Call, r.changersOf(place)) || r.decodes(x, object, place)
-		case *ssa.Go:
-			return r.possiblyRuns(&x.Call, r.changersOf(place))
-		}
-		return false
-	}
-	// stateAt returns the state that decides if a run after the store gets to the instruction.
-	stateAt := func(at ssa.Instruction) (state []any) {
-		engine.Conditions(at, func(branch *ssa.If, _ bool) {
-			if engine.Dominates(store, branch) {
-				state = append(state, r.originsOf(branch.Cond)...)
-				originsOf(branch.Cond, func(part ssa.Value) bool {
-					state = append(state, given{part})
-					return false
-				})
-			}
-		})
-		return state
-	}
-	can := Impossible
-	engine.AnyInstr(store.Parent(), func(instr ssa.Instruction) bool {
-		if instr != ssa.Instruction(store) && instr != ssa.Instruction(call) && changes(instr) && comesBefore(store, instr) && comesBefore(instr, call) {
-			needed := stateAt(instr)
-			if v, ok := instr.(ssa.Value); ok {
-				needed = append(needed, given{v}) // the result possibly tells if the call made the change
-			}
-			if can = Possible; share(needed, stateAt(call)) {
-				can = Unclear
-			}
-		}
-		return can == Possible
-	})
-	return can
-}
-
-// decodes reports whether the call gives the object to a function of a different package that sets its fields, as json.Unmarshal does.
-func (r *Results) decodes(call *ssa.Call, object ssa.Value, place any) bool {
-	key, ok := place.(engine.FieldKey)
-	return ok && r.uses().isDecoded(key) && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
-		boxed, ok := arg.(*ssa.MakeInterface)
-		return ok && boxed.X == object
-	})
 }
 
 // conditionsAt is engine.Conditions, but also knows a condition directly before a loop around the call.
@@ -334,6 +267,7 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 		return false
 	})
 	var needed []test
+	var stored [][]ssa.Value // the values of each field that a caller stores
 	v, tests, isTest := testOf(branch.Cond, holds)
 	if step, list := iterationOf(branch.Cond); list != nil {
 		if holds != (step == 0) {
@@ -348,10 +282,25 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 			}
 			continue
 		}
-		if !isTest || known.value != nil && !r.sameInChain(c, known.value, v) || known.value == nil && (len(known.tests) == 0 || !slices.Contains(known.origins, loadedPlace(v))) {
+		if !isTest || !known.isAbout(c, v) || r.changesSince(c, known, branch, v) {
 			return Unclear // the search does not know what the one condition tells about the other
 		}
+		if _, isStore := known.since.(*ssa.Store); isStore {
+			values, shown := r.storedValues(c, known)
+			if !shown {
+				return Unclear
+			}
+			stored = append(stored, values)
+			continue
+		}
 		needed = append(needed, known.tests...)
+	}
+	for _, values := range stored {
+		if k, ok := values[0].(*ssa.Const); ok && every(values, func(v ssa.Value) bool { return v == values[0] || sameConstant(v, k) }) {
+			needed = append(needed, test{op: token.EQL, value: k.Value})
+		} else if all := append(slices.Clip(needed), tests...); !slices.ContainsFunc(values, func(v ssa.Value) bool { return r.newSources().value(v, all).can == Possible }) {
+			return Unclear
+		}
 	}
 	if len(needed) == 0 || !slices.ContainsFunc(tests, func(t test) bool { return !containsTest(needed, t) }) {
 		return Possible
@@ -366,6 +315,55 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 		return Impossible // no value fulfills both conditions, and no other code can change it between them
 	}
 	return Unclear
+}
+
+// changesSince reports whether a run possibly changes the value v of the last function of the chain after the fact, and before the
+// instruction to. The pointers that lead to the object count too. For a store, storedValues knows the changes before the call.
+func (r *Results) changesSince(c chain, known callFact, to ssa.Instruction, v ssa.Value) bool {
+	s := r.newSources()
+	places := append(placesIn(v), known.origins...)
+	if known.value != nil {
+		places = append(places, placesIn(known.value)...)
+	}
+	store, _ := known.since.(*ssa.Store)
+	return slices.ContainsFunc(places, func(place any) bool {
+		to := to
+		for _, call := range c.calls {
+			if to.Parent() == known.since.Parent() {
+				break
+			}
+			if s.changesBefore(place, to) {
+				return true
+			}
+			to = call
+		}
+		return (store == nil || placeAt(store.Addr) != place) && s.changesBetween(known.since, place, to)
+	})
+}
+
+// placesIn returns the places that the code loads to get v.
+func placesIn(v ssa.Value) []any {
+	var places []any
+	seen := make(map[ssa.Value]bool)
+	var visit func(v ssa.Value)
+	visit = func(v ssa.Value) {
+		instr, ok := v.(ssa.Instruction)
+		if !ok || seen[v] {
+			return
+		}
+		seen[v] = true
+		if place := loadedPlace(v); place != nil {
+			places = append(places, place)
+		}
+		if _, isJoin := v.(*ssa.Phi); isJoin {
+			return
+		}
+		for _, operand := range instr.Operands(nil) {
+			visit(*operand)
+		}
+	}
+	visit(v)
+	return places
 }
 
 // possiblyReads reports whether a call in cond that originsOf does not follow can read one of the origins: a caller gives it, or a function
@@ -418,23 +416,16 @@ func containsTest(tests []test, t test) bool {
 	})
 }
 
-// sameInChain is sameExpression for values of two functions of the chain.
-func (r *Results) sameInChain(c chain, a, b ssa.Value) bool {
-	resolve := func(v ssa.Value) ssa.Value {
-		for range maxChain {
-			p, ok := v.(*ssa.Parameter)
-			if !ok {
-				break
-			}
-			arg := c.argument(p)
-			if arg == nil {
-				break
-			}
-			v = arg
-		}
-		return v
+// isAbout reports whether the tests of the fact are about v, a value of the last function of the chain c.
+func (f callFact) isAbout(c chain, v ssa.Value) bool {
+	// A parameter is the argument of the call, also as the object of a field.
+	inChain := &comparer{argument: c.argument}
+	if f.value != nil {
+		return inChain.same(f.value, v)
 	}
-	return sameExpression(resolve(a), resolve(b))
+	store, isStore := f.since.(*ssa.Store)
+	load, isLoad := v.(*ssa.UnOp)
+	return isStore && isLoad && load.Op == token.MUL && inChain.sameObject(store.Addr, load.X)
 }
 
 // excludes returns the first condition of a run to the instruction to that no call of its function permits, or nil.

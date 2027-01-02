@@ -279,7 +279,7 @@ func TestNoProofInDeadCode(t *testing.T) {
 func noProofUnder(t *testing.T, conditions string) {
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.25\n"}
 	for _, tc := range slices.Concat(pathCases, failureCases, successCases, dataCases, possibleCases, callerCases, conditionalWaitCases, goexitCases,
-		helperListCases, lastValueCases, lengthCases, libraryCases, neverRunsCases, noEntryCases, ownValueCases, readTextCases, reachedCases, twoObjectCases, variableFuncCases,
+		helperListCases, lastValueCases, lengthCases, libraryCases, neverRunsCases, noEntryCases, objectInCallCases, ownValueCases, readTextCases, reachedCases, twoObjectCases, variableFuncCases,
 		wayCases, withSuccessCases) {
 		if tc.isProven() {
 			files[tc.name+"/case.go"] = underConditions(t, tc.file(), conditions)

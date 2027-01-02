@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/token"
 	"go/types"
+	"iter"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -236,17 +237,40 @@ func (s *sources) unchangedBefore(place any, at ssa.Instruction) bool {
 }
 
 func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
-	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+	return s.changesBetween(nil, place, at)
+}
+
+// changesBetween reports whether the function of at possibly changes the place after the instruction since and before at. Without since, each
+// change before at counts.
+func (s *sources) changesBetween(since ssa.Instruction, place any, at ssa.Instruction) bool {
+	for range s.changesIn(since, place, at) {
+		return true
+	}
+	return false
+}
+
+// changesIn gives the instructions for changesBetween.
+func (s *sources) changesIn(since ssa.Instruction, place any, at ssa.Instruction) iter.Seq[ssa.Instruction] {
+	u := s.r.uses()
+	changes := func(instr ssa.Instruction) bool {
+		if u.setsIndirectly(instr, place) {
+			return true
+		}
 		switch x := instr.(type) {
 		case *ssa.Store:
-			return isPartOf(placeAt(x.Addr), place) && comesBefore(x, at)
+			return isPartOf(placeAt(x.Addr), place)
 		case *ssa.MapUpdate:
-			return loadedPlace(x.Map) == place && comesBefore(x, at)
+			return loadedPlace(x.Map) == place
 		case *ssa.Call:
-			return instr != at && comesBefore(x, at) && s.changes(x, place)
+			return s.changes(x, place)
 		}
 		return false
-	})
+	}
+	return func(yield func(ssa.Instruction) bool) {
+		engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+			return instr != at && instr != since && changes(instr) && comesBefore(instr, at) && (since == nil || comesBefore(since, instr)) && !yield(instr)
+		})
+	}
 }
 
 // isPartOf reports whether a store to the place at changes the place.
@@ -305,6 +329,11 @@ func (r *Results) changersOf(place any) map[*ssa.Function]bool {
 	}
 	for _, call := range u.atomics[place] {
 		fns = append(fns, call.Parent())
+	}
+	for instr := range u.indirect {
+		if u.setsIndirectly(instr, place) {
+			fns = append(fns, instr.Parent())
+		}
 	}
 	changers := r.withCallers(fns)
 	r.changers.Store(place, changers)

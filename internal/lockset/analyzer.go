@@ -456,6 +456,8 @@ type pkgAnalysis struct {
 
 	// Memoized imported LockSummary facts for foreign functions (nil caches a miss).
 	foreignSummary map[*types.Func]*facts.LockSummary
+	// neverNilGlobals has the answers of neverNil, or is nil before the first question.
+	neverNilGlobals map[*ssa.Global]bool
 }
 
 func hasLockEffect(s *facts.LockSummary) bool {

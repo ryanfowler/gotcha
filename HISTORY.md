@@ -4162,13 +4162,16 @@ object to the call without a store. A constructor can also give such an object.
   has no answer, so the finding can stay `likely`.
 
 **A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
-`if flag { c.on = true }` or a call of a method that sets the field comes between them. A change between the store and the call now ends this fact.
-Conditions about the field after the store then count again.
+`if flag { c.on = true }` or a call of a method that sets the field comes between them. gotcha now finds all the values that the field can have at the
+call (`storedValues`), and one of them must fulfil the condition in `open`. Conditions about the field after the store also count.
 
-- If the conditions of the change and of the call read the same state, they possibly exclude each other, as in `if flag { c.on = true }` and
+- A value counts only if the callers permit its store, and permit a way around each later store. So `run(false)` does not do `if flag { c.on = true }`.
+- If the conditions of a later store and of the call read the same state, they possibly exclude each other, as in `if flag { c.on = true }` and
   `if !flag { open(c) }`. The same is true if the call depends on the result of the change, as in `if err := c.load(); err != nil { return }`. The
   finding then stays `likely`.
-- The opposite form has no false proof: after `c := &config{on: true}; c.off()`, the finding was `likely`, and it still is.
+- Rejected: to forget the store after each change. This gave false proofs if the change is for a different object, as in `other.enable()`, and if it
+  always stores the same value, as in `c.disable()`.
+- Accepted limit: if other code gets the object, as in `json.Unmarshal(data, c)`, the values are not known. A real leak is then only `likely`.
 
 **Functions with many callers.** gotcha knew at most 64 chains of calls to a function. If these did not permit a way, the finding was `likely`, also if the
 next caller permits it. It now looks at up to 1024 chains, but only if none of the first 64 permits the way. So there is almost no cost.
@@ -4222,6 +4225,15 @@ each analysis, or a real bug with a finding that was too low or missing.
 
 - Two loads of one field were the same expression, also for two different objects. After `len(a.Items) > 0`, the list of `b := &Box{}` thus had an
   element, and a loop over it had a wrong proof. gotcha now also compares the objects. The names of the places in the index stay without an object.
+- This comparison of the objects first lost real bugs. In `if c.on { open(c) }`, the `c` of the caller and the `c` of `open` are different values in
+  the code, and a leak behind a second test of `c.on` in `open` was only `likely`. gotcha now uses the argument of the call for a parameter, also as
+  the object of a field, and through more than one call. `if a.on { open(b) }` still tells nothing about `b`. Two calls of `newConfig()` make two
+  objects.
+- What a caller knows is not true if the field can change before the second test. This was not examined, and gave wrong proofs. A change is now also a
+  store to the complete struct, a store through a pointer to the field, a decoder such as `json.Unmarshal`, and a new object in the pointer that leads
+  to the field. This also removes wrong proofs in one function.
+- Accepted limit: code that makes a different object of the type also counts as a change, because gotcha knows a field only by its name there. And for
+  `if a.on { open(b) }`, a leak that needs `b.on` is `likely`, also if it is real.
 - Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
 - The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
   the function and can set the field. The function must not compare the two pointers, or change the field before. It must also not give both of them,

@@ -82,8 +82,20 @@ func (r *Results) partsIn(v ssa.Value) []part {
 }
 
 func findParts(v ssa.Value) []part {
+	switch v.(type) {
+	case *ssa.Field, *ssa.UnOp:
+		if values := partValues(part{v: v}, nil); len(values) != 1 || values[0].v != v {
+			return values
+		}
+	}
+	return nil // not a field
+}
+
+// partValues returns the values that the program assigns to the part p, or nothing if it does not show them. given returns the argument for a
+// parameter of the function in which the search starts, or nil. It can be nil: such a parameter is then a value itself.
+func partValues(p part, given func(*ssa.Parameter) ssa.Value) []part {
 	var values []part
-	parts := []part{{v: v}}
+	parts := []part{p}
 	var through []selection
 	add := func(v ssa.Value, path []int, in *frame) {
 		if !slices.ContainsFunc(parts, func(p part) bool { return p.v == v && p.in == in && slices.Equal(p.path, path) }) {
@@ -101,16 +113,25 @@ func findParts(v ssa.Value) []part {
 			add(x.X, append([]int{x.Field}, path...), in)
 			continue
 		case *ssa.Phi:
-			if i > 0 {
-				for _, edge := range x.Edges {
-					add(edge, path, in)
-				}
+			for _, edge := range x.Edges {
+				add(edge, path, in)
+			}
+			continue
+		case *ssa.Const:
+			if zero := zeroIn(x.Type(), path); len(path) > 0 && zero != nil { // config{}
+				add(zero, nil, in)
 				continue
 			}
 		case *ssa.Parameter:
 			if in != nil {
 				add(in.call.Call.Args[slices.Index(x.Parent().Params, x)], path, in.outer)
 				continue
+			}
+			if given != nil {
+				if arg := given(x); arg != nil {
+					add(arg, path, nil)
+					continue
+				}
 			}
 		case *ssa.Call:
 			callee, inner := x.Call.StaticCallee(), in.enter(x)
@@ -145,7 +166,7 @@ func findParts(v ssa.Value) []part {
 				continue
 			}
 		}
-		if i == 0 || len(path) > 0 {
+		if len(path) > 0 {
 			return nil // the code does not show the object
 		}
 		values = append(values, parts[i])
