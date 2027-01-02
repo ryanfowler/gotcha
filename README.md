@@ -290,6 +290,9 @@ file's directory.
 so repeated runs skip unchanged packages. Persist this directory in CI for
 faster builds.
 
+On macOS, Linux, and the BSD systems, a later run does not open a source file whose
+size, modification time, change time, and inode are the same.
+
 - Configure the cache directory with `--cache-dir=path`, `GOTCHA_CACHE=path`,
   or `cache_dir` in `.gotcha.json` (precedence: flags > `GOTCHA_CACHE` >
   `.gotcha.json` > default).

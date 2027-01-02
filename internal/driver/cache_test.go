@@ -49,7 +49,7 @@ func TestCachePrune(t *testing.T) {
 		_, err := os.Stat(filepath.Join(c.dir, filepath.FromSlash(name)))
 		return err == nil
 	}
-	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + key + ".ref", "ab/" + tempPrefix + "123"}
+	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + key + ".ref", "ab/" + key + ".hashes", "ab/" + tempPrefix + "123"}
 	kept := []string{binHashFile, "notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)
@@ -417,8 +417,8 @@ func TestSetFiles(t *testing.T) {
 	}
 
 	// The run must see an edit of the assembly file after the keys.
-	c := &diskCache{loadStart: time.Now().Add(time.Hour)}
-	c.hashFiles([]*pkgNode{{pkg: pkg}}, 1)
+	c := &diskCache{dir: t.TempDir(), loadStart: time.Now().Add(time.Hour)}
+	c.hashFiles([]*pkgNode{{pkg: pkg}})
 	if !c.verifyUnparsed(pkg) {
 		t.Error("no file changed, but verifyUnparsed reports a change")
 	}
@@ -431,11 +431,11 @@ func TestSetFiles(t *testing.T) {
 // The variables GOOS and GOARCH change build.Default, but go env -w does not. In both cases, go env shows the same values.
 func TestCacheKeyOfBuildDefault(t *testing.T) {
 	s := testSuite(t, report.RuleAtomicAlign32)
-	before := openCache(t.TempDir(), s, "", time.Now())
+	before := openCache(t.TempDir(), "", s, "", time.Now())
 	old := build.Default.GOARCH
 	defer func() { build.Default.GOARCH = old }()
 	build.Default.GOARCH = "riscv64"
-	after := openCache(t.TempDir(), s, "", time.Now())
+	after := openCache(t.TempDir(), "", s, "", time.Now())
 	if before.configHash == after.configHash || before.factConfigHash == after.factConfigHash {
 		t.Error("the keys do not depend on build.Default")
 	}
