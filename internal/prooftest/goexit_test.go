@@ -61,7 +61,7 @@ func run(ok bool) int {
 	return <-out
 }
 `},
-	{name: "goexithelper", rule: report.RuleGoroutineLeak, code: `
+	noFinding(pathCase{name: "goexithelper", rule: report.RuleGoroutineLeak, code: `
 func demo() { run(false); run(true) }
 
 func must(ok bool) {
@@ -82,7 +82,7 @@ func run(ok bool) int {
 	}
 	return <-out
 }
-`},
+`}),
 	// Nothing ends the goroutine before the send.
 	{name: "goexitnone", rule: report.RuleGoroutineLeak, shows: "goroutine", code: `
 func demo() { run(false) }

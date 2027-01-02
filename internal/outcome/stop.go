@@ -102,12 +102,8 @@ func (r *Results) exits(instr ssa.Instruction) bool {
 
 // Unwinds reports whether the code shows that instr can panic, or end the goroutine.
 func (r *Results) Unwinds(instr ssa.Instruction) bool {
-	if _, ok := instr.(*ssa.Panic); ok {
-		// The SSA form also has a panic after a call that does not return, and after a select statement.
-		return instr.Pos().IsValid() && !slices.ContainsFunc(instr.Block().Instrs, func(other ssa.Instruction) bool {
-			call, ok := other.(*ssa.Call)
-			return ok && r.prog.NeverReturns(call)
-		})
+	if stop, ok := instr.(*ssa.Panic); ok {
+		return stop.Pos().IsValid() && engine.StoppingCall(stop) == nil // the SSA form also has a panic after a select statement
 	}
 	call, ok := instr.(*ssa.Call)
 	if !ok || r.mayStop(call) == nil {
@@ -404,8 +400,10 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 		if stop == nil {
 			return false
 		}
-		if slices.ContainsFunc(call.Common().Args, func(arg ssa.Value) bool { return isError(arg.Type()) && isExamined(arg) }) {
-			return true
+		for i, arg := range call.Common().Args {
+			if isError(arg.Type()) && isExamined(arg) && !r.prog.ChecksArg(call, i) { // the way has the condition of a check
+				return true
+			}
 		}
 		b := instr.Block()
 		if end != nil && b.Dominates(end) && !r.neverReturns(call) {

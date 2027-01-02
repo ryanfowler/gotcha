@@ -9,12 +9,12 @@ import (
 	"slices"
 )
 
-// editor makes a copy of the syntax of a package with more statements. It copies only the nodes around a new statement.
+// editor makes a copy of the syntax of a package with more statements. It copies only the nodes around a changed statement.
 type editor struct {
 	info *types.Info // of the copy
-	// after returns the new statements after stmt.
-	after func(stmt *ast.ExprStmt) []ast.Stmt
-	// targets has a position in each statement for which after returns something.
+	// replace returns the new statement for stmt. changed is a copy of stmt, which has new statements in its function literals.
+	replace func(stmt, changed *ast.ExprStmt) ast.Stmt
+	// targets has a position in each statement to replace.
 	targets []token.Pos
 	changed map[ast.Node]ast.Node // the copy of each changed node
 }
@@ -22,7 +22,7 @@ type editor struct {
 // cloneInfo returns a copy of info to which an editor can add nodes.
 func cloneInfo(info *types.Info) *types.Info {
 	clone := *info
-	clone.Types, clone.Uses = maps.Clone(info.Types), maps.Clone(info.Uses)
+	clone.Types, clone.Defs, clone.Uses = maps.Clone(info.Types), maps.Clone(info.Defs), maps.Clone(info.Uses)
 	clone.Implicits, clone.Selections = maps.Clone(info.Implicits), maps.Clone(info.Selections)
 	clone.FileVersions = maps.Clone(info.FileVersions)
 	return &clone
@@ -68,9 +68,7 @@ func (e *editor) copy(n ast.Node) ast.Node {
 				field.Set(reflect.ValueOf(e.copy(child)))
 			}
 		case reflect.Slice:
-			if list, ok := field.Interface().([]ast.Stmt); ok && list != nil {
-				field.Set(reflect.ValueOf(e.statements(list)))
-			} else if !field.IsNil() && field.Type().Elem().Implements(reflect.TypeFor[ast.Node]()) {
+			if !field.IsNil() && field.Type().Elem().Implements(reflect.TypeFor[ast.Node]()) {
 				list := reflect.MakeSlice(field.Type(), field.Len(), field.Len())
 				for j := range field.Len() {
 					list.Index(j).Set(reflect.ValueOf(e.copy(field.Index(j).Interface().(ast.Node))))
@@ -82,19 +80,8 @@ func (e *editor) copy(n ast.Node) ast.Node {
 	changed := value.Interface().(ast.Node)
 	e.changed[n] = changed
 	e.describe(n, changed)
-	return changed
-}
-
-func (e *editor) statements(list []ast.Stmt) []ast.Stmt {
-	var changed []ast.Stmt
-	for _, stmt := range list {
-		changed = append(changed, e.copy(stmt).(ast.Stmt))
-		for label, ok := stmt.(*ast.LabeledStmt); ok; label, ok = stmt.(*ast.LabeledStmt) {
-			stmt = label.Stmt
-		}
-		if call, ok := stmt.(*ast.ExprStmt); ok {
-			changed = append(changed, e.after(call)...)
-		}
+	if stmt, ok := n.(*ast.ExprStmt); ok {
+		return e.replace(stmt, changed.(*ast.ExprStmt))
 	}
 	return changed
 }

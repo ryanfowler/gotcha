@@ -226,7 +226,18 @@ func usesNil(outcomes *outcome.Results, step failedStep, a *inspect.Acquisition,
 	if len(b.Instrs) == 0 || inspect.UnreachableBlock(b) {
 		return nilUse{}
 	}
-	for _, instr := range slices.Concat(b.Instrs[:1], alwaysAfter(b.Instrs[0])) {
+	isOther := func(cond ssa.Value) bool { // the code has the value before the call, so it does not tell about the failure
+		return !inspect.DependsOn(cond, func(v ssa.Value) bool {
+			switch x := v.(type) {
+			case *ssa.Call, *ssa.Phi:
+				return x == ssa.Value(a.Call) || !engine.Dominates(x.(ssa.Instruction), a.Call)
+			case *ssa.Alloc, *ssa.FreeVar:
+				return true // other code possibly changes the variable
+			}
+			return false
+		})
+	}
+	for _, instr := range slices.Concat(b.Instrs[:1], alwaysAfter(b.Instrs[0], isOther)) {
 		use := failedUse(outcomes, instr, a.Value)
 		if use.pos.IsValid() {
 			if what == plainValue && !use.shown {

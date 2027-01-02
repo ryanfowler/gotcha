@@ -153,7 +153,7 @@ func checkEarlyUse(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, what st
 			return
 		}
 	}
-	for _, instr := range alwaysAfter(call) {
+	for _, instr := range alwaysAfter(call, func(ssa.Value) bool { return false }) {
 		if !ignored && usesValue(instr, a.Err) {
 			return
 		}
@@ -208,12 +208,27 @@ func givesValue(instr ssa.Instruction, v ssa.Value) bool {
 }
 
 // alwaysAfter returns the instructions that always run after instr, up to the first branch
-// or the end of the program.
-func alwaysAfter(instr ssa.Instruction) []ssa.Instruction {
+// or the end of the program. The condition of a helper that checks its argument, as in require.True(t, ok),
+// is no branch if isOther reports true for it: the other way ends the run.
+func alwaysAfter(instr ssa.Instruction, isOther func(cond ssa.Value) bool) []ssa.Instruction {
 	b := instr.Block()
 	after := b.Instrs[slices.Index(b.Instrs, instr)+1:]
-	for seen := []*ssa.BasicBlock{b}; len(b.Succs) == 1 && !slices.Contains(seen, b.Succs[0]); seen = append(seen, b) {
-		b = b.Succs[0]
+	next := func(b *ssa.BasicBlock) *ssa.BasicBlock {
+		if len(b.Succs) == 1 {
+			return b.Succs[0]
+		}
+		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok && isOther(branch.Cond) {
+			for _, to := range b.Succs {
+				if engine.PassedCheck(b, to) != nil {
+					return to
+				}
+			}
+		}
+		return nil
+	}
+	seen := []*ssa.BasicBlock{b}
+	for b = next(b); b != nil && !slices.Contains(seen, b); b = next(b) {
+		seen = append(seen, b)
 		after = slices.Concat(after, b.Instrs)
 	}
 	return after

@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -145,7 +146,6 @@ func (r *noReturnResult) findNamed(pass *analysis.Pass) {
 			r.ending[call.Lparen] = true
 		}
 	})
-	r.source = endAfter(pass, r.ending)
 }
 
 // findEndings adds the calls and the functions of the package that end the run, and that the names do not show.
@@ -181,7 +181,6 @@ func (r *noReturnResult) findEndings(pass *analysis.Pass) {
 			r.local[obj.Origin()] = true
 		}
 	}
-	r.source = endAfter(pass, ending)
 }
 
 // endsBlock reports whether the SSA form has no code after call.
@@ -276,21 +275,83 @@ type source struct {
 	originals map[ast.Node]ast.Node
 }
 
-// endAfter returns the syntax of the package with a panic after each statement that is a call with one of the positions. The SSA builder adds
-// the same panic after a call of a function for which NeverReturns is true. The syntax of the pass stays as it is, because other
-// analyzers read it at the same time.
-func endAfter(pass *analysis.Pass, calls map[token.Pos]bool) *source {
+// addStops returns the syntax of the package with a panic after each call that ends the run, and a condition after each call that returns only
+// for a good argument. The SSA builder adds the same panic after a call of a function for which NeverReturns is true. The syntax of the
+// pass stays as it is, because other analyzers read it at the same time.
+func (r *noReturnResult) addStops(pass *analysis.Pass) *source {
 	e := &editor{info: cloneInfo(pass.TypesInfo), changed: make(map[ast.Node]ast.Node)}
-	e.after = func(stmt *ast.ExprStmt) []ast.Stmt {
-		if call, ok := ast.Unparen(stmt.X).(*ast.CallExpr); ok && calls[call.Lparen] {
-			return []ast.Stmt{e.panicAt(call)}
+	e.replace = func(stmt, changed *ast.ExprStmt) ast.Stmt {
+		call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
+		if !ok {
+			return changed
 		}
-		return nil
+		if r.ending[call.Lparen] {
+			return &ast.BlockStmt{Lbrace: stmt.Pos(), List: []ast.Stmt{changed, e.panicAt(call)}, Rbrace: stmt.End()}
+		}
+		if checks := r.checked[call.Lparen]; len(checks) > 0 {
+			return e.checkedCall(pass.Pkg, call, changed, checks)
+		}
+		return changed
 	}
-	for pos := range calls {
-		e.targets = append(e.targets, pos)
-	}
+	e.targets = slices.AppendSeq(slices.Collect(maps.Keys(r.ending)), maps.Keys(r.checked))
 	return e.source(pass.Files)
+}
+
+// checkedCall returns the code for a call such as require.NoError(t, run()), which returns only for a good argument:
+//
+//	{
+//		var arg error = run()
+//		require.NoError(t, arg)
+//		if arg != nil {
+//			panic("noreturn")
+//		}
+//	}
+func (e *editor) checkedCall(pkg *types.Package, call *ast.CallExpr, stmt *ast.ExprStmt, checks []Check) ast.Stmt {
+	block := &ast.BlockStmt{Lbrace: stmt.Pos(), Rbrace: stmt.End()}
+	changed := ast.Unparen(stmt.X).(*ast.CallExpr)
+	params := e.info.TypeOf(call.Fun).Underlying().(*types.Signature).Params()
+	var tests []ast.Stmt
+	for _, check := range checks {
+		t := params.At(check.Param).Type()
+		name := &ast.Ident{NamePos: call.Args[check.Param].Pos(), Name: "arg"}
+		arg := types.NewVar(name.NamePos, pkg, name.Name, t)
+		e.info.Defs[name] = arg
+		block.List = append(block.List, &ast.DeclStmt{Decl: &ast.GenDecl{TokPos: name.NamePos, Tok: token.VAR, Specs: []ast.Spec{
+			&ast.ValueSpec{Names: []*ast.Ident{name}, Values: []ast.Expr{changed.Args[check.Param]}},
+		}}})
+		use := func(pos token.Pos) *ast.Ident {
+			id := &ast.Ident{NamePos: pos, Name: name.Name}
+			e.info.Uses[id], e.info.Types[id] = arg, types.TypeAndValue{Type: t}
+			return id
+		}
+		changed.Args[check.Param] = use(name.NamePos)
+		tests = append(tests, &ast.IfStmt{If: call.Lparen, Cond: e.test(use(call.Lparen), t, check.Value), Body: &ast.BlockStmt{
+			Lbrace: call.Lparen, List: []ast.Stmt{e.panicAt(call)}, Rbrace: call.Rparen,
+		}})
+	}
+	block.List = append(append(block.List, stmt), tests...)
+	return block
+}
+
+// test returns the condition that the variable of type t has the value.
+func (e *editor) test(variable *ast.Ident, t types.Type, value known) ast.Expr {
+	var cond ast.Expr
+	switch value {
+	case isTrue:
+		return variable
+	case isFalse:
+		cond = &ast.UnaryExpr{OpPos: variable.NamePos, Op: token.NOT, X: variable}
+	case isNil, notNil:
+		word := &ast.Ident{NamePos: variable.NamePos, Name: "nil"}
+		e.info.Uses[word], e.info.Types[word] = types.Universe.Lookup("nil"), types.TypeAndValue{Type: t}
+		op := token.EQL
+		if value == notNil {
+			op = token.NEQ
+		}
+		cond = &ast.BinaryExpr{X: variable, OpPos: variable.NamePos, Op: op, Y: word}
+	}
+	e.info.Types[cond] = types.TypeAndValue{Type: types.Typ[types.Bool]}
+	return cond
 }
 
 // panicAt returns the statement that the SSA builder adds after the call of a function that does not return.
@@ -302,4 +363,55 @@ func (e *editor) panicAt(call *ast.CallExpr) ast.Stmt {
 	e.info.Types[text] = types.TypeAndValue{Type: types.Typ[types.String], Value: constant.MakeString("noreturn")}
 	e.info.Types[stop] = types.TypeAndValue{Type: types.NewTuple()}
 	return &ast.ExprStmt{X: stop}
+}
+
+// StoppingCall returns the call that does not return if a run gets to stop, or nil if the code has this panic. The SSA form has a panic after
+// each call that ends the run, and one under a condition after a call that returns only for a good argument.
+func StoppingCall(stop *ssa.Panic) *ssa.Call {
+	if !stop.Pos().IsValid() {
+		return nil
+	}
+	for b := stop.Block(); ; b = b.Preds[0] {
+		for _, instr := range slices.Backward(b.Instrs) {
+			if call, ok := instr.(*ssa.Call); ok {
+				if call.Pos() == stop.Pos() {
+					return call
+				}
+				return nil
+			}
+		}
+		if len(b.Preds) != 1 {
+			return nil
+		}
+	}
+}
+
+// PassedCheck returns the call that returns only for a good argument, if the SSA form gets from its condition to the block to, or nil.
+func PassedCheck(from, to *ssa.BasicBlock) *ssa.Call {
+	if len(from.Succs) != 2 {
+		return nil
+	}
+	other := from.Succs[0]
+	if other == to {
+		other = from.Succs[1]
+	}
+	stop, ok := lastInstr(other).(*ssa.Panic)
+	if !ok {
+		return nil
+	}
+	if call := StoppingCall(stop); call != nil && call.Block() != other {
+		return call
+	}
+	return nil
+}
+
+// ChecksArg reports whether call returns only if its argument i is good. The SSA form then has a condition about the argument after the call.
+func (p *Program) ChecksArg(call ssa.CallInstruction, i int) bool {
+	if p.noReturn == nil {
+		return false
+	}
+	if call.Common().Signature().Recv() != nil {
+		i--
+	}
+	return slices.ContainsFunc(p.noReturn.checked[call.Pos()], func(check Check) bool { return check.Param == i })
 }
