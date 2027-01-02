@@ -206,7 +206,7 @@ func build(pass *analysis.Pass, nr *noReturnResult) *Program {
 	}
 }
 
-// SyntaxOf returns the syntax of fn, or nil. Use it in place of fn.Syntax, which can have more statements; see endAfter.
+// SyntaxOf returns the syntax of fn, or nil. Use it in place of fn.Syntax, which can have more statements; see addStops.
 func (p *Program) SyntaxOf(fn *ssa.Function) ast.Node {
 	syntax := fn.Syntax()
 	if p.noReturn != nil && p.noReturn.source != nil {

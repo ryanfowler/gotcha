@@ -1073,7 +1073,7 @@ func (d *draft) isNil(t int) answer {
 			*ssa.MakeChan, *ssa.MakeSlice:
 			return no
 		case *ssa.Call:
-			if engine.SSAFuncIs(x.Call.StaticCallee(), "errors.New", "fmt.Errorf") {
+			if engine.SSAFuncIs(x.Call.StaticCallee(), "errors.New", "fmt.Errorf") || d.outcomes != nil && d.outcomes.failures.comesAfterEnd(&x.Call) {
 				return no
 			}
 			if slices.ContainsFunc(completeReads(x), func(err ssa.Value) bool { return d.isNil(d.term(err)) == yes }) {

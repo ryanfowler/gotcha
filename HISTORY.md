@@ -3483,6 +3483,31 @@ continues. A logger that does nothing and comes from another package still count
 `missing-signal` and `goroutine-leak` have no finding after `t.Fatal`, although the other goroutines continue: the test failed, and its program ends soon.
 `testing.TB` now has the same answer. In consul, this removes three findings after `require.FailNow`.
 
+## A helper that returns only for a good argument
+
+`require.NoError(t, err)` and own helpers such as `NoErr(t, err)` or `True(t, ok)` return only if the argument is good. gotcha knew only that they
+possibly stop. Thus it had wrong proofs: a leak after `require.Error(t, err)`, and a race after a canceled wait.
+
+Now a fact (`engine.Checks`) tells for which value of a parameter a function does not return. It comes from the body, not from the name. gotcha assumes one value,
+follows the control flow, and looks for a return statement. The fact is exact: a parameter that the function changes, or a deferred call, gives no
+fact. A function that returns a bool has the same kind of fact, so the helpers of testify are known through `assert`. Each caller then gets the condition in the
+copy of the syntax, as if the code had the check. No rule has to know helpers.
+
+The argument is in a variable before the call, so that the code runs it one time. A call whose argument is always wrong, such as
+`require.True(t, false)`, ends the run.
+
+The same search found a false proof for code with its own check: `ctx.Err()` is not nil after `<-ctx.Done()`.
+
+The first version stopped the analysis of `tsdb` in Prometheus with "needed too much work". The cause was not the quantity of work, but a cycle. In
+`app.Commit(); check; app = ...`, the state of `app` needs the later store, and the store needs the condition on the error of `app.Commit()`. The search
+then asked for the same state again, without an end. The same cycle occurred before for a check by hand. Now a search for the state of an object
+examines each call one time. Also, a search for a run does not ask if a checked call can fail, when the run can continue after the check.
+
+- Accepted cost: the tests of `tsdb`, with a check after most calls, need about 7 % more processor time than before the fact. Other packages need 0 to 5 % more.
+
+Known gaps: a helper that is a method of an interface, a helper that stops through a function in a field (`is.New` gives `t.FailNow`, `is.NewRelaxed` gives
+`t.Fail`), a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface.
+
 ## Values that a run does not have
 
 A scan of the search for runs found three wrong proofs. Each of them gave a condition a value that the code does not give.
@@ -4404,3 +4429,13 @@ different object, path, or package.
   identical.
 - Two parts stay slow, but only in unusual code. 400 locks, one in the other, need 4 GB of memory. 400 goroutines that leak in a function with 400
   return statements need 35 s.
+
+## A test for the growth of the work
+
+- `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of
+  `go build -cover`. The counts change by about 2 % between two runs, and the normal binary has no counters.
+- Some searches still need quadratic or cubic work. Thus each program has its usual growth and its usual work, and the test fails if a result is much
+  larger.
+- The old code of #727 and of each commit of #729 makes the test fail. The package `slices` needs counters too: without them, the test did not find
+  the old comparison of two instructions, which calls `slices.Index`. The test does not see loops in other packages, for example `go/ssa`, and it does
+  not see memory.

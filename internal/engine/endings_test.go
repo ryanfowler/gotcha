@@ -269,7 +269,7 @@ func stop() { panic("stop") }
 	}
 }
 
-// hasNewStatement reports whether syntax has a statement that endAfter adds.
+// hasNewStatement reports whether syntax has a statement that addStops adds.
 func hasNewStatement(syntax ast.Node) (found bool) {
 	if syntax == nil {
 		return false

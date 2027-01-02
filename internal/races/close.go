@@ -163,10 +163,10 @@ func (c *checker) checkChannelClose() {
 						}
 					}
 					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) {
-						exitPos, hit = canReachDeferRun(c1.instr)
+						exitPos, hit = c.canReachDeferRun(c1.instr)
 					}
 					if !hit && engine.Dominates(c1.instr, ds.instr) {
-						exitPos, hit = canReachDeferRun(ds.instr)
+						exitPos, hit = c.canReachDeferRun(ds.instr)
 					}
 					if !hit {
 						continue
@@ -203,7 +203,7 @@ func (c *checker) checkChannelClose() {
 					if !ok {
 						continue
 					}
-					exitPos, hit := canReachDeferRun(dc.instr)
+					exitPos, hit := c.canReachDeferRun(dc.instr)
 					if !hit {
 						continue
 					}
@@ -284,7 +284,7 @@ func (c *checker) checkChannelClose() {
 				if !ok {
 					continue
 				}
-				if _, ok := canReachDeferRun(d2.instr); !ok {
+				if _, ok := c.canReachDeferRun(d2.instr); !ok {
 					continue
 				}
 				reportedDefer[i] = true
@@ -439,10 +439,10 @@ func (c *checker) commonDeferRun(deferred, direct ssa.Instruction, runDefers []*
 		}
 	}
 	if engine.Dominates(deferred, direct) {
-		return canReachDeferRun(direct)
+		return c.canReachDeferRun(direct)
 	}
 	if engine.Dominates(direct, deferred) {
-		return canReachDeferRun(deferred)
+		return c.canReachDeferRun(deferred)
 	}
 	return token.NoPos, false
 }
@@ -676,7 +676,7 @@ func isLogPanic(call *ssa.Call) bool {
 // testing.FailNow/Fatal/Skip*) without passing through a call that skips
 // defers (os.Exit, log.Fatal*, or a SetNoReturn wrapper) or an unreachable
 // constant branch.
-func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
+func (c *checker) canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 	fn := src.Parent()
 	if fn == nil || len(fn.Blocks) == 0 {
 		return token.NoPos, false
@@ -691,17 +691,8 @@ func canReachDeferRun(src ssa.Instruction) (token.Pos, bool) {
 					// Synthetic panic (e.g. "blocking select matched no case").
 					return token.NoPos, false, true
 				}
-				for j := i - 1; j >= 0; j-- {
-					if prevCall, ok := b.Instrs[j].(*ssa.Call); ok {
-						if prevCall.Pos() == x.Pos() {
-							// Synthetic panic inserted by go/ssa after a SetNoReturn call.
-							if isLogPanic(prevCall) {
-								return x.Pos(), true, false
-							}
-							return token.NoPos, false, true
-						}
-						break
-					}
+				if call := engine.StoppingCall(x); call != nil && !isLogPanic(call) && !c.outcomes.Unwinds(call) {
+					return token.NoPos, false, true
 				}
 				return x.Pos(), true, false
 			case *ssa.Call:

@@ -86,12 +86,7 @@ func exits(b *ssa.BasicBlock, i int) bool {
 		if last == nil || b.Instrs[i] != last || !last.Pos().IsValid() || hasDefer(b.Parent()) {
 			return false
 		}
-		// go/ssa puts a panic with the call's position after a call that does not return;
-		// the call branch handles those.
-		return !slices.ContainsFunc(b.Instrs[:len(b.Instrs)-1], func(instr ssa.Instruction) bool {
-			c, ok := instr.(*ssa.Call)
-			return ok && c.Pos() == last.Pos()
-		})
+		return engine.StoppingCall(last) == nil // the call branch handles the others
 	}
 	obj := call.Call.Method
 	if callee := call.Call.StaticCallee(); callee != nil {
