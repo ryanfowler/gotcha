@@ -94,12 +94,13 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			files[name] = pkg.PkgPath
 		}
 	}
-	s.SetFiles(sourceRoot(l.all, o.Dir), files, modules)
+	root := sourceRoot(l.all, o.Dir)
+	s.SetFiles(root, files, modules)
 
 	r := &run{} // without packages
 	if len(l.good) > 0 {
 		o.Progress.Stage("analyzing packages")
-		c := openCache(o.CacheDir, s, tags, start)
+		c := openCache(o.CacheDir, root, s, tags, start)
 		if r, err = analyze(ctx, s, l.good, c, o); err != nil {
 			return nil, nil, err
 		}
@@ -154,7 +155,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
-	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all, o.Dir))
+	rep = report.NewReport(report.Prepare(settled), matrices, root)
 	rep.Missing = missing
 	rep.Unsupported, rep.HarmlessInTests = unsupported, harmless
 	rep.Packages = res.packages

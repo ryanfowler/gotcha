@@ -210,7 +210,7 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 	}
 	r.roots, r.all = newGraph(roots)
 	if cache != nil {
-		cache.lookUp(r.all, r.workers)
+		cache.lookUp(r.all)
 	}
 	work := selectWork(r.all, cache)
 	o.Progress.Packages(len(r.all), len(r.all) > len(roots))

@@ -286,7 +286,7 @@ func TestCacheKeysOfTags(t *testing.T) {
 	s := testSuite(t, report.RuleGoroutineRace)
 	open := func(tags string) *diskCache {
 		t.Helper()
-		c := openCache(t.TempDir(), s, normalTags(tags), time.Now())
+		c := openCache(t.TempDir(), "", s, normalTags(tags), time.Now())
 		if c == nil {
 			t.Fatal("no cache")
 		}
@@ -307,8 +307,8 @@ func TestVerifyUnparsed(t *testing.T) {
 	writeFile(t, source, "package a")
 	writeFile(t, made, "package a")
 	n := &pkgNode{pkg: &packages.Package{GoFiles: []string{source}, CompiledGoFiles: []string{made}}}
-	c := &diskCache{loadStart: time.Now().Add(time.Hour)}
-	c.hashFiles([]*pkgNode{n}, 1)
+	c := &diskCache{dir: t.TempDir(), loadStart: time.Now().Add(time.Hour)}
+	c.hashFiles([]*pkgNode{n})
 	if got := c.fileSize(source); got != int64(len("package a")) {
 		t.Errorf("size = %d", got)
 	}
@@ -347,8 +347,8 @@ func TestHashFilesCompiledModTime(t *testing.T) {
 		GoFiles:         []string{source, edited},
 		CompiledGoFiles: []string{made, edited},
 	}}
-	c := &diskCache{loadStart: loadStart}
-	c.hashFiles([]*pkgNode{n}, 1)
+	c := &diskCache{dir: t.TempDir(), loadStart: loadStart}
+	c.hashFiles([]*pkgNode{n})
 
 	if !c.isCurrent(source, report.ContentHash([]byte("package a"))) {
 		t.Error("unchanged source file is not current")
@@ -1369,7 +1369,7 @@ func TestLoadImportsFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := analyze(t.Context(), s, l.good, openCache(t.TempDir(), s, "", time.Now()), Options{Jobs: 4, Progress: noProgress{}})
+	r, err := analyze(t.Context(), s, l.good, openCache(t.TempDir(), "", s, "", time.Now()), Options{Jobs: 4, Progress: noProgress{}})
 	if err != nil {
 		t.Fatal(err)
 	}

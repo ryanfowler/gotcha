@@ -211,6 +211,7 @@ func goEnvSnapshot() ([]byte, error) {
 
 type diskCache struct {
 	dir            string
+	root           string // the sourceRoot of the run
 	configHash     string // of all the settings that change findings
 	factConfigHash string // of all the settings that change facts
 	loadStart      time.Time
@@ -255,9 +256,9 @@ type sourceFile struct {
 
 // openCache returns the cache in the directory dir for a run of s. It returns nil
 // if dir is empty, or if the cache cannot find the program or the settings of the
-// go command. The text tags is a result of normalTags. loadStart is a time before the
-// run read the packages.
-func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *diskCache {
+// go command. root is the sourceRoot of the run. The text tags is a result of normalTags.
+// loadStart is a time before the run read the packages.
+func openCache(dir, root string, s *suite.Suite, tags string, loadStart time.Time) *diskCache {
 	if dir == "" {
 		return nil
 	}
@@ -278,6 +279,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	}
 	return &diskCache{
 		dir:            dir,
+		root:           root,
 		configHash:     hash("results", resultSchema+string(resultTypes()), s.Key()),
 		factConfigHash: hash("facts", factSchema, s.FactKey()),
 		loadStart:      loadStart,
@@ -385,8 +387,8 @@ func writePart(h io.Writer, part string) {
 
 // lookUp computes the cache keys of the nodes, and reads the results of the
 // roots that an earlier run analyzed.
-func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
-	c.hashFiles(nodes, workers)
+func (c *diskCache) lookUp(nodes []*pkgNode) {
+	c.hashFiles(nodes)
 	for _, n := range nodes {
 		n.factCacheKey = c.factKey(n.pkg)
 		if n.isRoot && n.factCacheKey != "" {
@@ -394,7 +396,7 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 		}
 	}
 	now := time.Now()
-	eachParallel(len(nodes), workers, func(i int) {
+	eachParallel(len(nodes), fileWorkers, func(i int) {
 		n := nodes[i]
 		if n.factCacheKey == "" {
 			return
@@ -412,8 +414,8 @@ func (c *diskCache) lookUp(nodes []*pkgNode, workers int) {
 
 // hashFiles computes the hashes of all source files of the nodes. A file that
 // is not readable has no hash.
-func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
-	c.files = make(map[string]sourceFile)
+func (c *diskCache) hashFiles(nodes []*pkgNode) {
+	seen := make(map[string]bool)
 	isSource := make(map[string]bool)
 	var paths []string
 	for _, n := range nodes {
@@ -421,22 +423,13 @@ func (c *diskCache) hashFiles(nodes []*pkgNode, workers int) {
 			isSource[path] = true
 		}
 		for path := range sourceFiles(n.pkg) {
-			if _, ok := c.files[path]; !ok {
-				c.files[path] = sourceFile{}
+			if !seen[path] {
+				seen[path] = true
 				paths = append(paths, path)
 			}
 		}
 	}
-	files := make([]sourceFile, len(paths))
-	var bufPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
-	eachParallel(len(paths), workers, func(i int) {
-		bp := bufPool.Get().(*[]byte)
-		files[i] = c.hashFile(paths[i], isSource[paths[i]] || isAssembly(paths[i]), *bp)
-		bufPool.Put(bp)
-	})
-	for i, path := range paths {
-		c.files[path] = files[i]
-	}
+	c.files = c.hashPaths(paths, func(path string) bool { return isSource[path] || isAssembly(path) })
 }
 
 // fileSize returns the size of a source file, or 0 if it is not readable. The
@@ -549,65 +542,6 @@ func (c *diskCache) verifyUnparsed(pkg *packages.Package) bool {
 		}
 	}
 	return true
-}
-
-type cachedFileHash struct {
-	size        int64
-	modTimeNano int64
-	sum         string
-}
-
-// fileHashCache memoizes SHA-256 hashes of stable source files (such as the
-// standard library) across runs in the same process. Entries are only used when
-// the file's size and mtime match and the mtime is well before loadStart.
-var fileHashCache sync.Map // path string -> cachedFileHash
-
-// hashFile describes a file as it is now. When checkModTime is true, it marks
-// the file as edited if its modification time is after loadStart. Generated
-// files in CompiledGoFiles pass false because go list can touch GOCACHE during
-// the load.
-func (c *diskCache) hashFile(path string, checkModTime bool, buf []byte) sourceFile {
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && c.loadStart.Sub(info.ModTime()) > stableAge {
-		if v, ok := fileHashCache.Load(path); ok {
-			e := v.(cachedFileHash)
-			if e.size == info.Size() && e.modTimeNano == info.ModTime().UnixNano() {
-				return sourceFile{sum: e.sum, size: e.size}
-			}
-		}
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return sourceFile{}
-	}
-	defer f.Close()
-	h := sha256.New()
-	size, err := hashReader(h, f, buf)
-	if err != nil {
-		return sourceFile{}
-	}
-	info, statErr := f.Stat()
-	var edited bool
-	if checkModTime {
-		// The time must come after the content. Then it also shows an edit just before
-		// the content was read, and isCurrent finds each later edit.
-		if statErr != nil {
-			return sourceFile{}
-		}
-		edited = info.ModTime().After(c.loadStart)
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	if !edited && statErr == nil && info.Mode().IsRegular() && c.loadStart.Sub(info.ModTime()) > stableAge {
-		fileHashCache.Store(path, cachedFileHash{
-			size:        size,
-			modTimeNano: info.ModTime().UnixNano(),
-			sum:         sum,
-		})
-	}
-	return sourceFile{
-		sum:    sum,
-		size:   size,
-		edited: edited,
-	}
 }
 
 // hasEdited reports whether any source file of n or any of its dependencies was
@@ -1580,7 +1514,7 @@ func isCacheFile(dir, name string) bool {
 		return true
 	}
 	key, ext, _ := strings.Cut(name, ".")
-	return (ext == "facts" || ext == "json" || ext == "types" || ext == "ref") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
+	return (ext == "facts" || ext == "json" || ext == "types" || ext == "ref" || ext == "hashes") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
 }
 
 // isHex reports whether s has only the digits that package hex writes.
