@@ -4515,7 +4515,7 @@ different object, path, or package.
 
 ## Runs on a machine where opening a file is slow
 
-- On some machines, software examines each file that a program opens. There, 12 workers need 6 to 10 s to read 66,838 source files, but 0.07 s to ask for
+- On some machines, software examines each file that a program opens. There, 12 workers need 6 to 10 s to read about 70,000 source files, but less than 0.1 s to ask for
   the size and the times of all of them. A run with a full cache opened each source file to hash it.
 - The cache now has one file for each source root with the hash of each source file, and with its size, modification time, change time, inode and device.
   If all are equal, the run does not open the file. As in git, a hash counts only if the file was already 2 s old at the start of the run that read it.
@@ -4525,7 +4525,7 @@ different object, path, or package.
   needs 20 % fewer instructions (6.0 B to 4.7 B), and a cold run the same number (128.3 B and 127.8 B).
 - The cache opens 40 files at the same time, also with fewer processors. On Linux with the files in memory, 6, 16, 40 and 80 workers need the same time
   (0.16 to 0.18 s for 9,442 files). On the slow machine, 40 workers need 2.3 s and not 6 to 10 s.
-- Rejected: a list of numbers for each field, and not a map of structures, in the file of the hashes. It reads 67,000 hashes in 65 ms and not in 114 ms, for
+- Rejected: a list of numbers for each field, and not a map of structures, in the file of the hashes. It reads 70,000 hashes in 65 ms and not in 114 ms, for
   20 more lines.
 
 ## A test for the growth of the work
