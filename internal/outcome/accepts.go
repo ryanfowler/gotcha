@@ -140,11 +140,16 @@ func (t *partialText) format(call *ssa.Call) (pieces []piece, ok bool) {
 		return nil, false
 	}
 	format, ok := constantString(call.Call.Args[0])
-	list, isList := call.Call.Args[1].(*ssa.Slice)
-	if !ok || !isList {
+	if !ok {
 		return nil, false
 	}
-	for _, arg := range variadicOf(list) {
+	var args []ssa.Value
+	if list, isList := call.Call.Args[1].(*ssa.Slice); isList {
+		args = variadicOf(list)
+	} else if !engine.IsNilConst(call.Call.Args[1]) {
+		return nil, false
+	}
+	for _, arg := range args {
 		at := strings.IndexByte(format, '%')
 		if at < 0 || at+1 == len(format) || !strings.Contains("sdv", format[at+1:at+2]) {
 			return nil, false // a different form
@@ -166,10 +171,7 @@ func (t *partialText) format(call *ssa.Call) (pieces []piece, ok bool) {
 	if strings.Contains(format, "%") {
 		return nil, false
 	}
-	if format != "" {
-		pieces = append(pieces, piece{text: format})
-	}
-	return pieces, true
+	return append(pieces, piece{text: format}), true // also an empty text has a piece
 }
 
 // textForm is what gotcha knows about the texts that a function accepts.

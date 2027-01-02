@@ -4140,6 +4140,9 @@ argument that is not constant, such as the layout of `time.Parse`, had the same 
 Three smaller mistakes in the same code: `strconv.ParseFloat(text, 32)` was examined with 64 bits, which gave a false proof for `"1e39"+text`. The
 result of `fmt.Sprintf` with an unknown format counted as an empty text. An integer in a format could have the text `a`.
 
+A text that is completely known but empty, as in `os.Open(fmt.Sprintf(""))`, had no parts and counted as Possible. It now has one empty part. A
+`fmt.Sprintf` with only a format gives the text of the format.
+
 - Accepted limit: with four unknown parts that need different samples, the search can end at its limit. The answer is then Unclear.
 - Accepted limit: base64, certificates, and XML have no samples, so a constant part always gives Unclear.
 
@@ -4148,6 +4151,10 @@ result of `fmt.Sprintf` with an unknown format counted as an empty text. An inte
 object to the call without a store. A constructor can also give such an object.
 
 - The zero value does not count after `if h.fn != nil`, and if the conditions around the call are also those of a store.
+- These conditions must read the same state of the same object, and nothing may change it between them. After `if flag { h.fn = open }; *p = true`, a
+  call in `if flag` can find nil, if `p` is the address of `flag`. The conditions of the call also exclude stores: after `if a || b { h.fn = open }`,
+  a call in `if !a && !b` always finds nil.
+- Accepted limit: each call counts as a change of a package variable, or of a field of an object that other code has. A real leak is then only `likely`.
 - Accepted limit: if the conditions are related in a different way, such as `n == 1` and `n > 0`, a real leak is only `likely`.
 
 **A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
@@ -4170,6 +4177,8 @@ method `String` of `p`, which can read the field. A library function that gets a
 interface has methods, or if the object has a method that libraries call for each value, such as `String` or `MarshalJSON`.
 
 - Not changed: a load between the two stores in the same function. No example showed a wrong level because of it.
+- Accepted limit: a store to the complete object through an alias in an array, and `fmt.Println([]*T{p})`, do not count. Both are rare, and only the
+  level is then too low.
 
 ## Uses of a field near its lock
 

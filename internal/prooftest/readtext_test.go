@@ -455,6 +455,55 @@ func read(n int) error {
 	return nil
 }
 `},
+	{name: "readtextemptyformat", rule: report.RuleResourceLeak, code: `
+func demo() { read() }
+
+func read() error {
+	f, err := os.Open(fmt.Sprintf(""))
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+`},
+	{name: "readtextemptysum", rule: report.RuleResourceLeak, code: `
+func demo() { read() }
+
+func read() error {
+	empty := ""
+	f, err := os.Open(empty+fmt.Sprintf(""))
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+`},
+	{name: "readtextemptyargument", rule: report.RuleResourceLeak, code: `
+func demo() { read() }
+
+func read() error {
+	f, err := os.Open(fmt.Sprintf("%s", ""))
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+`},
+	{name: "readtextformatonly", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read() }
+
+func read() error {
+	f, err := os.Open(fmt.Sprintf("."))
+	if err != nil {
+		return err
+	}
+	println(f.Name())
+	return nil
+}
+`},
 }
 
 // TestReadTexts is TestPathsOccur for readTextCases.

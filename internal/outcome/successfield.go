@@ -116,7 +116,12 @@ func partsIn(v ssa.Value) []part {
 					return nil
 				}
 				stores = append(stores, startsOf(object, inObject, stores, x, 0)...)
+				made := madeAt(object)
+				excluded := excludedBefore(x, made)
 				for _, s := range lastBefore(stores, x) {
+					if s.at != made && !canAvoid(made, s.at, func(ssa.Instruction) bool { return false }, excluded) {
+						continue // the conditions around the load exclude the store
+					}
 					from := in
 					for _, call := range s.calls {
 						if from = from.enter(call); from == nil {
@@ -150,6 +155,14 @@ func objectAt(addr ssa.Value, path []int) (ssa.Value, []int) {
 			return nil, nil
 		}
 	}
+}
+
+// madeAt returns the instruction that makes an object of objectAt.
+func madeAt(object ssa.Value) ssa.Instruction {
+	if call, _ := resultOf(object); call != nil {
+		return call
+	}
+	return object.(ssa.Instruction)
 }
 
 // storesOf is storesTo for an object of objectAt. It also returns the stores of the constructor that made the object.
@@ -201,9 +214,9 @@ func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instructio
 		return nil
 	}
 	canKeep := func(made ssa.Instruction) bool {
-		return !isSetBefore(stores, end) && canAvoid(made, end, func(instr ssa.Instruction) bool {
+		return !isComparedWithNil(object, path, end) && canAvoid(made, end, func(instr ssa.Instruction) bool {
 			return slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && s.at == instr })
-		})
+		}, excludedBefore(end, made))
 	}
 	call, index := resultOf(object)
 	if call == nil {
@@ -234,44 +247,6 @@ func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instructio
 	return starts
 }
 
-// isSetBefore reports whether each run to the instruction end did one of the stores, because its conditions tell this: they are also those of the
-// store, or the code compares the part with nil.
-//
-//	if verbose {
-//		h.log = print
-//	}
-//	...
-//	if verbose {
-//		h.log() // never nil
-//	}
-func isSetBefore(stores []storeTo, end ssa.Instruction) bool {
-	type condition struct {
-		v     ssa.Value
-		holds bool
-	}
-	conditions := func(at ssa.Instruction) (all []condition) {
-		engine.Conditions(at, func(branch *ssa.If, holds bool) {
-			v, holds := engine.PeelNot(branch.Cond, holds)
-			all = append(all, condition{v, holds})
-		})
-		return all
-	}
-	known := conditions(end)
-	if load, ok := end.(*ssa.UnOp); ok && slices.ContainsFunc(known, func(c condition) bool {
-		test, ok := c.v.(*ssa.BinOp)
-		return ok && (test.Op == token.NEQ) == c.holds && (test.Op == token.NEQ || test.Op == token.EQL) &&
-			(engine.IsNilConst(test.Y) && sameExpression(test.X, load) || engine.IsNilConst(test.X) && sameExpression(test.Y, load))
-	}) {
-		return true
-	}
-	return slices.ContainsFunc(stores, func(s storeTo) bool {
-		return s.always && s.at.Block() != end.Block() && comesBefore(s.at, end) && !comesBefore(end, s.at) &&
-			every(conditions(s.at), func(needed condition) bool {
-				return slices.ContainsFunc(known, func(c condition) bool { return c.holds == needed.holds && sameExpression(c.v, needed.v) })
-			})
-	})
-}
-
 // returnsOf returns the return statements of fn.
 func returnsOf(fn *ssa.Function) []*ssa.Return {
 	var returns []*ssa.Return
@@ -300,7 +275,7 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	var last []storeTo
 	for _, s := range stores {
 		if comesBefore(s.at, end) && !slices.ContainsFunc(stores, func(later storeTo) bool {
-			return later.always && later.at != s.at && !canAvoid(s.at, end, func(instr ssa.Instruction) bool { return instr == later.at })
+			return later.always && later.at != s.at && !canAvoid(s.at, end, func(instr ssa.Instruction) bool { return instr == later.at }, nil)
 		}) {
 			last = append(last, s)
 		}
@@ -309,8 +284,9 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 }
 
 // canAvoid reports whether a run can get from the instruction start to the instruction end, and not through an instruction for which avoided is
-// true. A condition with constants has one result, for example in the first iteration of a loop.
-func canAvoid(start, end ssa.Instruction, avoided func(ssa.Instruction) bool) bool {
+// true. A condition with constants has one result, for example in the first iteration of a loop. excluded tells which other results the run does
+// not have. It can be nil.
+func canAvoid(start, end ssa.Instruction, avoided func(ssa.Instruction) bool, excluded func(branch *ssa.If, holds bool) bool) bool {
 	type edge struct{ from, to *ssa.BasicBlock }
 	seen := make(map[edge]bool)
 	var enter func(e edge) bool
@@ -330,6 +306,10 @@ func canAvoid(start, end ssa.Instruction, avoided func(ssa.Instruction) bool) bo
 				if next = next[:1]; !constant.BoolVal(holds) {
 					next = e.to.Succs[1:]
 				}
+			} else if excluded != nil && excluded(branch, true) {
+				next = next[1:]
+			} else if excluded != nil && excluded(branch, false) {
+				next = next[:1]
 			}
 		}
 		return slices.ContainsFunc(next, func(to *ssa.BasicBlock) bool { return enter(edge{e.to, to}) })
