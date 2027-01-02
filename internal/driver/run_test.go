@@ -134,6 +134,29 @@ func TestCacheAndEditsDuringRun(t *testing.T) {
 	}
 }
 
+// A package with several broken dependencies has the same error in each run.
+func TestErrorOfDependencyIsSame(t *testing.T) {
+	files := make(map[string]string)
+	imports := ""
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		files[name+"/"+name+".go"] = "package " + name + "\n\nvar X = missing\n"
+		imports += "import _ \"example.com/m/" + name + "\"\n"
+	}
+	files["app/app.go"] = "package app\n\n" + imports
+	files["good/good.go"] = "package good\n"
+	testModule(t, files)
+	s := testSuite(t, report.RuleGoroutineRace)
+	for range 5 {
+		rep, _, err := Run(t.Context(), s, []string{"./app", "./good"}, Options{Jobs: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Missing) != 1 || !strings.Contains(rep.Missing[0].Error, filepath.Join("a", "a.go")) {
+			t.Fatalf("missing = %v, want the error of the first import", rep.Missing)
+		}
+	}
+}
+
 // A damaged result is not a result without findings.
 func TestCacheDamagedResult(t *testing.T) {
 	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})

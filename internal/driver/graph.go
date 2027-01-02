@@ -26,7 +26,7 @@ import (
 type pkgNode struct {
 	pkg       *packages.Package
 	isRoot    bool       // a pattern of the run names the package
-	deps      []*pkgNode // the direct imports
+	deps      []*pkgNode // the direct imports, in the order of their paths; a package gets the error of the first one that has an error
 	rdeps     []*pkgNode // the packages with work in this run that import this one
 	transDeps []*pkgNode // all dependencies; nil after the package is complete
 
@@ -102,8 +102,8 @@ func newGraph(roots []*packages.Package) (rootNodes, all []*pkgNode) {
 		}
 		all = append(all, n)
 		seen := make(map[*packages.Package]bool, len(p.Imports))
-		for _, imp := range p.Imports {
-			if imp != nil && imp.PkgPath != "unsafe" && !seen[imp] {
+		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
+			if imp := p.Imports[path]; imp != nil && imp.PkgPath != "unsafe" && !seen[imp] {
 				seen[imp] = true
 				n.deps = append(n.deps, add(imp))
 			}
