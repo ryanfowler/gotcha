@@ -13,6 +13,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/driver"
 	"github.com/ryanfowler/gotcha/internal/locks"
+	"github.com/ryanfowler/gotcha/internal/measure"
 	"github.com/ryanfowler/gotcha/internal/races"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -133,6 +134,14 @@ func (o *options) analyze(ctx context.Context, s *suite.Suite, patterns []string
 	defer status.stop()
 	ctx, stop := untilInterrupt(ctx)
 	defer stop()
+	if err := measure.Start(); err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if stopErr := measure.Stop(); stopErr != nil {
+			con.errorf("cannot write the measurement: %v", stopErr)
+		}
+	}()
 	rep, broken, err = driver.Run(ctx, s, patterns, driver.Options{
 		Dir: o.dir, Jobs: o.jobs, Tags: o.tags, CacheDir: o.cachePath(), Progress: status, Unsupported: o.unsupported,
 	})

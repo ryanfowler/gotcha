@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/tools/go/gcexportdata"
+
+	"github.com/ryanfowler/gotcha/internal/measure"
 )
 
 // loadedImports holds the shared types and facts loaded from the disk cache
@@ -81,6 +83,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	for _, n := range roots {
 		for _, dep := range n.deps {
 			if dep.pkgErr != nil {
+				measure.Note("slow path: a direct dependency has an error", 1)
 				return nil, false, nil
 			}
 			inDirect[dep] = true
@@ -118,6 +121,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		}
 	}
 	if collision {
+		measure.Note("slow path: two variants of one package", 1)
 		return nil, false, nil
 	}
 
@@ -144,6 +148,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		return nil, false, context.Cause(ctx)
 	}
 	if invalid.Load() {
+		measure.Note("slow path: a dependency is edited or has no key", 1)
 		return nil, false, nil
 	}
 
@@ -155,10 +160,11 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 			tpkg, err := gcexportdata.Read(bytes.NewReader(rawTypes[i]), fset, pkgs, dep.pkg.PkgPath)
 			rawTypes[i] = nil
 			if err != nil || tpkg == nil {
+				measure.Note("slow path: the types of a dependency cannot be read", 1)
 				return nil, false, nil
 			}
 		}
-	} else if !r.loadOrCheckTypes(ctx, roots, ordered, rawTypes, fset, pkgs) {
+	} else if measure.Note("the types of some dependencies are missing", 1); !r.loadOrCheckTypes(ctx, roots, ordered, rawTypes, fset, pkgs) {
 		return nil, false, context.Cause(ctx)
 	}
 
@@ -185,6 +191,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		return nil, false, context.Cause(ctx)
 	}
 	if missingFacts.Load() {
+		measure.Note("slow path: the facts of a dependency are missing", 1)
 		return nil, false, nil
 	}
 	facts := make(map[*pkgNode]importedFacts, len(targets))

@@ -17,6 +17,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/measure"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
@@ -213,8 +214,10 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 		cache.lookUp(r.all, r.workers)
 	}
 	work := selectWork(r.all, cache)
+	measure.Packages(len(r.all), len(r.all) > len(roots))
 	o.Progress.Packages(len(r.all), len(r.all) > len(roots))
 	for range len(r.all) - len(work) {
+		measure.Done(true)
 		o.Progress.Done(true)
 	}
 	if err := r.processAll(ctx, work, o.Progress); err != nil {
@@ -243,6 +246,9 @@ func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progre
 		return false, nil
 	}
 	defer progress.Stage("settling findings")
+	defer measure.Phase("settle")
+	measure.Note("packages to analyze again", len(todo))
+	measure.Phase("load-imports-from-cache")
 
 	if r.cache != nil {
 		loaded, ok, err := r.loadImports(ctx, todo)
@@ -265,6 +271,7 @@ func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progre
 				asked:   r.asked,
 				loaded:  loaded,
 			}
+			measure.Packages(len(todo), false)
 			progress.Packages(len(todo), false)
 			return true, sub.processAll(ctx, todo, progress)
 		}
@@ -277,6 +284,8 @@ func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progre
 			roots++
 		}
 	}
+	measure.Note("slow path, packages with dependencies", len(work))
+	measure.Packages(len(work), len(work) > roots)
 	progress.Packages(len(work), len(work) > roots)
 	return true, r.processAll(ctx, work, progress)
 }
@@ -307,11 +316,15 @@ func (r *run) processAll(ctx context.Context, work []*pkgNode, progress Progress
 				if !ok {
 					return
 				}
+				complete := measure.Package(n.isRoot, len(n.pkg.CompiledGoFiles))
+				bytes := n.sourceBytes
 				cached, err := r.process(n)
+				complete(bytes)
 				if err != nil {
 					cancel(err)
 					return
 				}
+				measure.Done(cached)
 				progress.Done(cached)
 				r.releaseDeps(n)
 				for _, rdep := range n.rdeps {

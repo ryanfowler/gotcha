@@ -17,6 +17,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/reach"
+	"github.com/ryanfowler/gotcha/internal/measure"
 	"github.com/ryanfowler/gotcha/internal/report"
 	"github.com/ryanfowler/gotcha/internal/suite"
 )
@@ -71,6 +72,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	if o.Jobs < 1 {
 		return nil, nil, fmt.Errorf("jobs must be 1 or more, got %d", o.Jobs)
 	}
+	measure.Phase("load")
 	if o.Progress == nil {
 		o.Progress = noProgress{}
 	}
@@ -94,18 +96,23 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			files[name] = pkg.PkgPath
 		}
 	}
+	measure.Note("packages to report", len(l.good))
+	measure.Note("packages with load errors", len(l.bad))
 	s.SetFiles(sourceRoot(l.all, o.Dir), files, modules)
 
 	r := &run{} // without packages
 	if len(l.good) > 0 {
+		measure.Phase("look-up-cache")
 		o.Progress.Stage("analyzing packages")
 		c := openCache(o.CacheDir, s, tags, start)
 		if r, err = analyze(ctx, s, l.good, c, o); err != nil {
 			return nil, nil, err
 		}
+		measure.Phase("settle")
 		o.Progress.Stage("settling findings")
 	}
 	settled, res, err := r.settle(ctx, s, len(l.bad) == 0, o.Progress)
+	measure.Phase("prune-cache")
 	r.cache.prune(time.Now()) // not before settle, which reads the types and the facts again
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
@@ -128,6 +135,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 			return nil, broken, nil
 		}
 	}
+	measure.Phase("finish")
 	r.doubt(settled)
 	// Free the 64-bit analysis state before decide32 loads 32-bit packages.
 	r, res.findings, res.summaries = nil, nil, nil
@@ -172,10 +180,16 @@ func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool, progress 
 		// The analysis of decide can fail. A dependency that is not a root has no summary in any run, so its defect changes nothing here.
 		complete := hasAll && res.packages == len(r.roots)
 		var asked map[string]bool
+		measure.Note("settle round", round)
+		measure.Note("summaries", len(res.summaries))
+		measure.Note("findings before settle", len(res.findings))
+		finished := measure.Timer("decide the findings of the program")
 		err := guard(func() error {
 			settled, asked = s.FinishAndAsk(res.findings, res.summaries, complete, round < maxRounds)
 			return nil
 		})
+		finished()
+		measure.Note("open doubts", len(asked))
 		if err != nil {
 			// The defect is not in one package, thus no part of the report is certain.
 			return nil, res, fmt.Errorf("internal error of gotcha in the analysis of the complete program: %w", err)
