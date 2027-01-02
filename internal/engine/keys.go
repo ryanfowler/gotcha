@@ -741,14 +741,20 @@ func StoredLockID(fn *ssa.Function, k LockKey) (string, bool) {
 		if field == nil {
 			return "", false
 		}
-		t, id = field.Type(), fieldsID(owner)+"."+step
+		t, id = field.Type(), fieldsID(meterOf(fn), owner)+"."+step
 	}
 	_, pointer := t.Underlying().(*types.Pointer)
 	return id, id != "" && !pointer && IsMutex(t)
 }
 
-// fieldsID returns a short text for the names of the fields of a struct. Two structs with the same fields have the same text.
-func fieldsID(t *types.Struct) string {
+// fieldsID returns a short text for the names of the fields of a struct. Two structs with the same fields have the same text. The
+// meter keeps the text; it can be nil.
+func fieldsID(m *meter, t *types.Struct) string {
+	if m != nil {
+		if known, ok := m.fieldsIDs.Load(t); ok {
+			return known.(string)
+		}
+	}
 	h := fnv.New64a()
 	for f := range t.Fields() {
 		if !f.Exported() {
@@ -758,7 +764,11 @@ func fieldsID(t *types.Struct) string {
 		io.WriteString(h, f.Name())
 		io.WriteString(h, " ")
 	}
-	return strconv.FormatUint(h.Sum64(), 36)
+	id := strconv.FormatUint(h.Sum64(), 36)
+	if m != nil {
+		m.fieldsIDs.Store(t, id)
+	}
+	return id
 }
 
 // packageVar returns the package variable of k, if the package of fn or one of its imports declares it.
