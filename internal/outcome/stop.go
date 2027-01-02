@@ -59,6 +59,37 @@ func (r *Results) examineStops() {
 		})
 		return stop.Unwinds
 	})
+	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
+		stop := r.stops[fn]
+		if stop == nil || stop.Exits || engine.SSAFuncIs(fn, "runtime.Goexit") {
+			return false
+		}
+		stop.Exits = engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit") || engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			call, ok := instr.(ssa.CallInstruction)
+			return ok && r.mayStop(call) != nil && !engine.Excluded(instr.Block()) && !r.onlyUnwinds(call)
+		})
+		return stop.Exits
+	})
+}
+
+// onlyUnwinds reports whether call surely does not end the process: if it stops, a panic or the end of the goroutine ends the function.
+func (r *Results) onlyUnwinds(call ssa.CallInstruction) bool {
+	common := call.Common()
+	if common.IsInvoke() {
+		if isError(common.Value.Type()) {
+			return true // a panic, because the error is nil
+		}
+		if strings.HasPrefix(common.Method.Name(), "Fatal") && !isTest(common.Value.Type()) {
+			return false // such as a logger
+		}
+	}
+	return r.Unwinds(call) && !slices.ContainsFunc(r.calledFacts(call), func(fact *facts.MayStop) bool { return fact.Exits })
+}
+
+// isTest reports whether t has the methods of a test, so that its method Fatal ends only the goroutine.
+func isTest(t types.Type) bool {
+	obj, _, _ := types.LookupFieldOrMethod(t, false, nil, "FailNow")
+	return obj != nil
 }
 
 // RunsDeferred reports whether the deferred call d possibly runs, on a way after it without a blocked step. It does not run if each way
@@ -113,18 +144,26 @@ func (r *Results) Unwinds(instr ssa.Instruction) bool {
 	if common.IsInvoke() && (r.neverReturns(call) || strings.HasPrefix(common.Method.Name(), "Panic")) {
 		return true
 	}
+	return slices.ContainsFunc(r.calledFacts(call), func(fact *facts.MayStop) bool { return fact.Unwinds })
+}
+
+// calledFacts returns the facts about the functions that call can run, also about those that it gets as an argument.
+func (r *Results) calledFacts(call ssa.CallInstruction) (found []*facts.MayStop) {
+	common := call.Common()
 	funcs, _ := r.prog.VariableFuncs(common)
 	funcs = slices.Concat(funcs, r.prog.Callees(call), []*ssa.Function{common.StaticCallee()})
 	for _, arg := range common.Args {
 		funcs = append(funcs, engine.FuncValue(arg))
 	}
-	return slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
+	for _, fn := range funcs {
 		if fn == nil {
-			return false
+			continue
 		}
-		fact := r.factOf(fn)
-		return fact != nil && fact.Unwinds
-	})
+		if fact := r.factOf(fn); fact != nil {
+			found = append(found, fact)
+		}
+	}
+	return found
 }
 
 // showsPanics reports whether a panic in the package counts. The other functions of the standard library panic only for a wrong use.
@@ -261,7 +300,7 @@ func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
 	if obj.Pkg() == r.pass.Pkg {
 		// A method value or a method expression has a function that calls the method. Its parameters can be different.
 		if method := fn.Prog.FuncValue(obj.Origin()); method != nil && method != fn && r.stops[method] != nil {
-			return &facts.MayStop{Unwinds: r.stops[method].Unwinds}
+			return &facts.MayStop{Unwinds: r.stops[method].Unwinds, Exits: r.stops[method].Exits}
 		}
 		return nil
 	}
@@ -270,7 +309,7 @@ func (r *Results) factOf(fn *ssa.Function) *facts.MayStop {
 		return nil
 	}
 	if fn.Signature.Recv() == nil && obj.Signature().Recv() != nil {
-		return &facts.MayStop{Unwinds: fact.Unwinds} // a method value, as above
+		return &facts.MayStop{Unwinds: fact.Unwinds, Exits: fact.Exits} // a method value, as above
 	}
 	return fact
 }
@@ -429,7 +468,7 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 func (r *Results) judgesFailure(call ssa.CallInstruction, stop *facts.MayStop) bool {
 	common := call.Common()
 	if common.IsInvoke() && isError(common.Value.Type()) {
-		return !isExamined(common.Value) // err.Error() panics if there is no failure
+		return !r.NeverNil(common.Value, call) && !isAfterTest(common.Value, call) // err.Error() panics if there is no failure
 	}
 	for i, arg := range common.Args {
 		if tellsFailure(arg) && r.judgesArg(call, stop, i) && !r.prog.ChecksArg(call, i) {
@@ -443,55 +482,118 @@ func (r *Results) judgesFailure(call ssa.CallInstruction, stop *facts.MayStop) b
 func (r *Results) judgesArg(call ssa.CallInstruction, stop *facts.MayStop, i int) bool {
 	common := call.Common()
 	switch callee := common.StaticCallee(); {
-	case stop != nil:
-		return len(stop.Only) == 0 || slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool { return c.Param == i })
-	case common.IsInvoke():
-		return r.methodJudges(common)
+	case stop != nil && len(stop.Only) > 0:
+		return slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool { return c.Param == i })
 	case callee != nil:
-		return slices.Contains(r.judgedBy(callee), i)
+		params, known := r.judgedBy(callee)
+		return slices.Contains(params, i) || !known && stop != nil
+	case stop == nil && common.IsInvoke():
+		return r.methodJudges(common)
 	}
-	return false
+	return stop != nil
 }
 
-// examineJudges finds the functions that give a parameter to a method of an interface that possibly stops because of it:
+// examineJudges finds the functions that possibly stop because of a parameter: a condition before the stop reads it, or a different function
+// that possibly stops gets it. This can also be a method of an interface:
 //
 //	func checkErr(a asserter, err error) { a.NoErr(err) }
 func (r *Results) examineJudges() {
 	r.judged = make(map[*ssa.Function][]int)
 	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
-		old := len(r.judged[fn])
+		old := r.judged[fn]
+		var open []int
 		for i, p := range fn.Params {
-			if canTellFailure(p.Type()) && !slices.Contains(r.judged[fn], i) && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-				call, ok := instr.(*ssa.Call)
-				return ok && r.mayStop(call) == nil && r.judgesValue(call, p)
-			}) {
-				r.judged[fn] = append(r.judged[fn], i)
+			if canTellFailure(p.Type()) && !slices.Contains(old, i) {
+				open = append(open, i)
 			}
 		}
-		return len(r.judged[fn]) > old
+		if len(open) == 0 {
+			return false
+		}
+		reasons := r.stopReasons(fn, func(v ssa.Value) bool {
+			p, ok := v.(*ssa.Parameter)
+			return ok && slices.Contains(open, slices.Index(fn.Params, p))
+		})
+		if len(reasons) == 0 {
+			return false
+		}
+		now := slices.Clone(old)
+		for _, i := range open {
+			isParam := func(v ssa.Value) bool { return v == fn.Params[i] }
+			if slices.ContainsFunc(reasons, func(reason ssa.Value) bool { return comesFrom(reason, isParam) }) {
+				now = append(now, i)
+			}
+		}
+		slices.Sort(now)
+		r.judged[fn] = now
+		return len(now) > len(old)
 	})
 }
 
-// judgesValue reports whether the function that call runs possibly stops because of an argument that the code calculates from p.
-func (r *Results) judgesValue(call *ssa.Call, p *ssa.Parameter) bool {
-	for i, arg := range call.Call.Args {
-		if canTellFailure(arg.Type()) && comesFrom(arg, func(v ssa.Value) bool { return v == p }) && r.judgesArg(call, nil, i) {
-			return true
+// stopReasons returns the values of fn that can be the reason why it does not return: the arguments for which a called function possibly stops, and,
+// if fn possibly stops, the conditions before this. Each argument comes from a value for which isParam is true.
+func (r *Results) stopReasons(fn *ssa.Function, isParam func(ssa.Value) bool) (reasons []ssa.Value) {
+	var stops []ssa.Instruction
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Panic:
+			if r.showsPanics() {
+				stops = append(stops, x)
+			}
+		case *ssa.Call:
+			stop := r.mayStop(x)
+			if stop != nil {
+				stops = append(stops, x)
+			}
+			for i, arg := range x.Call.Args {
+				if canTellFailure(arg.Type()) && comesFrom(arg, isParam) && r.judgesArg(x, stop, i) {
+					reasons = append(reasons, arg)
+				}
+			}
 		}
+		return false
+	})
+	if len(stops) == 0 {
+		return reasons
 	}
-	return false
+	leads := leading(fn, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(stops, func(stop ssa.Instruction) bool { return stop.Block() == b })
+	})
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.If:
+			if slices.ContainsFunc(x.Block().Succs, func(next *ssa.BasicBlock) bool { return leads[next.Index] }) {
+				reasons = append(reasons, x.Cond)
+			}
+		case *ssa.Store: // a condition can read the variable
+			if _, isElement := x.Addr.(*ssa.IndexAddr); !isElement { // such as an argument of fmt.Println
+				reasons = append(reasons, x.Val)
+			}
+		}
+		return false
+	})
+	return reasons
 }
 
-// judgedBy returns the parameters of fn that examineJudges found.
-func (r *Results) judgedBy(fn *ssa.Function) []int {
+// judgedBy returns the parameters of fn that examineJudges found. known is false if the parameters of the examined function are different, as for
+// a method value.
+func (r *Results) judgedBy(fn *ssa.Function) (params []int, known bool) {
 	fn = engine.Declared(fn)
 	obj, ok := fn.Object().(*types.Func)
-	if !ok || obj.Pkg() == r.pass.Pkg {
-		return r.judged[fn]
+	if !ok {
+		params, known = r.judged[fn]
+		return params, known
+	}
+	if fn.Signature.Recv() == nil && obj.Signature().Recv() != nil {
+		return nil, false
+	}
+	if obj.Pkg() == r.pass.Pkg {
+		params, known = r.judged[fn]
+		return params, known
 	}
 	var fact facts.JudgesParams
 	r.pass.ImportObjectFact(obj.Origin(), &fact)
-	return fact.List
+	return fact.List, true
 }
 
 // canTellFailure reports whether a value of type t can be an error, or tell if there is one.
@@ -648,6 +750,28 @@ func givesComparedError(call ssa.CallInstruction) bool {
 func (r *Results) neverReturns(call ssa.CallInstruction) bool {
 	made, ok := call.(*ssa.Call)
 	return ok && r.prog.NeverReturns(made)
+}
+
+// isAfterTest reports whether call runs only if a test shows that err, a load of a variable, is not nil, and no store to the variable comes
+// between. This ignores a different goroutine or a function literal that changes the variable, which a proof could not exclude.
+func isAfterTest(err ssa.Value, call ssa.Instruction) (is bool) {
+	load, ok := err.(*ssa.UnOp)
+	if !ok || load.X.Referrers() == nil {
+		return false
+	}
+	engine.VisitConditions(call, func(branch *ssa.If, holds bool) bool {
+		test, isFirst, ok := nilTest(branch)
+		if !ok || isFirst == holds {
+			return true
+		}
+		tested, ok := test.err.(*ssa.UnOp)
+		is = ok && tested.X == load.X && tested.Op == load.Op && !slices.ContainsFunc(*load.X.Referrers(), func(ref ssa.Instruction) bool {
+			_, stores := ref.(*ssa.Store)
+			return stores && engine.MayPrecede(branch, ref, branch) && engine.MayPrecede(ref, call, branch)
+		})
+		return !is
+	})
+	return is
 }
 
 // isExamined reports whether the function possibly compares the error err.

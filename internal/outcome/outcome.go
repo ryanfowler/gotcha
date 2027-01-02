@@ -40,6 +40,9 @@ var Analyzer = &analysis.Analyzer{
 			}
 		}
 		for fn, params := range r.judged {
+			if len(params) == 0 {
+				continue
+			}
 			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(obj, &facts.JudgesParams{List: params})
 			}
@@ -249,9 +252,18 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 //
 // Then reached has only the statements of which the run surely gets to one, and open is nil. Otherwise it has the first statement with a way. It
 // is empty if there is no way.
+//
+// The caller asks for the end of the function. Thus open is not a call that can only end it in a different way, by a panic or by the end of the
+// goroutine, such as t.FailNow().
 func (r *Results) WayToReturn(from ssa.Instruction, rets []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (reached []*ssa.Return, open *Open) {
+	search := func(rets ...*ssa.Return) (open *Open, found bool) {
+		return r.search(Way{Start: After(from), Stop: stop, Blocked: blocked, endsFunction: true}, func(instr ssa.Instruction) bool {
+			ret, ok := instr.(*ssa.Return)
+			return ok && slices.Contains(rets, ret)
+		})
+	}
 	for _, ret := range rets {
-		step, found := r.WayPast(from, ret, stop, blocked)
+		step, found := search(ret)
 		if !found {
 			continue
 		}
@@ -263,10 +275,7 @@ func (r *Results) WayToReturn(from ssa.Instruction, rets []*ssa.Return, stop fun
 		}
 	}
 	isSure := func(rets []*ssa.Return) bool {
-		step, found := r.wayPast(from, func(instr ssa.Instruction) bool {
-			ret, ok := instr.(*ssa.Return)
-			return ok && slices.Contains(rets, ret)
-		}, stop, blocked)
+		step, found := search(rets...)
 		return found && step == nil
 	}
 	if len(reached) < 2 || !isSure(reached) {

@@ -3523,14 +3523,21 @@ visible type, only a method without a result loses the proof: a method with a re
 
 An error counts in each form in which a function can get it. Before, two forms had a wrong proof after `_, err := http.Get(url)`: `require.Equal(t, want, err)`,
 where the parameter has the type `any`, and `require.Equal(t, "text", err.Error())`. The second one panics if there is no error, so the code after it does not run.
-An error that the function compares does not count here, because the way then has the condition.
+It counts only if no condition before the call shows that there is an error: after a later comparison, or on the other side of one, the proof was also wrong.
 
 A helper can also give the error to a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`. The fact `facts.JudgesParams`
-tells this for each such parameter, also through several helpers and packages.
+tells for each parameter if a function possibly stops because of it, also through several helpers and packages. Thus a function that writes the error to a
+log, and ends the process for a different reason, prevents no proof.
+
+For a goroutine that waits forever, it is sufficient that the function ends. A call that can only panic, or only end the goroutine as `t.FailNow()` does, thus
+does not prevent the proof. A call that can end the process does. Without this rule, the change lost the correct proof of a leak in kubernetes (`portforward.go`). The
+proof assumes that other code recovers the panic, as a test framework or an HTTP server does; gotcha does not examine this.
 
 Known gaps:
 
 - a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
+- an error in a field of a struct or in a slice, a generic helper whose type parameter has the constraint `error`, and a method value, if a function gets them and
+  possibly stops because of the error
 - a helper in a variable that the code changes, or in a field
 - a type that ends the run, in a package that the package does not import directly
 
