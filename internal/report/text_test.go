@@ -18,7 +18,7 @@ func renderText(t *testing.T, opts TextOptions, findings ...Finding) string {
 }
 
 func TestWriteTextEmpty(t *testing.T) {
-	got := renderText(t, TextOptions{Accepted: 3, Filtered: 1, Unsure: 2, Unsupported: 4})
+	got := renderText(t, TextOptions{Accepted: 3, Filtered: 1, Unsure: 2, Unsupported: 4, HarmlessInTests: 5})
 	if got != "" {
 		t.Errorf("empty report must write nothing, got:\n%s", got)
 	}
@@ -44,7 +44,7 @@ func TestWriteTextRich(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	opts := TextOptions{Dir: root, Accepted: 2, Filtered: 1, Unsure: 3, Unsupported: 4}
+	opts := TextOptions{Dir: root, Accepted: 2, Filtered: 1, Unsure: 3, Unsupported: 4, HarmlessInTests: 5}
 	if err := rep.WriteText(&buf, opts); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestWriteTextRich(t *testing.T) {
 		"",
 		"summary: 2 findings (1 error, 1 warning) in 1 file | 1 proven | 1 auto-fixable with \"gotcha --fix\"",
 		"rules: 1 goroutine-race, 1 mixed-atomic-access",
-		"not shown: 2 findings accepted by baseline | 1 finding outside selected files | 3 findings without proof | 4 findings without support (--confidence=unsupported)",
+		"not shown: 2 findings accepted by baseline | 1 finding outside selected files | 3 findings without proof | 4 findings without support (--confidence=unsupported) | 5 findings in tests, usually without an effect there (--confidence=unsupported)",
 		"hints: \"gotcha explain <rule>\" for details | \"//gotcha:ignore <rule> <reason>\" to suppress a false positive",
 		"",
 	}, "\n")

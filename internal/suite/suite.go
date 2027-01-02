@@ -70,9 +70,8 @@ type Suite struct {
 	// selects, and whose findings then count only if the whole program
 	// supports them; see report.IfSupported.
 	ifSupported map[string]bool
-	// ifProven holds the rules of which only the proven findings count, because only the selection of their module selects them; see
-	// report.IfProven. They are also in rules.
-	ifProven map[string]bool
+	// named holds the rules for which the user wants all findings; see HideUnlessNamed. They are also in rules.
+	named map[string]bool
 	// depFilters maps a dependency analyzer in DepAnalyzers to an optional
 	// pre-filter that reports whether it can possibly export facts for a
 	// dependency package before building SSA.
@@ -102,7 +101,7 @@ func New(cfg Config) (*Suite, error) {
 		cfg:          cfg,
 		rules:        make(map[string]bool),
 		ifSupported:  make(map[string]bool),
-		ifProven:     make(map[string]bool),
+		named:        make(map[string]bool),
 		depFilters:   make(map[*analysis.Analyzer]func(*types.Package, *types.Info, func() []analysis.PackageFact) bool),
 	}
 	appendDep := func(list ...*analysis.Analyzer) {
@@ -117,7 +116,7 @@ func New(cfg Config) (*Suite, error) {
 	for _, rule := range report.Rules {
 		if slices.Contains(enabled, rule.ID) && !slices.Contains(disabled, rule.ID) {
 			s.rules[rule.ID] = true
-			s.ifProven[rule.ID] = rule.Selection == report.IfProven && !isNamed(cfg.Enable, rule.ID)
+			s.named[rule.ID] = isNamed(cfg.Enable, rule.ID)
 			modules[rule.Module] = true
 			if rule.NeedsReach {
 				needsReach = true
@@ -304,11 +303,21 @@ func (s *Suite) Finish(findings []claim.Finding, summaries []*reach.Summary, com
 	return s.finish(findings, s.joins(complete)(summaries))
 }
 
-// HideUnproven gives report.ConfidenceUnsupported to the findings that are not proven, of the rules for which only a proof counts; see
-// report.IfProven. No later step can prove a finding, so this is the last one.
-func (s *Suite) HideUnproven(findings []report.Finding) {
+// HideUnlessNamed gives report.ConfidenceUnsupported to the findings that a run shows only if the user names their rule: those without a
+// proof of a rule with report.IfProven, and those in a _test.go file of a rule with report.RuleInfo.HarmlessInTests. No later step can
+// prove a finding, so this is the last one.
+func (s *Suite) HideUnlessNamed(findings []report.Finding) {
 	for i := range findings {
-		if f := &findings[i]; s.ifProven[f.Rule] && f.Confidence != report.ConfidenceProven {
+		f := &findings[i]
+		if s.named[f.Rule] || f.Confidence == report.ConfidenceUnsupported {
+			continue
+		}
+		rule, _ := report.LookupRule(f.Rule)
+		switch {
+		case rule.HarmlessInTests && strings.HasSuffix(f.File, "_test.go"):
+			f.Assume(report.AssumesEffectInTest)
+			f.Confidence = report.ConfidenceUnsupported
+		case rule.Selection == report.IfProven && f.Confidence != report.ConfidenceProven:
 			f.Confidence = report.ConfidenceUnsupported
 		}
 	}

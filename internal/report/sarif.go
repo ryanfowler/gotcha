@@ -28,8 +28,11 @@ type Report struct {
 	// the run that made the report knows it.
 	Packages int `json:"-"`
 	// Unsupported is the number of findings that the run left out because they have
-	// ConfidenceUnsupported. Only the run that made the report knows it.
+	// ConfidenceUnsupported, without those that HarmlessInTests counts. Only the run that made the report knows it.
 	Unsupported int `json:"-"`
+	// HarmlessInTests is the number of findings that the run left out because of
+	// RuleInfo.HarmlessInTests. Only the run that made the report knows it.
+	HarmlessInTests int `json:"-"`
 }
 
 // MissingPackage is a package that has no results because of an error, which
@@ -96,7 +99,8 @@ func NewReport(findings []Finding, matrices []LockMatrixReport, root string) *Re
 // With returns a report of the same run with other findings and matrices.
 func (r *Report) With(findings []Finding, matrices []LockMatrixReport) *Report {
 	next := NewReport(findings, matrices, r.Root)
-	next.Missing, next.Packages, next.Unsupported = r.Missing, r.Packages, r.Unsupported
+	next.Missing, next.Packages = r.Missing, r.Packages
+	next.Unsupported, next.HarmlessInTests = r.Unsupported, r.HarmlessInTests
 	return next
 }
 

@@ -135,20 +135,28 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}
-	s.HideUnproven(settled)
+	s.HideUnlessNamed(settled)
 	matrices := res.matrices
-	unsupported := 0
+	var unsupported, harmless int
 	if !o.Unsupported {
-		all := len(settled)
-		settled = slices.DeleteFunc(settled, func(f report.Finding) bool { return f.Confidence == report.ConfidenceUnsupported })
-		unsupported = all - len(settled)
+		settled = slices.DeleteFunc(settled, func(f report.Finding) bool {
+			if f.Confidence != report.ConfidenceUnsupported {
+				return false
+			}
+			if slices.Contains(f.Assumptions, report.AssumesEffectInTest) {
+				harmless++
+			} else {
+				unsupported++
+			}
+			return true
+		})
 	}
 	slices.SortFunc(matrices, func(a, b report.LockMatrixReport) int {
 		return cmp.Or(cmp.Compare(a.Package, b.Package), cmp.Compare(a.Struct, b.Struct))
 	})
 	rep = report.NewReport(report.Prepare(settled), matrices, sourceRoot(l.all, o.Dir))
 	rep.Missing = missing
-	rep.Unsupported = unsupported
+	rep.Unsupported, rep.HarmlessInTests = unsupported, harmless
 	rep.Packages = res.packages
 	return rep, broken, nil
 }

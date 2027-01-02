@@ -42,11 +42,13 @@ type PrettyOptions struct {
 	// them.
 	// Unsure is the number of findings below the selected confidence.
 	// Unsupported is the number of findings without evidence from the program.
+	// HarmlessInTests is the number of findings in tests that usually have no effect there.
 	// The first three tell how many more findings the report would have without the filter.
-	Accepted    int
-	Filtered    int
-	Unsure      int
-	Unsupported int
+	Accepted        int
+	Filtered        int
+	Unsure          int
+	Unsupported     int
+	HarmlessInTests int
 }
 
 // Layout of the pretty output.
@@ -1104,6 +1106,9 @@ func (p *pretty) summary(r *Report) {
 	}
 	if n := p.opts.Unsupported; n > 0 {
 		hidden = append(hidden, fmt.Sprintf("%s without support (--confidence=unsupported)", Plural(n, "finding")))
+	}
+	if n := p.opts.HarmlessInTests; n > 0 {
+		hidden = append(hidden, fmt.Sprintf("%s in tests, usually without an effect there (--confidence=unsupported)", Plural(n, "finding")))
 	}
 	if len(hidden) > 0 || r.Summary.Total > 0 {
 		p.buf.WriteByte('\n')

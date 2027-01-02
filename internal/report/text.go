@@ -23,13 +23,15 @@ type TextOptions struct {
 	// Filtered is the number of findings outside the selected files.
 	// Unsure is the number of findings below the selected confidence.
 	// Unsupported is the number of findings without whole-program evidence.
+	// HarmlessInTests is the number of findings in tests that usually have no effect there.
 	// The first three tell how many more findings the report would have without the filter.
 	// These counts are printed in the summary only when the report has at
 	// least one finding; clean runs write nothing.
-	Accepted    int
-	Filtered    int
-	Unsure      int
-	Unsupported int
+	Accepted        int
+	Filtered        int
+	Unsure          int
+	Unsupported     int
+	HarmlessInTests int
 }
 
 // WriteText writes findings in a compact, deterministic plain-text format
@@ -366,6 +368,9 @@ func (t *textWriter) summary(findings []Finding) {
 	}
 	if n := t.opts.Unsupported; n > 0 {
 		hidden = append(hidden, fmt.Sprintf("%s without support (--confidence=unsupported)", Plural(n, "finding")))
+	}
+	if n := t.opts.HarmlessInTests; n > 0 {
+		hidden = append(hidden, fmt.Sprintf("%s in tests, usually without an effect there (--confidence=unsupported)", Plural(n, "finding")))
 	}
 	if len(hidden) > 0 {
 		fmt.Fprintf(&t.buf, "not shown: %s\n", strings.Join(hidden, " | "))

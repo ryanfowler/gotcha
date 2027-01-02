@@ -4614,3 +4614,28 @@ A trial version also looked for such variables. It finds a small copy of this bu
 place in moby, in 6 sets of packages, 7 projects of the list above, and parts of etcd, caddy, kubernetes, and VictoriaMetrics. Both are wrong: an
 earlier check excludes the nil value. Without this condition it has findings at many more places. At 8 places that were read, all are wrong, because a
 flag, a limit of a loop, or a rule of the project excludes the nil value. So this stays a gap.
+
+## Findings that have no effect in a test
+
+Decided on 2027-01-02: a run with `--include-tests` hides the findings in `_test.go` files that usually have no practical effect there, also the
+proven ones. They are `unsupported`, and the summary counts them. `--confidence=unsupported`, or the name of the rule in `--enable`, shows them.
+
+- This applies to `resource-leak`, `http-body-leak`, `unchecked-iteration-error`, and `header-after-reply`; see `RuleInfo.HarmlessInTests`. In the
+  section "False findings in test code", 23 findings of these rules were read: 19 are harmless, 4 are false, and none is real.
+- Only the name of the file counts. A helper for tests in a file with a different name keeps its findings.
+- On etcd (server), syncthing, pebble, and consul (agent), the findings in tests go from 80 to 47. No finding in another file changes, and none of
+  another rule. 16 of the 33 hidden findings were read, and all are harmless.
+
+| Rule | Before | After |
+| --- | --- | --- |
+| `header-after-reply` | 16 | 0 |
+| `resource-leak` | 11 | 0 |
+| `http-body-leak` | 6 | 0 |
+| `use-after-error` | 19 | 19 |
+| `test-fatal-in-goroutine` | 13 | 13 |
+| `use-before-error-check` | 7 | 7 |
+| Other rules | 8 | 8 |
+| All | 80 | 47 |
+
+Accepted limit: a test that opens many files in a loop can reach the limit of the system, and a test for leaks can fail because of an open connection.
+gotcha hides these findings too.

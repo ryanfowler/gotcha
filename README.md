@@ -137,8 +137,9 @@ Every finding includes metadata to help you prioritize fixes (shown in `pretty`,
   - `unsupported` — hidden by default; lacks whole-program evidence, only a
     name in your code (such as `pauseSeconds`) suggests the defect, no code
     calls the function, the code is a check for a failure that often cannot occur,
-    or the rule is marked `(if proven)` in the list of
-    rules and the finding has no proof. Use `--confidence=unsupported` to include these.
+    the rule is marked `(if proven)` in the list of
+    rules and the finding has no proof, or the finding is in a test and usually
+    has no effect there (see below). Use `--confidence=unsupported` to include these.
 - **Consequence**: `crash`, `deadlock`, `corruption`, `vulnerability`,
   `wrong-result`, or `leak`.
 - **Exposure**: where the code is reached from (`request-handler`, `background`,
@@ -154,6 +155,13 @@ module path starts with yours.
 Calls in tests count only with `--include-tests`. Thus a default run does not
 report a defect in code that only tests use, such as a helper for tests in an
 `internal` package. Use `--include-tests` to see these findings.
+
+Some defects usually have no practical effect in a test, such as a file that
+stays open until the test program ends. Thus `--include-tests` hides the findings
+of `resource-leak`, `http-body-leak`, `unchecked-iteration-error`, and
+`header-after-reply` in `_test.go` files, also the proven ones. The summary counts
+them. To see them, use `--confidence=unsupported`, or name the rule, for example
+`--enable=locks,races,unsafe,leaks,security,resource-leak`.
 
 If the module has a command, a file that uses a type for tests, such as
 `testing.TB`, is also test code. A default run then shows a finding in this file

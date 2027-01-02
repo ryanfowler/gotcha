@@ -81,7 +81,8 @@ is no support if the code can put the runs in an order, or if a caller can hold 
 `internal/reach/support.go` gives the complete list.
 
 `--confidence=unsupported` also reports the findings that have no support. The JSON output and
-the SARIF output give them the confidence `unsupported`.
+the SARIF output give them the confidence `unsupported`. The findings in `_test.go` files of
+a rule with `RuleInfo.HarmlessInTests` also have this confidence.
 
 In the 15 local corpus projects, support keeps 7 findings, and all 7 are real defects.
 The complete rules give 101 findings there, and 28 are real. Thus support removes all the

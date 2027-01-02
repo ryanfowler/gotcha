@@ -32,6 +32,9 @@ func TestExplain(t *testing.T) {
 	if _, out, _ = clitest.Run(t, "explain", "goroutine-race"); !strings.Contains(out, "gotcha --disable=goroutine-race ./...\n") {
 		t.Errorf("explain goroutine-race:\n%s", out)
 	}
+	if _, out, _ = clitest.Run(t, "explain", "header-after-reply"); !strings.Contains(out, "_test.go") {
+		t.Errorf("explain header-after-reply does not tell about tests:\n%s", out)
+	}
 	if status, _, errOut := clitest.Run(t, "explain", "nope"); status != cli.ExitError || !strings.Contains(errOut, `unknown rule "nope"`) {
 		t.Errorf("explain nope: status = %d, stderr = %q", status, errOut)
 	}

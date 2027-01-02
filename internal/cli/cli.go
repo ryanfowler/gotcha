@@ -220,11 +220,12 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	colorOn := opts.color == tty.ColorAlways || toTerminal && bool(tty.Colors(opts.color, stdout))
 	pretty := report.PrettyOptions{
 		// A file gets colors only if the user demands them.
-		Color:       colorOn,
-		Hyperlinks:  toTerminal && colorOn,
-		Packages:    all.Packages,
-		Elapsed:     time.Since(start),
-		Unsupported: all.Unsupported,
+		Color:           colorOn,
+		Hyperlinks:      toTerminal && colorOn,
+		Packages:        all.Packages,
+		Elapsed:         time.Since(start),
+		Unsupported:     all.Unsupported,
+		HarmlessInTests: all.HarmlessInTests,
 	}
 	findings := all.Findings
 	if baseline != nil {
@@ -296,12 +297,13 @@ func check(ctx context.Context, workDir string, args []string, stdout, stderr io
 	case "text":
 		write = func(w io.Writer) error {
 			return rep.WriteText(w, report.TextOptions{
-				Dir:         dir,
-				NoSource:    pretty.NoSource,
-				Accepted:    pretty.Accepted,
-				Filtered:    pretty.Filtered,
-				Unsure:      pretty.Unsure,
-				Unsupported: pretty.Unsupported,
+				Dir:             dir,
+				NoSource:        pretty.NoSource,
+				Accepted:        pretty.Accepted,
+				Filtered:        pretty.Filtered,
+				Unsure:          pretty.Unsure,
+				Unsupported:     pretty.Unsupported,
+				HarmlessInTests: pretty.HarmlessInTests,
 			})
 		}
 	case "json":
