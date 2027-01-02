@@ -141,9 +141,12 @@ func endSeen(c *inspect.Checker, from, to *ssa.BasicBlock) (seenEnd, bool) {
 		if ctx := inspect.ContextOfDone(st.Chan); ctx != nil {
 			return seenEnd{receive: sel, source: ctx, pos: st.Pos, what: "the end of the context"}, true
 		}
+		if !ignoresSignal(to, sel) {
+			return seenEnd{}, false // before the search in the complete package
+		}
 		name, ch := inspect.ChannelName(st.Chan), inspect.ContextValue(st.Chan)
 		closed := isOnlyClosed(c, ch)
-		return seenEnd{receive: sel, source: ch, pos: st.Pos, what: "the signal of " + name, name: name, signal: true, guessed: !closed}, (closed || isStopSignal(name)) && ignoresSignal(to, sel)
+		return seenEnd{receive: sel, source: ch, pos: st.Pos, what: "the signal of " + name, name: name, signal: true, guessed: !closed}, closed || isStopSignal(name)
 	}
 	f, ok := inspect.FactAfter(from, to)
 	if !ok || f.Y != nil || f.Holds {
