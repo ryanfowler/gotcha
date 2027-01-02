@@ -102,9 +102,13 @@ func (p *Program) runsInInit(fn string) bool {
 // calls of fn that count: a function that only other programs run has callers that no summary shows.
 func (p *Program) runsHere(fn string) bool {
 	if p.running == nil {
-		p.running = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
+		p.running = p.findRunning()
 	}
 	return p.running[fn]
+}
+
+func (p *Program) findRunning() map[string]bool {
+	return p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 }
 
 // functions returns the functions that name other functions and for which keep is true, in a fixed order.

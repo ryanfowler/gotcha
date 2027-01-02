@@ -178,17 +178,29 @@ func (p *Program) uncalled(fn string) bool {
 		return false
 	}
 	if p.public == nil {
-		// If gotcha examines the standard library, the code does not show who names its functions; see use.
-		p.public = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
-			name, ok := strings.CutPrefix(name, outside)
-			pkg := name // the name of a package, or of a function
-			if !p.pkgs[name] {
-				pkg = packageOfFunc(name)
-			}
-			return !ok || !p.importable(name) && !engine.IsStdlibPkg(pkg)
-		}))
+		p.public = p.findPublic()
 	}
 	return !p.public[fn] && !p.executes(fn)
+}
+
+func (p *Program) findPublic() map[string]bool {
+	// If gotcha examines the standard library, the code does not show who names its functions; see use.
+	return p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+		name, ok := strings.CutPrefix(name, outside)
+		pkg := name // the name of a package, or of a function
+		if !p.pkgs[name] {
+			pkg = packageOfFunc(name)
+		}
+		return !ok || !p.importable(name) && !engine.IsStdlibPkg(pkg)
+	}))
+}
+
+func (p *Program) findCalledUnread() map[string]bool {
+	// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
+	return p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+		id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
+		return id == name || !p.Unread.uses(p, id)
+	}))
 }
 
 // executes reports whether a command, an init function, or code that the summaries do not show leads to the function fn.
@@ -197,11 +209,7 @@ func (p *Program) executes(fn string) bool {
 		return true
 	}
 	if p.calledUnread == nil {
-		// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
-		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
-			id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
-			return id == name || !p.Unread.uses(p, id)
-		}))
+		p.calledUnread = p.findCalledUnread()
 	}
 	return p.calledUnread[fn]
 }

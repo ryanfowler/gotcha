@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -922,6 +924,45 @@ func (p *Program) variable(root, path string) variableID {
 	}
 	root, path = p.nearest(root, path)
 	return variableID{p.syms.id(root), p.syms.id(path)}
+}
+
+// Prepare builds the large tables of the program at the same time, and not each one at its first use. The program must have its Unread.
+// A builder reads only what the join made, and writes only its own table. For a small program, this gives no gain.
+func (p *Program) Prepare() {
+	if len(p.calls) < 2000 {
+		return
+	}
+	together(
+		func() { p.schedule = p.newSchedule() },
+		func() { p.privacy = p.newPrivacy() },
+		func() { p.callers = p.findCallers() },
+		func() { p.running = p.findRunning() },
+		func() { p.public = p.findPublic() },
+		func() { p.calledUnread = p.findCalledUnread() },
+	)
+}
+
+// together calls the functions at the same time, and returns after the last one. A panic in one of them becomes a panic of the caller,
+// with the stack of the function: the caller can recover it, but not a panic in a different goroutine.
+func together(functions ...func()) {
+	panics := make([]any, len(functions))
+	var wg sync.WaitGroup
+	for i, f := range functions {
+		wg.Go(func() {
+			defer func() {
+				if v := recover(); v != nil {
+					panics[i] = fmt.Sprintf("%v\n%s", v, debug.Stack())
+				}
+			}()
+			f()
+		})
+	}
+	wg.Wait()
+	for _, v := range panics {
+		if v != nil {
+			panic(v)
+		}
+	}
 }
 
 // Settle decides the claims of the findings. A finding for which the program does not
