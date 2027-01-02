@@ -124,39 +124,42 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	// Read raw .types payloads in parallel, then decode into one shared map in
 	// topological order so every package (including indirect ones) has one identity.
 	rawTypes := make([][]byte, len(ordered))
-	var missing atomic.Bool
+	var invalid, hasMissing atomic.Bool
 	eachParallel(len(ordered), min(r.workers, len(ordered)), func(i int) {
-		if ctx.Err() != nil || missing.Load() {
+		if ctx.Err() != nil || invalid.Load() {
 			return
 		}
 		dep := ordered[i]
 		if dep.factCacheKey == "" || r.cache.hasEdited(dep) {
-			missing.Store(true)
+			invalid.Store(true)
 			return
 		}
-		data, _, ok := r.cache.getTypes(dep.factCacheKey)
-		if !ok {
-			missing.Store(true)
-			return
+		if data, _, ok := r.cache.getTypes(dep.factCacheKey); ok {
+			rawTypes[i] = data
+		} else {
+			hasMissing.Store(true)
 		}
-		rawTypes[i] = data
 	})
 	if ctx.Err() != nil {
 		return nil, false, context.Cause(ctx)
 	}
-	if missing.Load() {
+	if invalid.Load() {
 		return nil, false, nil
 	}
 
 	fset := token.NewFileSet()
 	pkgs := make(map[string]*types.Package, len(ordered)+1)
 	pkgs["unsafe"] = types.Unsafe
-	for i, dep := range ordered {
-		tpkg, err := gcexportdata.Read(bytes.NewReader(rawTypes[i]), fset, pkgs, dep.pkg.PkgPath)
-		rawTypes[i] = nil
-		if err != nil || tpkg == nil {
-			return nil, false, nil
+	if !hasMissing.Load() {
+		for i, dep := range ordered {
+			tpkg, err := gcexportdata.Read(bytes.NewReader(rawTypes[i]), fset, pkgs, dep.pkg.PkgPath)
+			rawTypes[i] = nil
+			if err != nil || tpkg == nil {
+				return nil, false, nil
+			}
 		}
+	} else if !r.loadOrCheckTypes(roots, ordered, rawTypes, fset, pkgs) {
+		return nil, false, nil
 	}
 
 	targets := make([]*pkgNode, 0, len(depByPath))
@@ -166,13 +169,14 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		}
 	}
 	loadedFacts := make([]*pkgFacts, len(targets))
+	var missingFacts atomic.Bool
 	eachParallel(len(targets), min(r.workers, len(targets)), func(i int) {
-		if ctx.Err() != nil || missing.Load() {
+		if ctx.Err() != nil || missingFacts.Load() {
 			return
 		}
 		pf, ok := r.cache.facts(targets[i])
 		if !ok {
-			missing.Store(true)
+			missingFacts.Store(true)
 			return
 		}
 		loadedFacts[i] = pf
@@ -180,7 +184,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	if ctx.Err() != nil {
 		return nil, false, context.Cause(ctx)
 	}
-	if missing.Load() {
+	if missingFacts.Load() {
 		return nil, false, nil
 	}
 	facts := make(map[*pkgNode]importedFacts, len(targets))
@@ -192,4 +196,91 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		facts[dep] = importedFacts{tpkg: tpkg, facts: loadedFacts[i]}
 	}
 	return &loadedImports{fset: fset, pkgs: pkgs, facts: facts, depChanged: depChanged}, true, nil
+}
+
+// loadOrCheckTypes populates pkgs when one or more direct dependencies of roots
+// have no .types file on disk (for example after a content-key cache hit). It
+// stops expanding at the first layer whose .types exist on disk, then loads or
+// type-checks (typesOnly) only the needed packages in topological order so every
+// package keeps a single identity in pkgs.
+func (r *run) loadOrCheckTypes(roots, ordered []*pkgNode, rawTypes [][]byte, fset *token.FileSet, pkgs map[string]*types.Package) bool {
+	rawByNode := make(map[*pkgNode][]byte, len(ordered))
+	needCheck := make(map[*pkgNode]bool)
+	for i, dep := range ordered {
+		if rawTypes[i] != nil {
+			rawByNode[dep] = rawTypes[i]
+		} else {
+			needCheck[dep] = true
+		}
+	}
+	var expand func(d *pkgNode) bool
+	expand = func(d *pkgNode) bool {
+		for _, sub := range d.deps {
+			if sub.pkgErr != nil || sub.factCacheKey == "" || r.cache.hasEdited(sub) {
+				return false
+			}
+			if rawByNode[sub] != nil || needCheck[sub] {
+				continue
+			}
+			if data, _, ok := r.cache.getTypes(sub.factCacheKey); ok {
+				rawByNode[sub] = data
+				continue
+			}
+			needCheck[sub] = true
+			if !expand(sub) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, dep := range ordered {
+		if needCheck[dep] && !expand(dep) {
+			return false
+		}
+	}
+	plan := make([]*pkgNode, 0, len(rawByNode)+len(needCheck))
+	seen := make(map[*pkgNode]bool)
+	var addPlan func(d *pkgNode)
+	addPlan = func(d *pkgNode) {
+		if seen[d] {
+			return
+		}
+		seen[d] = true
+		for _, sub := range d.deps {
+			addPlan(sub)
+		}
+		if rawByNode[d] != nil || needCheck[d] {
+			plan = append(plan, d)
+		}
+	}
+	for _, n := range roots {
+		for _, dep := range n.deps {
+			addPlan(dep)
+		}
+	}
+	subRun := &run{
+		cache:   r.cache,
+		workers: r.workers,
+		fset:    fset,
+		loaded:  &loadedImports{fset: fset, pkgs: pkgs},
+	}
+	for _, d := range plan {
+		if data := rawByNode[d]; data != nil {
+			rawByNode[d] = nil
+			tpkg, err := gcexportdata.Read(bytes.NewReader(data), fset, pkgs, d.pkg.PkgPath)
+			if err != nil || tpkg == nil {
+				return false
+			}
+			continue
+		}
+		if len(d.pkg.CompiledGoFiles) == 0 || pkgs[d.pkg.PkgPath] != nil {
+			return false
+		}
+		checked, err := subRun.check(d, true, false)
+		if err != nil || !checked.current || !r.cache.verifyUnparsed(d.pkg) {
+			return false
+		}
+		pkgs[d.pkg.PkgPath] = compactPackage(checked.types)
+	}
+	return true
 }
