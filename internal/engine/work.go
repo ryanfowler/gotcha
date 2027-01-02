@@ -49,10 +49,7 @@ func LimitWork(pkg *types.Package, units int64) (end func() error) {
 	meters.Store(pkg, m)
 	return func() error {
 		meters.Delete(pkg)
-		if m.prog != nil {
-			meters.Delete(m.prog)
-			quickMeter(m.prog).CompareAndSwap(m, nil)
-		}
+		m.forgetProgram()
 		if fn := m.stoppedIn.Load(); fn != nil {
 			return fmt.Errorf("the analysis needed too much work, and gotcha stopped it in the function %s. "+
 				"This is not an error in your code, but the findings of this package are missing", fn)
@@ -61,10 +58,20 @@ func LimitWork(pkg *types.Package, units int64) (end func() error) {
 	}
 }
 
-// startMeter connects the program of pkg with the limit of LimitWork.
+// forgetProgram ends the connection of m with its program. Without this, the program and all types that it uses stay in memory.
+func (m *meter) forgetProgram() {
+	if m.prog != nil {
+		meters.Delete(m.prog)
+		quickMeter(m.prog).CompareAndSwap(m, nil)
+	}
+}
+
+// startMeter connects the program of pkg with the limit of LimitWork. If pkg has an earlier program, no search uses it any more; see
+// noReturnResult.built.
 func startMeter(prog *ssa.Program, pkg *types.Package) {
 	if m, ok := meters.Load(pkg); ok {
 		m := m.(*meter)
+		m.forgetProgram()
 		m.prog = prog
 		meters.Store(prog, m)
 		quickMeter(prog).Store(m)
