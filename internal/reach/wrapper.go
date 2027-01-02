@@ -261,7 +261,11 @@ func (s *summarizer) leaf(v ssa.Value) bool {
 		if sel == nil || types.IsInterface(v.Type()) {
 			return false
 		}
-		v = s.pkg.Prog.MethodValue(sel)
+		method := s.pkg.Prog.FuncValue(sel.Obj().(*types.Func).Origin()) // a generic type has no method value
+		if method == nil {
+			return false
+		}
+		v = method
 	}
 }
 

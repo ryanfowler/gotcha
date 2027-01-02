@@ -4202,3 +4202,5 @@ different object, path, or package.
 - `lock-order-inversion`: a function that locks `s.A.Mu` and then `s.B.Mu` recorded only the first place, because both have the same type and field.
   The path of the object is now a part of the key. If no order is proven, the finding shows two orders that can have the same objects.
   There is still at most one finding for two locks.
+- A handler with a type parameter, such as `*server[T]`, stopped gotcha with a nil pointer, because SSA has no method value for it. gotcha now
+  examines the declared method.

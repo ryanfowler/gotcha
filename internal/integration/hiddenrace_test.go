@@ -135,6 +135,63 @@ func main() {
 	}
 }
 
+// TestGenericHandler tests a handler with a type parameter, which has no method value.
+func TestGenericHandler(t *testing.T) {
+	t.Parallel()
+	const code = `package main
+
+import (
+	"net/http"
+	"sync"
+)
+
+type base struct{ count int }
+
+func (b *base) inc() { b.count++ }
+
+type server[T any] struct {
+	base
+	v T
+}
+
+func (s *server[T]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	fn := func() { s.inc() }
+	fn()
+}
+
+type promoted struct{ http.Handler }
+
+type outer[T any] struct{ server[T] }
+
+var mu sync.Mutex
+
+func locked(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		h.ServeHTTP(w, r)
+	})
+}
+
+func serve[T any](s *server[T]) { http.ListenAndServe(":8080", HANDLER) }
+
+func main() { serve(&server[int]{}) }
+`
+	for handler, want := range map[string]string{
+		"s":                            report.ConfidenceProven,
+		"locked(s)":                    "",
+		"locked(&outer[T]{*s})":        "",
+		"locked(promoted{Handler: s})": "",
+	} {
+		t.Run(handler, func(t *testing.T) {
+			t.Parallel()
+			if got := confidenceOf(t, report.RuleRequestRace, map[string]string{"main.go": strings.Replace(code, "HANDLER", handler, 1)}); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestPackageWithDot tests that a file of a different build can call a function, whatever the path of the package is.
 func TestPackageWithDot(t *testing.T) {
 	t.Parallel()
