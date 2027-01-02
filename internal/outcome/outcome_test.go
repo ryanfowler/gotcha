@@ -169,16 +169,172 @@ func stopped() {
 	start()
 	stop()
 }
+
+func work()
+
+func limitedImpossible(x *int, flags []bool) {
+	if x == nil {
+		return
+	}
+	start()
+	if flags[0] { work() }
+	if flags[1] { work() }
+	if flags[2] { work() }
+	if flags[3] { work() }
+	if flags[4] { work() }
+	if flags[5] { work() }
+	if flags[6] { work() }
+	if flags[7] { work() }
+	if flags[8] { work() }
+	if flags[9] { work() }
+	if flags[10] { work() }
+	if flags[11] { work() }
+	if x == nil {
+		return
+	}
+}
+
+func loopEmpty(items []int, flags []bool) {
+	start()
+	for _, x := range items {
+		if x > 0 {
+			return
+		}
+	}
+	if flags[0] {
+		return
+	}
+}
+
+func loopStop(items []int) {
+	start()
+	for _, x := range items {
+		if x > 0 {
+			stop()
+		}
+		if x < 0 {
+			return
+		}
+	}
+}
+
+func selectCases(c1, c2 chan int) {
+	start()
+	select {
+	case <-c1:
+		return
+	case <-c2:
+		stop()
+		return
+	default:
+		return
+	}
+}
+
+func gotoCases(a, b bool) {
+	start()
+	if a {
+		goto end1
+	}
+	if b {
+		goto end2
+	}
+	return
+end1:
+	return
+end2:
+	stop()
+	return
+}
+
+func panicCase(a, b bool) {
+	start()
+	if a {
+		panic("boom")
+	}
+	if b {
+		return
+	}
+}
+
+func correlated(a, b bool) {
+	if a {
+		return
+	}
+	start()
+	if a && b {
+		return
+	}
+	if !a && b {
+		return
+	}
+}
+
+func sameBlock() {
+	start()
+}
+
+func mixedAnyAll(cond bool) error {
+	start()
+	if cond {
+		if err := fail(); err != nil {
+			return err
+		}
+		return nil
+	}
+	return nil
+}
+
+func fail() error
 `
 	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src, "p/p.s": ""})
 	want := map[string]struct {
 		n    int
 		sure bool
 	}{
-		"forcedMany":  {n: 3, sure: true},
-		"SingleParam": {n: 1, sure: true},
-		"impossible":  {n: 1, sure: true},
-		"stopped":     {n: 0, sure: false},
+		"forcedMany":        {n: 3, sure: true},
+		"SingleParam":       {n: 1, sure: true},
+		"impossible":        {n: 1, sure: true},
+		"stopped":           {n: 0, sure: false},
+		"limitedImpossible": {n: 1, sure: true},
+	}
+	// Reference implementation (original WayToReturn) to check exact equivalence.
+	wayToReturnRef := func(r *Results, from ssa.Instruction, rets []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (reached []*ssa.Return, open *Open) {
+		for _, ret := range rets {
+			step, found := r.WayPast(from, ret, stop, blocked)
+			if !found {
+				continue
+			}
+			if step == nil {
+				return []*ssa.Return{ret}, nil
+			}
+			if reached = append(reached, ret); open == nil {
+				open = step
+			}
+		}
+		isSure := func(list []*ssa.Return) bool {
+			step, found := r.wayPast(from, func(instr ssa.Instruction) bool {
+				ret, ok := instr.(*ssa.Return)
+				return ok && slices.Contains(list, ret)
+			}, stop, blocked)
+			return found && step == nil
+		}
+		if len(reached) < 2 || !isSure(reached) {
+			return reached[:min(1, len(reached))], open
+		}
+		for _, ret := range slices.Clone(reached) {
+			others := slices.DeleteFunc(slices.Clone(reached), func(other *ssa.Return) bool { return other == ret })
+			if isSure(others) {
+				reached = others
+			}
+		}
+		return reached, nil
+	}
+	sameOpen := func(a, b *Open) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return *a == *b
 	}
 	analyzertest.Run(t, dir, &analysis.Analyzer{
 		Name:     "testwaytoreturn",
@@ -188,10 +344,6 @@ func stopped() {
 			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
 			res := pass.ResultOf[Analyzer].(*Results)
 			for _, fn := range prog.Funcs {
-				w, ok := want[fn.Name()]
-				if !ok {
-					continue
-				}
 				var from ssa.Instruction
 				var rets []*ssa.Return
 				for _, b := range fn.Blocks {
@@ -204,13 +356,30 @@ func stopped() {
 						}
 					}
 				}
+				if from == nil {
+					continue
+				}
 				isStop := func(instr ssa.Instruction) bool {
 					call, ok := instr.(*ssa.Call)
 					return ok && call.Call.StaticCallee() != nil && call.Call.StaticCallee().Name() == "stop"
 				}
-				got, open := res.WayToReturn(from, rets, isStop, nil)
-				if len(got) != w.n || (len(got) > 0 && (open == nil) != w.sure) {
-					t.Errorf("%s: got %d returns (open=%v), want %d (sure=%v)", fn.Name(), len(got), open, w.n, w.sure)
+				for _, blocked := range []func(from, to *ssa.BasicBlock) bool{
+					nil,
+					func(f, to *ssa.BasicBlock) bool { return len(f.Succs) == 2 && to == f.Succs[0] },
+				} {
+					got, gotOpen := res.WayToReturn(from, rets, isStop, blocked)
+					ref, refOpen := wayToReturnRef(res, from, rets, isStop, blocked)
+					if !slices.Equal(got, ref) || !sameOpen(gotOpen, refOpen) {
+						t.Errorf("%s (blocked=%t): got (%d rets, %v), ref (%d rets, %v)",
+							fn.Name(), blocked != nil, len(got), gotOpen, len(ref), refOpen)
+					}
+					if blocked == nil {
+						if w, ok := want[fn.Name()]; ok {
+							if len(got) != w.n || (len(got) > 0 && (gotOpen == nil) != w.sure) {
+								t.Errorf("%s: got %d returns (open=%v), want %d (sure=%v)", fn.Name(), len(got), gotOpen, w.n, w.sure)
+							}
+						}
+					}
 				}
 			}
 			return nil, nil
