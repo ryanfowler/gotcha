@@ -4195,3 +4195,5 @@ different object, path, or package.
 - `lazy-init-race`: a store in one branch counted as a store before each use, if the only use was a call such as `s.start()`. Now each way to a call
   after the construction needs a store. Two branches that both have a store are sufficient. Accepted limit: a call on a way that never has a store
   does not count, because it is often `s.Close()` after an error.
+- `http.ServeTLS(l, nil, cert, key)` has its handler in the second argument. gotcha looked at the last one, and gave a proven race the assumption
+  that a server uses `http.DefaultServeMux`.
