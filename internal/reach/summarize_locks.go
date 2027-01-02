@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -88,13 +89,11 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		taken, after, tests := claim.ObjectAt(acq.Key), s.prog.WaitsBefore(acq.Instr), s.prog.TestsBefore(acq.Instr)
 		toExcl := acq.Mode == facts.LockExclusive
 		var acqGates []lockGate
-		for gID, excl := range allHeld {
-			if gID == toID {
-				continue
+		for _, gID := range slices.Sorted(maps.Keys(allHeld)) {
+			if gID != toID {
+				acqGates = append(acqGates, lockGate{ID: gID, Excl: allHeld[gID]})
 			}
-			acqGates = append(acqGates, lockGate{ID: gID, Excl: excl})
 		}
-		slices.SortFunc(acqGates, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
 		key := acqKey{toID, taken, toExcl}
 		if idx, exists := seenAcq[key]; !exists {
 			seenAcq[key] = len(s.LockAcqs)
@@ -141,13 +140,11 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				continue
 			}
 			var gates []lockGate
-			for gID, excl := range allHeld {
-				if gID == fromID || gID == toID {
-					continue
+			for _, gate := range acqGates {
+				if gate.ID != fromID {
+					gates = append(gates, gate)
 				}
-				gates = append(gates, lockGate{ID: gID, Excl: excl})
 			}
-			slices.SortFunc(gates, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
 			from := claim.ObjectAt(k)
 			s.LockOrders = append(s.LockOrders, lockEdge{
 				From:     fromID,
