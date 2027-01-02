@@ -31,8 +31,9 @@ type lockOrder struct {
 	fromKey, toKey   engine.LockKey
 	fromMode, toMode facts.LockMode
 	paramIdx         int // >= 0 when both locks are fields of the same parameter; -1 otherwise
-	// gates holds the other locks that are possibly held at the same time. Two
-	// orders with a common gate cannot run at the same time.
+	// gates holds the locks that are possibly held at the same time. Two orders
+	// with a common gate cannot run at the same time. All orders of one place
+	// share the map, so it also has from and to, which are no gates; see hasGate.
 	gates map[string]facts.LockMode
 	fn    *ssa.Function
 	instr ssa.Instruction
@@ -225,7 +226,7 @@ type blocking struct {
 }
 
 // lockOrders returns the places of the package that get a lock while they hold
-// another one.
+// another one. outer gives the locks that the callers hold.
 func lockOrders(taken []blocking, outer *callerGates) []*lockOrder {
 	var out []*lockOrder
 	for _, b := range taken {
@@ -480,6 +481,7 @@ func (g callerGates) common(fn *ssa.Function) (map[string]facts.LockMode, bool) 
 	return common, common != nil || len(g.sched.callers[fn]) == 0
 }
 
+// hasGate reports whether a lock that is held with the given mode excludes o, because it is a gate of o.
 func hasGate(o *lockOrder, id string, mode facts.LockMode) bool {
 	if id == o.from.id || id == o.to.id {
 		return false
@@ -488,6 +490,7 @@ func hasGate(o *lockOrder, id string, mode facts.LockMode) bool {
 	return ok && (m == facts.LockExclusive || mode == facts.LockExclusive)
 }
 
+// sharesGate reports whether a and b have a common gate.
 func sharesGate(a, b *lockOrder) bool {
 	if len(a.gates) > len(b.gates) {
 		a, b = b, a
