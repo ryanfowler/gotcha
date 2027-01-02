@@ -4165,6 +4165,10 @@ each analysis, or a real bug with a finding that was too low or missing.
 - What a caller knows is not true if the field can change before the second test. This was not examined, and gave wrong proofs. A change is now also a
   store to the complete struct, a store through a pointer to the field, a decoder such as `json.Unmarshal`, and a new object in the pointer that leads
   to the field. This also removes wrong proofs in one function.
+- A review found more such changes: a function of `sync/atomic`, `reflect`, and a pointer to the field that comes from a result, a map, or a channel.
+  Each use of the address of a field now counts, except a load, a store to it, and the selection of a part. A deferred call runs at the end, so each
+  change after the `defer` statement is before it.
+- Accepted limit: gotcha does not follow the argument through a generic function, as in `func helper[T *box](b T) { open(b) }`. Such a finding is `likely`.
 - Accepted limit: code that makes a different object of the type also counts as a change, because gotcha knows a field only by its name there. And for
   `if a.on { open(b) }`, a leak that needs `b.on` is `likely`, also if it is real.
 - Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
