@@ -182,23 +182,85 @@ func (a *pkgAnalysis) neverNil(g *ssa.Global) bool {
 	if g.Pkg != a.prog.SSA.Pkg {
 		return false
 	}
-	start := g.Pkg.Func("init")
-	set := false
-	changes := func(fn *ssa.Function) bool {
-		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			if load, ok := instr.(*ssa.UnOp); ok && load.X == g {
-				return false
-			}
-			if store, ok := instr.(*ssa.Store); ok && store.Addr == g && store.Val != g && fn == start {
-				_, made := store.Val.(*ssa.MakeInterface)
-				again := set
-				set = made || engine.NeverNil(store.Val, store)
-				return again || !set
-			}
-			return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == g })
-		})
+	if a.neverNilGlobals == nil {
+		a.neverNilGlobals = a.findNeverNilGlobals()
 	}
-	return start != nil && !changes(start) && set && !slices.ContainsFunc(a.prog.Funcs, func(fn *ssa.Function) bool { return fn != start && changes(fn) })
+	return a.neverNilGlobals[g]
+}
+
+// findNeverNilGlobals scans the package once and returns the package variables that init gives a non-nil value and no other instruction can change.
+func (a *pkgAnalysis) findNeverNilGlobals() map[*ssa.Global]bool {
+	start := a.prog.SSA.Pkg.Func("init")
+	if start == nil {
+		return map[*ssa.Global]bool{}
+	}
+	candidates := make(map[*ssa.Global]*ssa.Store)
+	bad := make(map[*ssa.Global]bool)
+	disqualify := func(g *ssa.Global) {
+		bad[g] = true
+		delete(candidates, g)
+	}
+	var buf [10]*ssa.Value
+	for _, b := range start.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.UnOp); ok {
+				continue
+			}
+			if store, ok := instr.(*ssa.Store); ok {
+				if g, ok := store.Addr.(*ssa.Global); ok && g.Pkg == a.prog.SSA.Pkg && store.Val != g {
+					if !bad[g] {
+						if candidates[g] != nil {
+							disqualify(g)
+						} else {
+							candidates[g] = store
+						}
+					}
+					if v, ok := store.Val.(*ssa.Global); ok && v.Pkg == a.prog.SSA.Pkg {
+						disqualify(v)
+					}
+					continue
+				}
+			}
+			for _, op := range instr.Operands(buf[:0]) {
+				if g, ok := (*op).(*ssa.Global); ok && g.Pkg == a.prog.SSA.Pkg {
+					disqualify(g)
+				}
+			}
+		}
+	}
+	for g, store := range candidates {
+		if _, made := store.Val.(*ssa.MakeInterface); !made && !engine.NeverNil(store.Val, store) {
+			delete(candidates, g)
+		}
+	}
+	if len(candidates) == 0 {
+		return map[*ssa.Global]bool{}
+	}
+	for _, fn := range a.prog.Funcs {
+		if fn == start {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				if _, ok := instr.(*ssa.UnOp); ok {
+					continue
+				}
+				for _, op := range instr.Operands(buf[:0]) {
+					if g, ok := (*op).(*ssa.Global); ok {
+						delete(candidates, g)
+					}
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			return map[*ssa.Global]bool{}
+		}
+	}
+	res := make(map[*ssa.Global]bool, len(candidates))
+	for g := range candidates {
+		res[g] = true
+	}
+	return res
 }
 
 // isDirect reports whether k is a lock in a package variable, with no pointer between them; see facts.LockSummary.
