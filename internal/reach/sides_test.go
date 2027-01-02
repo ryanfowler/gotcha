@@ -110,7 +110,7 @@ func Set()                                    { Default.set() }
 			}
 			meet, doubt := false, true
 			p := Join(summaries)
-			for m := range p.meetings(claim.Place{Func: "(*lib.Store).get"}, claim.Place{Func: "(*lib.Store).set"}) {
+			for m := range p.meetings(claim.Access{Place: claim.Place{Func: "(*lib.Store).get"}}, claim.Access{Place: claim.Place{Func: "(*lib.Store).set"}}) {
 				_, needs := p.startsBoth(m.a, m.b)
 				meet, doubt = true, doubt && needs != ""
 			}

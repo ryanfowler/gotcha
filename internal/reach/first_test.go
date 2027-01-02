@@ -67,7 +67,7 @@ func (s *server) serve(http.ResponseWriter, *http.Request) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := Join([]*Summary{analyzeSummary(t, map[string]string{"main/main.go": code + tc.code}, "main")})
-			at := claim.Place{Func: "(*main.server).change"}
+			at := claim.Access{Place: claim.Place{Func: "(*main.server).change"}}
 			meet := false
 			for range p.meetings(at, at) {
 				meet = true

@@ -2,6 +2,7 @@ package reach
 
 import (
 	"cmp"
+	"fmt"
 	"iter"
 	"math"
 	"slices"
@@ -51,7 +52,7 @@ func (p *Program) meet(c *claim.Claim) overlap {
 	var best overlap
 	least := math.MaxInt
 	for _, change := range c.Changes {
-		for m := range p.meetings(c.Use.Place, change.Place) {
+		for m := range p.meetings(c.Use, change) {
 			if c.Deadlock() && !p.sameLocks(m, c.Use, change) {
 				continue
 			}
@@ -95,7 +96,7 @@ func (p *Program) shown(m meeting, use, change claim.Access) claim.Shown {
 	}
 	turn := p.turns[use.Func] || p.turns[change.Func]
 	// The field tells which of the two the program does, such as a mode.
-	otherwise := p.testsOf(m.a.from, use).Differ(p.testsOf(m.b.from, change))
+	otherwise := m.a.tests.With(use.Tests).Differ(m.b.tests.With(change.Tests))
 	return claim.Shown{
 		claim.SameElement:  !element,
 		claim.SameInstance: same,
@@ -123,18 +124,6 @@ func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 	return out
 }
 
-// testsOf returns the results of tests that a run needs to make the access.
-func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
-	tests := access.Tests
-	for {
-		tests = tests.With(from.tests)
-		if from.caller == 0 {
-			return tests
-		}
-		from = p.shared[from.caller][from.from]
-	}
-}
-
 // ask notes the assumption about the access, and those about all the calls that lead to its function; see questions. The program keeps
 // only one run for each object of a function, but a different run possibly needs no assumption.
 func (p *Program) ask(a askedAccess) {
@@ -146,10 +135,8 @@ func (p *Program) ask(a askedAccess) {
 			continue
 		}
 		p.questions.leading[fn] = true
-		for _, e := range p.entries {
-			if e.Func == fn {
-				p.questions.asked[e.Doubt] = true
-			}
+		for _, e := range p.runners().entries[fn] {
+			p.questions.asked[e.Doubt] = true
 		}
 		for _, c := range p.callsTo(fn) {
 			if len(p.sharedBy(c.Caller)) > 0 {
@@ -181,7 +168,16 @@ type meeting struct{ a, b arrival }
 // arrival is a run that comes to a place with an object that other runs share.
 type arrival struct {
 	object
-	from origin
+	from  origin
+	tests engine.FieldTests // the results of tests that the run needs to come to the function
+	kind  int               // the index of the first arrival at the place that has the same kind
+}
+
+// kind has the properties of an arrival that decide how it meets others. Two arrivals of one kind can still have different names of the
+// handler and of the doubt; see pairs. The symbols of ways and tests stand for their contents.
+type kind struct {
+	object      object // without start and base
+	ways, tests symID
 }
 
 // object is an object that requests share, and how a run gets it.
@@ -229,23 +225,80 @@ func (p *Program) sameLocks(m meeting, use, change claim.Access) bool {
 	return useRoot == changeRoot && usePath == changePath
 }
 
-// meetings returns the runs that can be at the places a and b at the same time, with one
+// meetings returns the runs that can make the accesses a and b at the same time, with one
 // object. It does not look at the locks and guards of the runs. Their order is fixed, and
-// a run without a lock comes before the same run with a lock.
-func (p *Program) meetings(a, b claim.Place) iter.Seq[meeting] {
+// a run without a lock comes before the same run with a lock. See pairs.
+func (p *Program) meetings(a, b claim.Access) iter.Seq[meeting] {
+	return p.pairs(a, b, p.arrivals(a.Place), p.arrivals(b.Place))
+}
+
+// pairs returns the meetings of some of the arrivals at the accesses a and b. Many handlers can lead to one access. Thus, pairs leaves out a
+// meeting if an earlier one is equal in all that shown and doubts examine. If there are questions, each doubt is in at least one meeting.
+func (p *Program) pairs(a, b claim.Access, ones, others []arrival) iter.Seq[meeting] {
 	return func(yield func(meeting) bool) {
-		others := p.arrivals(b)
-		if len(others) == 0 {
+		if len(ones) == 0 || len(others) == 0 {
 			return
 		}
-		for _, x := range p.arrivals(a) {
-			for _, y := range others {
-				if x.sameObject(y) && p.together(x, y) && !yield(meeting{x, y}) {
+		const unknown, apart, meets = 0, 1, 2
+		var known [4 * maxObjects * maxObjects]byte
+		aGroups, bGroups := p.groups(a, b, ones), p.groups(a, b, others)
+		told := make(map[symID]bool) // the doubts in the meetings
+		for i, x := range ones {
+			for j, y := range others {
+				if !x.sameObject(y) {
+					continue
+				}
+				pair := 4 * (aGroups[i]*maxObjects + bGroups[j])
+				if x.from.handler == y.from.handler {
+					pair++
+				}
+				if x.from.doubt == y.from.doubt {
+					pair += 2
+				}
+				if known[pair] == unknown {
+					known[pair] = apart
+					if p.together(x, y) {
+						known[pair] = meets
+					}
+				} else if p.questions == nil || told[x.from.doubt] && told[y.from.doubt] {
+					continue
+				}
+				if known[pair] == apart {
+					continue
+				}
+				told[x.from.doubt], told[y.from.doubt] = true, true
+				if !yield(meeting{x, y}) {
 					return
 				}
 			}
 		}
 	}
+}
+
+// groups returns the number of a group for each arrival. The arrivals of a group have the same kind. Their doubts can be different, but not
+// if one is the doubt of an access: a finding has each doubt only one time.
+func (p *Program) groups(a, b claim.Access, arrivals []arrival) []int {
+	out := make([]int, len(arrivals))
+	aDoubt, bDoubt := p.syms.id(a.Doubt), p.syms.id(b.Doubt)
+	var first [3 * maxObjects]int // the number of a group plus 1
+	for i, x := range arrivals {
+		out[i] = i
+		if a.Also != nil {
+			continue // the kind does not tell the object of the second lock
+		}
+		k := 3 * x.kind
+		switch x.from.doubt {
+		case aDoubt:
+			k++
+		case bDoubt:
+			k += 2
+		}
+		if first[k] == 0 {
+			first[k] = i + 1
+		}
+		out[i] = first[k] - 1
+	}
+	return out
 }
 
 // together reports whether two runs can be at the same time.
@@ -271,7 +324,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 	if len(bindings) == 0 {
 		return nil
 	}
-	byObject := make(map[object]origin)
+	var out []arrival
 	for b, from := range bindings {
 		o := object{of: b.of, held: b.held, after: b.after, gated: b.gated, loop: b.loop, again: b.again, single: b.single, first: b.first, assumed: b.assumed, doubtful: b.doubtful}
 		var root, path string
@@ -286,16 +339,7 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			continue
 		}
 		o.root, o.path = p.syms.id(root), p.syms.id(path)
-		order := func(from origin) string {
-			return p.syms.str(from.handler) + p.syms.str(from.caller) + p.syms.str(from.doubt)
-		}
-		if prev, ok := byObject[o]; !ok || order(from) < order(prev) {
-			byObject[o] = from
-		}
-	}
-	out := make([]arrival, 0, len(byObject))
-	for o, from := range byObject {
-		out = append(out, arrival{o, from})
+		out = append(out, arrival{object: o, from: from, tests: p.testsTo(from)})
 	}
 	slices.SortFunc(out, func(a, b arrival) int {
 		return cmp.Or(
@@ -318,7 +362,33 @@ func (p *Program) findArrivals(at claim.Place) []arrival {
 			cmp.Compare(p.syms.str(a.base), p.syms.str(b.base)),
 		)
 	})
+	first := make(map[kind]int)
+	for i, a := range out {
+		k := kind{object: a.object, ways: p.waysTo(startOf(a)).id, tests: p.syms.id(fmt.Sprintf("%q", a.tests))}
+		k.object.start, k.object.base = 0, 0
+		if a.first == (variableID{}) && p.oneInstance(p.syms.str(a.root)) {
+			k.object.of = 0 // it decides nothing; see sameInstance
+		}
+		if _, ok := first[k]; !ok {
+			first[k] = i
+		}
+		out[i].kind = first[k]
+	}
 	return out
+}
+
+// testsTo returns the results of tests that a run needs to come to the function that gets an object from the origin.
+func (p *Program) testsTo(from origin) engine.FieldTests {
+	if from.caller == 0 {
+		return from.tests
+	}
+	at := reached{from.caller, from.from}
+	known, ok := p.testsAt[at]
+	if !ok {
+		known = p.testsTo(p.shared[at.fn][at.binding])
+		p.testsAt[at] = known
+	}
+	return from.tests.With(known)
 }
 
 func falseFirst(a, b bool) int {

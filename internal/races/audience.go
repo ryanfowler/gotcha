@@ -3,6 +3,7 @@ package races
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -413,23 +414,8 @@ func (c *checker) newAudience(s *summary, speaker spawn) *audience {
 		return nil
 	}
 	conf := c.confinedIn(s.fn)
-	// Each function that gets an object must run in the function of s or
-	// in one of its goroutines. Other code that runs it is not known.
-	known := c.calls(s.fn)
-	for fn := range conf.holders {
-		if known[fn] {
-			continue
-		}
-		if !slices.ContainsFunc(s.spawns, func(g spawn) bool { return g.body != nil && c.runs(g)[fn] }) {
-			return nil
-		}
-	}
-	// Each goroutine that gets an object must be one of the goroutines of
-	// s. The summary leaves out a goroutine that is not certain to start.
-	for site, fn := range conf.starts {
-		if !slices.ContainsFunc(s.spawns, func(g spawn) bool { return g.body == fn && g.pos == site.Pos() }) {
-			return nil
-		}
+	if !c.followed(s, conf) {
+		return nil
 	}
 	a := &audience{conf: conf, objects: make(map[ssa.Value]bool)}
 	if !a.addSignals(c, speaker) {
@@ -449,6 +435,41 @@ func (c *checker) newAudience(s *summary, speaker spawn) *audience {
 		}
 	}
 	return a
+}
+
+// followed reports whether the summary s has all the code that gets an object of conf, which is of the function of s. The checker keeps the
+// result: it is the same for each speaker of s.
+func (c *checker) followed(s *summary, conf *confined) bool {
+	if known, ok := c.allFollowed[s]; ok {
+		return known
+	}
+	type start struct {
+		body *ssa.Function
+		pos  token.Pos
+	}
+	runs, starts := maps.Clone(c.calls(s.fn)), make(map[start]bool)
+	for _, g := range s.spawns {
+		if g.body != nil {
+			maps.Copy(runs, c.runs(g))
+			starts[start{g.body, g.pos}] = true
+		}
+	}
+	all := true
+	// Each function that gets an object must run in the function of s or
+	// in one of its goroutines. Other code that runs it is not known.
+	for fn := range conf.holders {
+		all = all && runs[fn]
+	}
+	// Each goroutine that gets an object must be one of the goroutines of
+	// s. The summary leaves out a goroutine that is not certain to start.
+	for site, fn := range conf.starts {
+		all = all && starts[start{fn, site.Pos()}]
+	}
+	if c.allFollowed == nil {
+		c.allFollowed = make(map[*summary]bool)
+	}
+	c.allFollowed[s] = all
+	return all
 }
 
 // waitsForIdle reports whether code of the package can wait until other

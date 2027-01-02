@@ -62,31 +62,18 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 	if _, ok := instr.(*ssa.Defer); !ok || found == Waits {
 		return found
 	}
-	after := After(instr)
-	var ends []ssa.Instruction
-	var later []*ssa.Defer
-	for _, b := range instr.Parent().Blocks {
-		for _, other := range b.Instrs {
-			switch x := other.(type) {
-			case *ssa.RunDefers:
-				if after(x) && !onOtherSide(instr, x) {
-					ends = append(ends, x)
-				}
-			case *ssa.Defer:
-				if after(x) {
-					later = append(later, x)
-				}
-			}
+	fn, after := p.waitsOf(instr.Parent()), After(instr)
+	atEnd, returns := Waits, false
+	for _, end := range fn.ends {
+		if !after(end) || onOtherSide(instr, end) {
+			continue
 		}
-	}
-	atEnd := Waits
-	for _, end := range ends {
 		here, beforeEnd := before(end), Before(end)
-		for _, x := range later {
+		for _, x := range fn.defers {
 			if here == Waits {
 				break
 			}
-			if !beforeEnd(x) {
+			if !after(x) || !beforeEnd(x) {
 				continue
 			}
 			kind := call(x)
@@ -95,12 +82,15 @@ func (p *Program) BeforeRun(instr ssa.Instruction, before func(ssa.Instruction) 
 			}
 			here = max(here, kind)
 		}
-		atEnd = min(atEnd, here)
+		if here <= found { // the other ends cannot change the result
+			return found
+		}
+		atEnd, returns = min(atEnd, here), true
 	}
-	if len(ends) == 0 { // the function ends only with a panic
+	if !returns { // the function ends only with a panic
 		return found
 	}
-	return max(found, atEnd)
+	return atEnd
 }
 
 // WaitsAfter reports whether the function of start can wait from start on, and before its caller continues after ret. A deferred call
@@ -114,9 +104,8 @@ func (p *Program) WaitsAfter(start ssa.Instruction, ret *ssa.Return) bool {
 	}
 	known := p.waitsOf(ret.Parent())
 	return slices.ContainsFunc(known.waits, func(w wait) bool { return between(w.at) }) || slices.ContainsFunc(known.turns, between) ||
-		AnyInstr(ret.Parent(), func(instr ssa.Instruction) bool {
-			deferred, ok := instr.(*ssa.Defer)
-			return ok && MayPrecede(deferred, ret, nil) && p.callWait(deferred, 0) != NoWait
+		slices.ContainsFunc(known.defers, func(deferred *ssa.Defer) bool {
+			return MayPrecede(deferred, ret, nil) && p.callWait(deferred, 0) != NoWait
 		})
 }
 
@@ -156,9 +145,11 @@ func (p *Program) waitsBefore(instr ssa.Instruction) Wait {
 // functionWaits holds the instructions of a function that can wait, and all its
 // operations on channels.
 type functionWaits struct {
-	waits []wait
-	turns []ssa.Instruction // see TurnBefore
-	ops   []channelOp
+	waits  []wait
+	turns  []ssa.Instruction // see TurnBefore
+	ops    []channelOp
+	defers []*ssa.Defer
+	ends   []*ssa.RunDefers // where the deferred calls run
 }
 
 type wait struct {
@@ -192,6 +183,12 @@ func (p *Program) waitsOf(fn *ssa.Function) *functionWaits {
 			}
 			if call, ok := instr.(*ssa.Call); ok && p.HiddenWait(call) || p.waitsForOthers(instr) {
 				out.turns = append(out.turns, instr)
+			}
+			switch x := instr.(type) {
+			case *ssa.Defer:
+				out.defers = append(out.defers, x)
+			case *ssa.RunDefers:
+				out.ends = append(out.ends, x)
 			}
 			switch x := instr.(type) {
 			case *ssa.UnOp:

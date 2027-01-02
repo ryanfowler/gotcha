@@ -575,10 +575,10 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 	}
 	if birth == nil {
 		ab, bb := a.Block(), b.Block()
-		if ab == bb && slices.Index(ab.Instrs, a) < slices.Index(ab.Instrs, b) {
+		if ab == bb && isEarlier(a, b) {
 			return true
 		}
-		return BlockReaches(ab, func(blk *ssa.BasicBlock) bool { return blk == bb })
+		return leadsTo(ab, bb)
 	}
 	return Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
 }
@@ -618,38 +618,30 @@ func BlockReaches(from *ssa.BasicBlock, found func(*ssa.BasicBlock) bool) bool {
 // After returns the function that gives MayPrecede(a, b, nil) for each instruction b. It walks the blocks at most one time, so it is for
 // many instructions b.
 func After(a ssa.Instruction) func(b ssa.Instruction) bool {
-	return onPaths(a, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Succs }, func(at, b int) bool { return at < b })
+	return onPaths(a, false)
 }
 
 // Before returns the function that gives MayPrecede(a, b, nil) for each instruction a; see After.
 func Before(b ssa.Instruction) func(a ssa.Instruction) bool {
-	return onPaths(b, func(b *ssa.BasicBlock) []*ssa.BasicBlock { return b.Preds }, func(at, a int) bool { return a < at })
+	return onPaths(b, true)
 }
 
-// onPaths returns the function that reports whether a path from the instruction from has an other instruction. next gives the blocks after
-// a block on such a path. inOrder compares the indexes of two instructions of one block.
-func onPaths(from ssa.Instruction, next func(*ssa.BasicBlock) []*ssa.BasicBlock, inOrder func(from, other int) bool) func(ssa.Instruction) bool {
-	var seen []bool // by the index of the block; nil before the first use
+// onPaths returns the function that reports whether a path from the instruction from leads to an other instruction, or from the other
+// instruction to from if backward is true.
+func onPaths(from ssa.Instruction, backward bool) func(ssa.Instruction) bool {
+	var reached blockSet // nil before the first use
 	return func(other ssa.Instruction) bool {
 		b := from.Block()
 		if other == from {
 			return false
 		}
-		if other.Block() == b && inOrder(slices.Index(b.Instrs, from), slices.Index(b.Instrs, other)) {
+		if other.Block() == b && backward == isEarlier(other, from) {
 			return true
 		}
-		if seen == nil {
-			seen = make([]bool, len(b.Parent().Blocks))
-			for work := slices.Clone(next(b)); len(work) > 0; {
-				b := work[len(work)-1]
-				work = work[:len(work)-1]
-				if !seen[b.Index] {
-					seen[b.Index] = true
-					work = append(work, next(b)...)
-				}
-			}
+		if reached == nil {
+			reached = blocksFrom(b, backward)
 		}
-		return seen[other.Block().Index]
+		return reached.has(other.Block())
 	}
 }
 
