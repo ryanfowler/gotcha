@@ -575,7 +575,7 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 	}
 	if birth == nil {
 		ab, bb := a.Block(), b.Block()
-		if ab == bb && slices.Index(ab.Instrs, a) < slices.Index(ab.Instrs, b) {
+		if ab == bb && isEarlier(a, b) {
 			return true
 		}
 		return leadsTo(ab, bb)
@@ -635,7 +635,7 @@ func onPaths(from ssa.Instruction, backward bool) func(ssa.Instruction) bool {
 		if other == from {
 			return false
 		}
-		if other.Block() == b && backward == (slices.Index(b.Instrs, other) < slices.Index(b.Instrs, from)) {
+		if other.Block() == b && backward == isEarlier(other, from) {
 			return true
 		}
 		if reached == nil {

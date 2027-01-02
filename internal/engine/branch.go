@@ -54,10 +54,19 @@ func Declared(fn *ssa.Function) *ssa.Function {
 // first. Both belong to one function.
 func Dominates(a, b ssa.Instruction) bool {
 	if a.Block() == b.Block() {
-		instrs := a.Block().Instrs
-		return slices.Index(instrs, a) < slices.Index(instrs, b)
+		return isEarlier(a, b)
 	}
 	return a.Block().Dominates(b.Block())
+}
+
+// isEarlier reports whether a comes before b in the block of both.
+func isEarlier(a, b ssa.Instruction) bool {
+	for _, instr := range a.Block().Instrs {
+		if instr == a || instr == b {
+			return instr == a && a != b
+		}
+	}
+	return false
 }
 
 // DominatesAll reports whether instr dominates every instruction in ends.
