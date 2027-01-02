@@ -3543,6 +3543,9 @@ Known gaps:
   possibly stops because of the error
 - a helper in a variable that the code changes, or in a field
 - a type that ends the run, in a package that the package does not import directly
+- the package `assert` of `gotest.tools`, whose helpers use a type switch on the parameter and a local variable for the result. A prototype for both forms
+  needed 220 lines. In moby, the only project of the sample with many such calls, no wrong finding disappeared, 7 correct ones of low value appeared in
+  tests, and `docker_cli_cp_test.go:424` got its proof again. Each form alone changed nothing in the largest set, so the prototype was rejected
 
 ## Values that a run does not have
 
