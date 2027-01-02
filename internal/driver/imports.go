@@ -6,21 +6,53 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"maps"
-	"slices"
 	"sync/atomic"
 
 	"golang.org/x/tools/go/gcexportdata"
 )
 
 // loadedImports holds the shared types and facts loaded from the disk cache
-// for one round of decide. It loads only the direct imports' .types (which
-// carry transitive API types) and the .facts of packages referenced by them.
+// for one round of decide. It loads only the .types of the direct imports, which
+// also have the types of the indirect ones that they use, but the .facts of all
+// dependencies: an analyzer can ask for the package facts of each one.
 type loadedImports struct {
 	fset       *token.FileSet
 	pkgs       map[string]*types.Package
-	imported   map[*types.Package]*pkgFacts
+	facts      map[*pkgNode]importedFacts
 	depChanged map[*pkgNode]bool
+}
+
+// importedFacts has the facts of a dependency. A dependency that no loaded type
+// uses has a package without declarations.
+type importedFacts struct {
+	tpkg  *types.Package
+	facts *pkgFacts
+}
+
+// dependencies returns the facts of the dependencies of n, and the paths of the
+// dependencies with a defect, which have no facts. The round can have facts of
+// other packages, which n must not see.
+func (l *loadedImports) dependencies(n *pkgNode) (imported map[*types.Package]*pkgFacts, without []string) {
+	imported = make(map[*types.Package]*pkgFacts)
+	seen := make(map[*pkgNode]bool)
+	var add func(from *pkgNode)
+	add = func(from *pkgNode) {
+		for _, dep := range from.deps {
+			if seen[dep] {
+				continue
+			}
+			seen[dep] = true
+			if dep.defect != nil {
+				without = append(without, dep.pkg.PkgPath)
+			}
+			if f := l.facts[dep]; f.facts != nil {
+				imported[f.tpkg] = f.facts
+			}
+			add(dep)
+		}
+	}
+	add(n)
+	return imported, without
 }
 
 func (l *loadedImports) importer(n *pkgNode) types.Importer {
@@ -127,28 +159,18 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		}
 	}
 
-	// Load .facts in parallel only for packages referenced in pkgs.
-	type factTarget struct {
-		dep  *pkgNode
-		tpkg *types.Package
-	}
-	targets := make([]factTarget, 0, len(pkgs))
-	for _, path := range slices.Sorted(maps.Keys(pkgs)) {
-		if path == "unsafe" {
-			continue
+	targets := make([]*pkgNode, 0, len(depByPath))
+	for path, dep := range depByPath {
+		if path != "unsafe" && dep.defect == nil {
+			targets = append(targets, dep)
 		}
-		dep := depByPath[path]
-		if dep == nil || dep.defect != nil {
-			continue
-		}
-		targets = append(targets, factTarget{dep: dep, tpkg: pkgs[path]})
 	}
 	loadedFacts := make([]*pkgFacts, len(targets))
 	eachParallel(len(targets), min(r.workers, len(targets)), func(i int) {
 		if ctx.Err() != nil || missing.Load() {
 			return
 		}
-		pf, ok := r.cache.facts(targets[i].dep)
+		pf, ok := r.cache.facts(targets[i])
 		if !ok {
 			missing.Store(true)
 			return
@@ -161,9 +183,13 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	if missing.Load() {
 		return nil, false, nil
 	}
-	imported := make(map[*types.Package]*pkgFacts, len(targets))
-	for i, t := range targets {
-		imported[t.tpkg] = loadedFacts[i]
+	facts := make(map[*pkgNode]importedFacts, len(targets))
+	for i, dep := range targets {
+		tpkg := pkgs[dep.pkg.PkgPath]
+		if tpkg == nil {
+			tpkg = types.NewPackage(dep.pkg.PkgPath, dep.pkg.Name)
+		}
+		facts[dep] = importedFacts{tpkg: tpkg, facts: loadedFacts[i]}
 	}
-	return &loadedImports{fset: fset, pkgs: pkgs, imported: imported, depChanged: depChanged}, true, nil
+	return &loadedImports{fset: fset, pkgs: pkgs, facts: facts, depChanged: depChanged}, true, nil
 }

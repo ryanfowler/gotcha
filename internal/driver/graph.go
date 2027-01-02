@@ -460,7 +460,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 
 	var imported map[*types.Package]*pkgFacts
 	if r.loaded != nil {
-		imported = r.loaded.imported
+		imported, n.without = r.loaded.dependencies(n)
 	} else {
 		imported = make(map[*types.Package]*pkgFacts, len(n.transDeps))
 		n.without = nil

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
 	"github.com/ryanfowler/gotcha/internal/locks"
 	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -1205,5 +1207,83 @@ func Start() {
 	r := &run{workers: 2}
 	if _, ok, err := r.loadImports(t.Context(), []*pkgNode{r1, r2}); ok || err != nil {
 		t.Fatalf("loadImports with colliding variants = (ok=%v, err=%v), want (false, nil)", ok, err)
+	}
+}
+
+// A round of decide must give each root the facts that the usual way gives it: also those of an indirect dependency that no type of a
+// direct import uses, and not those of packages that only another root imports.
+func TestLoadImportsFacts(t *testing.T) {
+	testModule(t, map[string]string{
+		"lib/leaf/leaf.go": "package leaf\n\ntype Job interface{ Run() }\n\nvar Jobs []Job\n",
+		// The package runs the methods of another package, which only its package fact tells.
+		"lib/hub/hub.go": "package hub\n\nimport \"example.com/m/lib/leaf\"\n\nfunc Start() {\n\tfor _, j := range leaf.Jobs {\n\t\tgo j.Run()\n\t}\n}\n",
+		"mid/mid.go":     "package mid\n\nimport \"example.com/m/lib/hub\"\n\nfunc Start() { hub.Start() }\n",
+		"other/other.go": "package other\n\nimport \"os\"\n\nfunc Exit() { os.Exit(1) }\n",
+		"r1/r1.go":       "package r1\n\nimport \"example.com/m/mid\"\n\nfunc Start() { mid.Start() }\n",
+		"r2/r2.go":       "package r2\n\nimport \"example.com/m/other\"\n\nfunc Start() { other.Exit() }\n",
+	})
+	s := testSuite(t, report.RuleRequestRace)
+	l, err := load(t.Context(), ".", []string{"./..."}, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := analyze(t.Context(), s, l.good, openCache(t.TempDir(), s, "", time.Now()), Options{Jobs: 4, Progress: noProgress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := make(map[string]*pkgNode)
+	for _, n := range r.all {
+		nodes[strings.TrimPrefix(n.pkg.PkgPath, "example.com/m/")] = n
+	}
+	roots := []*pkgNode{nodes["r1"], nodes["r2"]}
+	loaded, ok, err := r.loadImports(t.Context(), roots)
+	if !ok || err != nil {
+		t.Fatalf("loadImports = (ok=%v, err=%v), want (true, nil)", ok, err)
+	}
+	hasCallbacks := false
+	for _, n := range roots {
+		want := make(map[string]int)
+		var add func(n *pkgNode)
+		add = func(n *pkgNode) {
+			for _, dep := range n.deps {
+				if _, isKnown := want[dep.pkg.PkgPath]; !isKnown && dep.pkg.PkgPath != "unsafe" {
+					want[dep.pkg.PkgPath] = 0
+					if f, ok := r.cache.facts(dep); !ok {
+						t.Fatalf("the cache does not have the facts of %s", dep.pkg.PkgPath)
+					} else if f != nil {
+						want[dep.pkg.PkgPath] = len(f.pkgFacts) + len(f.objFacts)
+					}
+					add(dep)
+				}
+			}
+		}
+		add(n)
+		maps.DeleteFunc(want, func(_ string, facts int) bool { return facts == 0 })
+		imported, without := loaded.dependencies(n)
+		got := make(map[string]int)
+		for pkg, f := range imported {
+			got[pkg.Path()] = len(f.pkgFacts) + len(f.objFacts)
+			for _, e := range f.pkgFacts {
+				_, isCallbacks := e.fact.(*facts.Callbacks)
+				hasCallbacks = hasCallbacks || isCallbacks && n == nodes["r1"] && pkg.Path() == "example.com/m/lib/hub"
+			}
+		}
+		if !maps.Equal(got, want) || len(without) > 0 {
+			t.Errorf("%s gets the facts %v without %v, want %v", n.pkg.PkgPath, got, without, want)
+		}
+	}
+	if !hasCallbacks {
+		t.Error("r1 does not get the callbacks of hub")
+	}
+
+	nodes["lib/hub"].defect = errors.New("defect")
+	if loaded, ok, err = r.loadImports(t.Context(), roots); !ok || err != nil {
+		t.Fatalf("with a defect: loadImports = (ok=%v, err=%v), want (true, nil)", ok, err)
+	}
+	if _, without := loaded.dependencies(nodes["r1"]); !slices.Equal(without, []string{"example.com/m/lib/hub"}) {
+		t.Errorf("r1 is without %v, want the package hub", without)
+	}
+	if _, without := loaded.dependencies(nodes["r2"]); len(without) > 0 {
+		t.Errorf("r2 is without %v, want none", without)
 	}
 }
