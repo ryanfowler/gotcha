@@ -89,7 +89,7 @@ func (s *sources) ask(passed map[*ssa.If]bool) *view {
 // isRestricted reports whether a condition from which a run gets to the call reads a state that the call also uses. A condition after the
 // call does not count, because the first run of the call in a loop comes before it.
 func (s *sources) isRestricted(call *ssa.Call) bool {
-	origins := s.stateOf(call)
+	origins := s.searchState().ofCall(call)
 	leads := leading(call.Parent(), func(b *ssa.BasicBlock) bool { return b == call.Block() })
 	return slices.ContainsFunc(call.Parent().Blocks, func(b *ssa.BasicBlock) bool {
 		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
@@ -133,10 +133,32 @@ func (s *sources) isReadable(call *ssa.Call) bool {
 
 // stateOfCondition is originsOf for a condition. If it examines the error of a call, the result also has all the state that the call uses.
 func (s *sources) stateOfCondition(cond ssa.Value) []any {
+	return s.searchState().ofCondition(cond)
+}
+
+// stateSearch finds the state that decides something. The state of a call can depend on itself, if the code then changes the variable:
+//
+//	if err := app.Commit(); err != nil {
+//		return err
+//	}
+//	app = open() // app.Commit can also be a method of this object, in a function literal
+//
+// Thus the search examines each call only one time, and the sum of all the parts is complete.
+type stateSearch struct {
+	*sources
+	seen    map[*ssa.Call]bool
+	skipped int // the number of calls that were seen before
+}
+
+func (s *sources) searchState() *stateSearch {
+	return &stateSearch{sources: s, seen: make(map[*ssa.Call]bool)}
+}
+
+func (s *stateSearch) ofCondition(cond ssa.Value) []any {
 	peeled, _ := engine.PeelNot(cond, true)
 	if test, ok := errorTestOf(peeled); ok {
 		if call := callOf(engine.LastValue(test.err)); call != nil {
-			return s.stateOf(call)
+			return s.ofCall(call)
 		}
 	}
 	state := s.originsOf(cond)
@@ -182,12 +204,18 @@ func copiedTo(v ssa.Value) []ssa.Value {
 	return copies
 }
 
-// stateOf returns the state that decides the result of the call: the arguments, the places that the called functions read, and the conditions
+// ofCall returns the state that decides the result of the call: the arguments, the places that the called functions read, and the conditions
 // that select the function in a field or a variable.
-func (s *sources) stateOf(call *ssa.Call) []any {
+func (s *stateSearch) ofCall(call *ssa.Call) []any {
 	if known, ok := s.r.states.Load(call); ok {
 		return known.([]any)
 	}
+	if s.seen[call] {
+		s.skipped++
+		return nil
+	}
+	s.seen[call] = true
+	isFirst, skipped := len(s.seen) == 1, s.skipped
 	state := slices.Clone(s.originsOf(call))
 	add := func(origins []any) {
 		for _, origin := range origins {
@@ -222,24 +250,26 @@ func (s *sources) stateOf(call *ssa.Call) []any {
 	for _, p := range s.r.partsIn(call.Call.Value) {
 		for _, chosen := range p.through {
 			for _, store := range chosen.stores {
-				add(s.selectorsOf(store, chosen.load))
+				add(s.selectors(store, chosen.load))
 			}
 		}
 	}
-	s.r.states.Store(call, state)
+	if isFirst || s.skipped == skipped { // without the parts that the search skipped, the state is not complete
+		s.r.states.Store(call, state)
+	}
 	return state
 }
 
-// selectorsOf returns the state that decides if a run that gets to the load does the store. For a store in a called function, this includes the
+// selectors returns the state that decides if a run that gets to the load does the store. For a store in a called function, this includes the
 // arguments of the call.
-func (s *sources) selectorsOf(store storeTo, load ssa.Instruction) []any {
+func (s *stateSearch) selectors(store storeTo, load ssa.Instruction) []any {
 	var state []any
 	always := make(map[*ssa.If]bool)
 	engine.Conditions(load, func(branch *ssa.If, _ bool) { always[branch] = true })
 	add := func(instr ssa.Instruction) {
 		engine.Conditions(instr, func(branch *ssa.If, _ bool) {
 			if !always[branch] {
-				state = append(state, s.stateOfCondition(branch.Cond)...)
+				state = append(state, s.ofCondition(branch.Cond)...)
 			}
 		})
 	}
@@ -399,7 +429,7 @@ func (s *sources) gives(c selection, load ssa.Instruction, passed map[*ssa.If]bo
 	case 1:
 		inner := s.inside(s.calls)
 		inner.giving = load
-		return others[0].at != c.store.at && !share(s.selectorsOf(c.store, load), s.selectorsOf(others[0], load)) && inner.avoids(c.store.at, others[0], load)
+		return others[0].at != c.store.at && !share(s.searchState().selectors(c.store, load), s.searchState().selectors(others[0], load)) && inner.avoids(c.store.at, others[0], load)
 	}
 	return false
 }
@@ -883,8 +913,10 @@ func (s *sources) sidesOf(d *draft, branch *ssa.If, q question, passed map[*ssa.
 			if d.isExaminedBefore(&call.Call) {
 				w.knows = d.knowsArgument
 			}
-			fails = fails || w.callFails(call)
 			other = other || w.callSucceeds(call)
+			if b := branch.Block(); !other || engine.PassedCheck(b, b.Succs[otherStep]) == nil {
+				fails = fails || w.callFails(call) // if a failure only ends the run, the way needs no proof of it
+			}
 		}
 	}
 	if other {

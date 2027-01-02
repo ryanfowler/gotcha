@@ -3498,6 +3498,13 @@ The argument is in a variable before the call, so that the code runs it one time
 
 The same search found a false proof for code with its own check: `ctx.Err()` is not nil after `<-ctx.Done()`.
 
+The first version stopped the analysis of `tsdb` in Prometheus with "needed too much work". The cause was not the quantity of work, but a cycle. In
+`app.Commit(); check; app = ...`, the state of `app` needs the later store, and the store needs the condition on the error of `app.Commit()`. The search
+then asked for the same state again, without an end. The same cycle occurred before for a check by hand. Now a search for the state of an object
+examines each call one time. Also, a search for a run does not ask if a checked call can fail, when the run can continue after the check.
+
+- Accepted cost: the tests of `tsdb`, with a check after most calls, need about 7 % more processor time than before the fact. Other packages need 0 to 5 % more.
+
 Known gaps: a helper that is a method of an interface, a helper that stops through a function in a field (`is.New` gives `t.FailNow`, `is.NewRelaxed` gives
 `t.Fail`), a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface.
 
