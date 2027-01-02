@@ -44,8 +44,8 @@ func (s *sources) wayInto(from, to ssa.Instruction, stop func(ssa.Instruction) b
 	if fromStart {
 		s.brief = true
 		can, _ := s.getsTo(to.Block())
-		if s.brief = false; can == Possible {
-			return nil, true
+		if s.brief = false; can == Possible || s.exact && can == Impossible {
+			return nil, can == Possible
 		}
 		s.needs = nil
 	}

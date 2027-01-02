@@ -3943,8 +3943,8 @@ Known gaps:
 
 - A race is likely, and not silent, if a helper before the callback always fails, or if the code around the call already excludes the argument.
 - A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
-- In one package, the proof is still wrong for `for !check() {}` with a callback that always gives false, and for `a() == nil || b() == nil` with two
-  callbacks that always fail.
+- In a different package, the proof is still wrong for `for !check() {}` with a callback that always gives false, for a loop over a list that is nil
+  for this call, and for the default case of a `select` statement with a closed channel. The fact has only conditions that compare one value.
 
 ## Silent races behind a condition
 
@@ -3971,6 +3971,64 @@ Known gaps, all without a finding:
 - The caller does not know the result of the callback, or a different function passes the callback on.
 - `ctx` is in a field, comes from `context.WithValue`, or other code gets its cancel function before the goroutine starts.
 - A helper examines `ctx.Err()`, or the other access is in a second goroutine.
+
+## One text for each type
+
+The facts of `internal/reach` name a type by its text. Before, this was the text of `types.TypeString`. It is different for `[]Alias` and `[]Mode`
+after `type Alias = Mode`, for `any` and `interface{}`, and for `func(a int)` and `func(b int)`. Thus gotcha did not see that a type implements an
+interface. If only one different type was left, a call through the interface had a proof with the method of this wrong type. Two types with one
+name in two functions also shared one entry.
+
+`engine.TypeText` gives two types one text only if they are identical. `internal/outcome` still uses numbers, because it needs no name in a fact.
+
+No finding changed on nats-server, moby, consul and syncthing.
+
+## A function that closes two channels
+
+A write has no race with itself if its function closes a channel: the second close panics. That is not correct if other code gives the object a new
+channel. For two channels, gotcha asked this only about the last one. Now one channel that no code renews is sufficient.
+
+Known gaps:
+
+- gotcha does not see a new channel in a struct that is a field of the replaced struct. Then a write has no finding.
+- Only `request-race` knows this. `goroutine-race` still has a finding for such a handler.
+
+## Suspicions that stay as they are
+
+A search for mistakes in the code found these, and a small program confirmed them. No change is necessary or simple:
+
+- A handler behind about 20 nested wrappers that each call the next handler in two places costs one second more, and each wrapper more costs two
+  times as much (`placeOf` in `internal/reach`). No project has so many.
+- If one path to a map reads it under a lock and the other path does not, the last path in the code decides which of two rules has a finding
+  (`sameOwner` in `internal/locks`). Both rules name the same variable, and both are only likely.
+- `s.once = new(sync.Once)` for a field of type `*sync.Once` does not count as a new start. There is also no finding for a renewed field of type
+  `sync.Once`, for which it does count. Thus a race between two runs of the function stays silent.
+- `ownsPointee` in `internal/locks` examines the complete package for each question. nats-server and syncthing ask it no question.
+
+## Code that an earlier step excludes
+
+`goroutine-race` proved a race in code that no run gets to, because of what the code did or gave before:
+
+- Two goroutines write only for `ctx.Err() == nil`, and both start after the call of `cancel`. The same is true for the default case of a `select`
+  statement with a canceled context or a closed channel.
+- `a() == nil || b() == nil` with two callbacks that always fail, and `for !check() {}` with a callback that always gives false.
+- A loop in a called function, if the list of this call is nil or has no element.
+
+gotcha now removes each edge with such a condition. If no path to the access or to the start of its goroutine is left, there is no finding. The signal
+must come on each path to the start, and in the function that starts the goroutine, or in one that calls it. A loop over a list that gotcha does not
+know still has an iteration.
+
+If a function gives the callback to several calls, gotcha ignores a call only if it surely gives a different function. The first version compared the
+given function with the one that makes the access. For a method value such as `s.inc`, the given function is a wrapper, so real races disappeared.
+No finding of a real project showed this. A check with 3078 small programs, each with a real race, showed it: 171 findings were missing.
+Now none of them is missing. `TestGivenFunctionRuns` has the forms.
+
+On nats-server, moby, consul and syncthing, no finding changed.
+
+Known gaps, which still give a wrong proof:
+
+- The channel is in a field, or a helper closes it.
+- `for !s.ready() {}` in the same function, if the method always gives false. This loop never ends, so the code after it is also not useful.
 
 ## The order around a callback of a different package
 

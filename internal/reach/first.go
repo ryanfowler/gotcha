@@ -40,7 +40,7 @@ func firstsOf(res *lockset.Result, flags flags) firsts {
 					continue
 				}
 				if _, isNew := store.Addr.(*ssa.Alloc); !isNew {
-					f.reset[types.TypeString(store.Val.Type(), nil)] = true
+					f.reset[engine.TypeText(store.Val.Type())] = true
 				}
 			}
 		}
@@ -61,7 +61,7 @@ func (f firsts) call(fi *lockset.FuncInfo, at ssa.Instruction) *claim.Object {
 			continue
 		}
 		field, ok := load.X.(*ssa.FieldAddr)
-		if !ok || f.reset[types.TypeString(engine.Deref(field.X.Type()), nil)] {
+		if !ok || f.reset[engine.TypeText(engine.Deref(field.X.Type()))] {
 			continue
 		}
 		for _, set := range f.flags[test.Var] {
@@ -90,7 +90,7 @@ func (f firsts) once(at ssa.CallInstruction) *claim.Object {
 	}
 	once := at.Common().Args[0]
 	field, ok := once.(*ssa.FieldAddr)
-	if f.reset[types.TypeString(engine.Deref(once.Type()), nil)] || ok && f.reset[types.TypeString(engine.Deref(field.X.Type()), nil)] {
+	if f.reset[engine.TypeText(engine.Deref(once.Type()))] || ok && f.reset[engine.TypeText(engine.Deref(field.X.Type()))] {
 		return nil
 	}
 	return variable(once, at.Parent())

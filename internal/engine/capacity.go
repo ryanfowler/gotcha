@@ -52,7 +52,10 @@ func GivesSpareCapacity(store *ssa.Store, sizes types.Sizes) bool {
 					return x.High != nil && (!isConst || high.Int64() < length)
 				}
 			}
-			return x.High != nil && !isLenOf(x.High, x.X) || spare(x.X)
+			if isSizeOf("cap", x.High, x.X) {
+				return false
+			}
+			return x.High != nil && !isSizeOf("len", x.High, x.X) || spare(x.X)
 		case *ssa.Phi:
 			return slices.ContainsFunc(x.Edges, spare)
 		}
@@ -110,15 +113,15 @@ func sameConst(x, y ssa.Value) bool {
 	return ok && ok2 && a.Int64() == b.Int64()
 }
 
-// isLenOf reports whether v is len(s). Two loads of one variable count as the
+// isSizeOf reports whether v is the result of the builtin function size, which is len or cap, for s. Two loads of one variable count as the
 // same slice.
-func isLenOf(v, s ssa.Value) bool {
+func isSizeOf(size string, v, s ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	if !ok {
 		return false
 	}
 	b, ok := call.Call.Value.(*ssa.Builtin)
-	if !ok || b.Name() != "len" {
+	if !ok || b.Name() != size {
 		return false
 	}
 	return sameLoad(call.Call.Args[0], s)

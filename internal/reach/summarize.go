@@ -337,7 +337,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				s.box(id, box)
 			}
 			if x, ok := instr.(*ssa.ChangeInterface); ok {
-				from, to := nameOf(x.X.Type()), nameOf(x.Type())
+				from, to := engine.TypeText(x.X.Type()), engine.TypeText(x.Type())
 				if !slices.Contains(s.Widened[to], from) {
 					s.Widened[to] = append(s.Widened[to], from)
 				}
@@ -473,41 +473,53 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 func (s *summarizer) setsBefore() map[string][]string {
 	sets := make(map[string][]string)
 	seen := make(map[*ssa.Function]bool)
-	var add func(fn *ssa.Function) []string
-	add = func(fn *ssa.Function) []string {
+	var add func(fn *ssa.Function)
+	add = func(fn *ssa.Function) {
 		if fn == nil || fn.Pkg != s.pkg || seen[fn] {
-			return nil
+			return
 		}
 		seen[fn] = true
-		places := engine.PlacesSet(fn)
-		started := make(map[*ssa.Function]bool)
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.Go:
-					started[x.Call.StaticCallee()] = true
-				case ssa.CallInstruction:
-					if callee := x.Common().StaticCallee(); callee != nil && callee.Parent() != fn {
-						add(callee)
-					}
-				}
-			}
-		}
-		for _, literal := range fn.AnonFuncs {
-			if !started[literal] {
-				places = append(places, add(literal)...)
-			}
-		}
-		if len(places) > 0 {
+		if places := placesIn(fn); len(places) > 0 {
 			slices.Sort(places)
 			sets[claim.FuncID(fn)] = slices.Compact(places)
 		}
-		return places
+		for _, literal := range unstartedLiterals(fn) {
+			add(literal)
+		}
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				if _, starts := call.(*ssa.Go); !starts {
+					add(call.Common().StaticCallee())
+				}
+			}
+			return false
+		})
 	}
 	for fn := range s.leaves {
 		add(fn)
 	}
 	return sets
+}
+
+// placesIn returns the places that fn sets, and those of its literals.
+func placesIn(fn *ssa.Function) []string {
+	places := engine.PlacesSet(fn)
+	for _, literal := range unstartedLiterals(fn) {
+		places = append(places, placesIn(literal)...)
+	}
+	return places
+}
+
+// unstartedLiterals returns the function literals of fn that no go statement of fn starts.
+func unstartedLiterals(fn *ssa.Function) []*ssa.Function {
+	started := make(map[*ssa.Function]bool)
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if start, ok := instr.(*ssa.Go); ok {
+			started[start.Call.StaticCallee()] = true
+		}
+		return false
+	})
+	return slices.DeleteFunc(slices.Clone(fn.AnonFuncs), func(literal *ssa.Function) bool { return started[literal] })
 }
 
 // source names an object of a function: the value that makes it, and the index of the result if the value is a call.
@@ -653,7 +665,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if !ok {
 			return // a type parameter
 		}
-		c.Iface = nameOf(common.Value.Type())
+		c.Iface = engine.TypeText(common.Value.Type())
 		c.Method = methodKey(common.Method)
 		c.Unknown = !site.Async && s.prog.UnknownCallee(site.Instr)
 		if s.Ifaces[c.Iface] == nil {
@@ -740,20 +752,8 @@ func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, fr
 	return shared
 }
 
-// methodKey names a method by the things that decide whether a type has it. The
-// names of the parameters do not count.
-func methodKey(m *types.Func) string {
-	var key strings.Builder
-	key.WriteString(m.Name())
-	for _, tuple := range []*types.Tuple{m.Signature().Params(), m.Signature().Results()} {
-		key.WriteByte('(')
-		for i := range tuple.Len() {
-			key.WriteString(types.TypeString(tuple.At(i).Type(), nil) + ",")
-		}
-		key.WriteByte(')')
-	}
-	return key.String()
-}
+// methodKey names a method by the things that decide whether a type has it.
+func methodKey(m *types.Func) string { return m.Name() + engine.TypeText(m.Signature()) }
 
 // box records a conversion to an interface. A value that has the method ServeHTTP is
 // then a request handler, unless the code uses it only as an io.Writer or as another
@@ -781,7 +781,7 @@ func onlyPrinted(box *ssa.MakeInterface) bool {
 // record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
 // itself has one that handles a request, or "".
 func (s *summarizer) record(t types.Type) (handler string) {
-	name := nameOf(t)
+	name := engine.TypeText(t)
 	if known, ok := s.handlers[name]; ok {
 		return known
 	}
@@ -1037,7 +1037,7 @@ func typeName(t types.Type) string {
 	if !claim.Refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
-	return nameOf(engine.Deref(t))
+	return engine.TypeText(engine.Deref(t))
 }
 
 // isController reports whether t embeds the controller type of Beego, which

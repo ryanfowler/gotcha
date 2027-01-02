@@ -37,6 +37,9 @@ func (c *checker) doubtOf(step *accessStep, around ...ssa.Instruction) *doubt {
 	if step == nil {
 		return nil
 	}
+	if c.neverGiven(step, around) {
+		return neverRuns
+	}
 	inner := c.doubtOf(step.inner, append(slices.Clip(around), step.at)...)
 	switch {
 	case inner == neverRuns:
@@ -47,7 +50,7 @@ func (c *checker) doubtOf(step *accessStep, around ...ssa.Instruction) *doubt {
 		return cmp.Or(inner, &doubt{})
 	case step.at.Block() == nil:
 		return inner
-	case c.needsClose(step.at), c.needsSet(step.at):
+	case c.needsClose(step.at), c.needsSet(step.at), c.excludes(around, step.at):
 		return neverRuns
 	}
 	var d *doubt
@@ -103,6 +106,11 @@ func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *d
 	if asked, _ := c.asksFor(needs, args, call); asked == asksNot {
 		return neverRuns
 	}
+	if step.inner.at.Block().Index != 0 {
+		if _, possible := c.outcomes.WayThrough(append(slices.Clone(around), call, step.inner.at)...); !possible {
+			return neverRuns
+		}
+	}
 	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return isContext(args[need.Param].Type()) })
 	if len(needs) == 0 {
 		return nil
@@ -118,6 +126,59 @@ func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *d
 		return &doubt{open}
 	}
 	return nil
+}
+
+// neverGiven reports whether no call gives the function of step to the last instruction of around, which runs a parameter, and then also gets
+// to this instruction:
+//
+//	run(nil, func() { n++ })
+//
+//	func run(list []int, fn func()) {
+//		for range list {
+//			go fn()
+//		}
+//	}
+//
+// A call with a different function can have a list with elements. Such a call does not count, but gotcha must know both functions. If it does
+// not know which function a call gives, the call can give this one.
+func (c *checker) neverGiven(step *accessStep, around []ssa.Instruction) bool {
+	if step.at == nil || len(around) == 0 {
+		return false
+	}
+	start, ok := around[len(around)-1].(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	param, ok := engine.Origin(start.Common().Value).(*ssa.Parameter)
+	if !ok || param.Parent() != start.Parent() || step.at.Parent() == start.Parent() {
+		return false
+	}
+	calls, known := c.prog.CallsOf(param.Parent())
+	if !known {
+		return false
+	}
+	fn, isGiven := engine.DeclaredMethod(step.at.Parent()), false
+	for _, call := range calls {
+		if !callsStatic(call, param.Parent()) {
+			return false
+		}
+		value := engine.FuncValue(engine.Origin(call.Common().Args[slices.Index(param.Parent().Params, param)]))
+		if value == nil {
+			return false
+		}
+		given := engine.DeclaredMethod(value)
+		if given.Synthetic != "" {
+			return false // such as the value of a method of an interface
+		}
+		if given != fn {
+			continue
+		}
+		if _, possible := c.outcomes.WayThrough(call, start); possible {
+			return false
+		}
+		isGiven = true
+	}
+	return isGiven // if not, a step between the start and this one is missing
 }
 
 // argumentFrom follows v, if it is a parameter, through the calls in around to the argument for it. first is the index of the call that gives
@@ -370,7 +431,7 @@ func runs(instr, store ssa.Instruction, depth int) bool {
 // doubtOfSteps returns the doubt that a run of the function does start and then other, or nil. If anyOrder is true, or if
 // other is a defer statement, other can also be the first step. other leads to an access of the memory at loc.
 func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc engine.Location) *doubt {
-	if c.needsSet(other) {
+	if c.needsSet(other) || c.excludes(nil, other) {
 		return neverRuns
 	}
 	free := c.testsFirstUse(loc)

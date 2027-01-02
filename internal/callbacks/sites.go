@@ -240,7 +240,7 @@ func (s *sites) implementations(common *ssa.CallCommon) []*ssa.Function {
 	if !ok || slotOfCall(common) == "" {
 		return nil
 	}
-	key := types.TypeString(common.Value.Type(), nil) + "." + common.Method.Name()
+	key := engine.TypeText(common.Value.Type()) + "." + common.Method.Name()
 	if known, ok := s.methods[key]; ok {
 		return known
 	}
