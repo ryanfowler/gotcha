@@ -30,6 +30,17 @@ func demo() {
 func (a *Box) turn(b *Box) { b.On = a.On }
 func (a *Box) is(b *Box) bool { return a == b }
 
+var last *Box
+var lastN *int
+var kept atomic.Pointer[Box]
+
+func remember(x *Box)       { last = x }
+func isLast(x *Box) bool    { return last == x }
+func mustBeLast(x *Box)     { if last != x { select {} } }
+func rememberN(x *int)      { lastN = x }
+func isLastN(x *int) bool   { return lastN == x }
+func (a *Box) size() int    { return len(a.Items) }
+
 func (a *Box) Merge(b *Box) {
 	a.mu.Lock()
 ` + body + `
@@ -57,6 +68,16 @@ var twoObjectCases = []pathCase{
 	// The function relates the two objects.
 	twoObjects("objectscompared", "", "a.Merge(a); a.Merge(b)", `if a == b { if a.On && !b.On { return } }`),
 	twoObjects("objectscomparedcall", "", "a.Merge(a); a.Merge(b)", `if a.is(b) { if a.On && !b.On { return } }`),
+	// Each of two calls gets one of the objects.
+	twoObjects("objectstwocalls", "", "a.Merge(a); a.Merge(b)", `remember(a); if isLast(b) { if a.On && !b.On { return } }`),
+	twoObjects("objectstwocallslater", "", "a.Merge(a); a.Merge(b)", `x, y := a.On, b.On; remember(a); if isLast(b) { if x && !y { return } }`),
+	twoObjects("objectstwofields", "", "a.Merge(a); a.Merge(b)", `rememberN(&a.N); if isLastN(&b.N) { if a.On && !b.On { return } }`),
+	twoObjects("objectstwofieldscompared", "", "a.Merge(a); a.Merge(b)", `if &a.N == &b.N { if a.On && !b.On { return } }`),
+	twoObjects("objectsatomic", "", "a.Merge(a); a.Merge(b)", `kept.Store(a); if kept.Load() == b { if a.On && !b.On { return } }`),
+	twoObjects("objectsnoreturn", "", "a.Merge(a)", `remember(a); mustBeLast(b); if a.On && !b.On { return }`),
+	twoObjects("objectsonecall", "deadlock", "a.Merge(b)", `if a.size() > 3 { a.N = 1 }; if a.On && !b.On { return }`),
+	twoObjects("objectslocks", "deadlock", "a.Merge(b)", `b.mu.Lock(); b.mu.Unlock(); if a.On && !b.On { return }`),
+
 	twoObjects("objectsstored", "", "a.Merge(b)", `b.On = a.On; if a.On && !b.On { return }`),
 	twoObjects("objectsstoredcall", "", "a.Merge(b)", `a.turn(b); if a.On && !b.On { return }`),
 	twoObjects("objectsvalues", "", "a.Merge(b)", `if a.N == b.N { if a.N > 3 && b.N < 3 { return } }`),

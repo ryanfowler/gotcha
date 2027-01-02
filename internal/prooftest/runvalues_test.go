@@ -133,6 +133,21 @@ var sumCases = []pathCase{
 	unproven(keepsLock("sumoverflow", "deadlock", "int", "math.MaxInt", "v+1 < v", "")),
 }
 
+// lengthSumCases have a condition about the sum of a length and a constant. No list is so long that the sum is too large.
+var lengthSumCases = []pathCase{
+	noFinding(keepsLock("lengthsumnegative", "", "[]int", "nil", "len(v)+1 < 0", "")),
+	noFinding(keepsLock("lengthsumsmallest", "", "[]byte", "nil", "len(v)+1 == math.MinInt", "")),
+	noFinding(keepsLock("lengthsumtext", "", "string", `"a"`, "len(v)+100 < 0", "")),
+	noFinding(keepsLock("lengthsumconverted", "", "[]int", "nil", "uint64(len(v))+1 == 1<<63", "")),
+	noFinding(keepsLock("lengthsumargument", "", "[]int", "nil", "isNegative(len(v))", "func isNegative(n int) bool { return n+1 < 0 }")),
+	unproven(keepsLock("lengthsumcap", "", "[]int", "nil", "cap(v)+1 < 0", "")),
+	unproven(keepsLock("lengthsumcount", "", "string", `"a"`, `strings.Count(v, "a")+1 < 0`, "")),
+	keepsLock("lengthsumusual", "deadlock", "[]int", "make([]int, 9)", "len(v)+1 > 5", ""),
+	keepsLock("lengthsumempty", "deadlock", "[]int", "nil", "len(v)-1 < 0", ""),
+	keepsLock("lengthsumunsigned", "deadlock", "[]int", "nil", "uint64(len(v))-1 == math.MaxUint64", ""),
+	keepsLock("lengthlimit", "deadlock", "[]int", "make([]int, 9)", "len(v) > limit", "var limit = 7"),
+}
+
 // limitCases have two conditions about a field with numbers larger than each int64.
 var limitCases = []pathCase{
 	limitCase("limitboth", "", "math.MaxInt64+1", "s.N > math.MaxInt64 && s.N <= math.MaxInt64"),
@@ -178,5 +193,5 @@ func failureNames(n int) string {
 // TestRunValues is TestPathsOccur for the values that one run can have.
 func TestRunValues(t *testing.T) {
 	t.Parallel()
-	checkPaths(t, slices.Concat(errorNameCases, aliasCases, sumCases, limitCases))
+	checkPaths(t, slices.Concat(errorNameCases, aliasCases, sumCases, lengthSumCases, limitCases))
 }

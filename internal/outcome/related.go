@@ -485,7 +485,7 @@ func (s *sources) areCopiedFields(a, b ssa.Value) bool {
 }
 
 // areOfTwoObjects reports whether a and b are fields of the objects of two pointer parameters, or the lengths of such fields, and code of
-// other packages can select both objects and both fields. The function must not relate the objects:
+// other packages can select both objects and both fields. The function must not show both objects to code that can relate them:
 //
 //	func (s *Store) Merge(other *Store) {
 //		if s.Closed && !other.Closed { // some run gets here
@@ -495,14 +495,14 @@ func (s *sources) areOfTwoObjects(a, b ssa.Value) bool {
 	if x == nil || y == nil || x == y || x.Parent() != y.Parent() || !s.r.isCallable(x.Parent()) {
 		return false
 	}
-	isFree := func(load *ssa.UnOp, x, other *ssa.Parameter) bool {
+	isFree := func(load *ssa.UnOp, x *ssa.Parameter) bool {
 		if _, _, known := s.argument(x); known {
 			return false // the objects of this call
 		}
 		place := loadedPlace(load)
-		return place != nil && !s.isCopied(place) && s.unchangedBefore(place, load) && usesAlone(x, other)
+		return place != nil && !s.isCopied(place) && s.unchangedBefore(place, load)
 	}
-	if !isFree(loadA, x, y) || !isFree(loadB, y, x) {
+	if showsObject(x) && showsObject(y) || !isFree(loadA, x) || !isFree(loadB, y) {
 		return false
 	}
 	defer func(before []Source) { s.needs = before }(s.needs)
@@ -530,17 +530,32 @@ func fieldOfParameter(v ssa.Value) (load *ssa.UnOp, x *ssa.Parameter) {
 	return load, x
 }
 
-// usesAlone reports whether the function uses the pointer x only for the fields of its object, for a comparison with nil, and for calls that do
-// not get the parameter other.
-func usesAlone(x, other *ssa.Parameter) bool {
-	return every(*x.Referrers(), func(ref ssa.Instruction) bool {
+// showsObject reports whether the function possibly gives other code the address of an object or of a part of it, or compares the address. Two
+// functions can relate two objects if each of them gets one:
+//
+//	remember(a)
+//	if isLast(b) { // only if a is b
+//
+// A deferred call runs too late for this, and the methods of sync and sync/atomic do not keep the address of a lock or a counter.
+func showsObject(addr ssa.Value) bool {
+	return !every(*addr.Referrers(), func(ref ssa.Instruction) bool {
 		switch ref := ref.(type) {
-		case *ssa.FieldAddr, *ssa.DebugRef:
+		case *ssa.DebugRef, *ssa.Defer:
 			return true
+		case *ssa.FieldAddr:
+			return !showsObject(ref)
+		case *ssa.IndexAddr:
+			return !showsObject(ref)
+		case *ssa.UnOp:
+			return !isParameter(addr) // a copy of the complete object can change the other one
+		case *ssa.Store:
+			return ref.Val != addr && !isParameter(addr)
 		case *ssa.BinOp:
 			return engine.IsNilConst(ref.X) || engine.IsNilConst(ref.Y)
 		case ssa.CallInstruction:
-			return !slices.Contains(ref.Common().Args, ssa.Value(other))
+			callee := ref.Common().StaticCallee()
+			return fromStandard(callee) && callee.Signature.Recv() != nil && slices.Index(ref.Common().Args, addr) == 0 &&
+				!slices.Contains(ref.Common().Args[1:], addr) && strings.HasPrefix(objectOf(callee).Pkg().Path(), "sync")
 		}
 		return false
 	})

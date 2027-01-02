@@ -1060,6 +1060,10 @@ func (s *sources) against(v ssa.Value, op token.Token, other ssa.Value) source {
 	var want []test
 	if basic, isBasic := v.Type().Underlying().(*types.Basic); isBasic && basic.Info()&types.IsInteger != 0 {
 		all := s.r.integerOf(basic).limits()
+		if reach != nil && constant.Compare(reach.end, token.EQL, s.r.endOfLengths()) {
+			// The comparison needs nothing about the other value if only the memory limits v.
+			reach = &interval{reach.low, s.r.integerOf(types.Typ[types.Int]).limits().end}
+		}
 		for _, t := range all.and(reach).limitsFor(op) {
 			if !slices.ContainsFunc(all.tests(), func(known test) bool {
 				return known.op == t.op && constant.Compare(known.value, token.EQL, t.value)
@@ -1957,7 +1961,16 @@ func isLength(v ssa.Value) bool {
 
 // hasLength reports whether a length can fulfill all the tests.
 func (r *Results) hasLength(want []test) bool {
-	return interval{constant.MakeInt64(0), r.integerOf(types.Typ[types.Int]).limits().end}.has(want)
+	return interval{constant.MakeInt64(0), r.endOfLengths()}.has(want)
+}
+
+// endOfLengths returns a number that is larger than each length. On a platform with 64 bits, the memory has no place for a list with 1<<48 elements, so
+// len(list)+1 is never negative. Only elements without a size permit such a list.
+func (r *Results) endOfLengths() constant.Value {
+	if size := r.integerOf(types.Typ[types.Int]); size.bits < 64 {
+		return size.limits().end
+	}
+	return powerOfTwo(48)
 }
 
 // hasNumberFor reports whether a number of the integer type t can fulfill all the tests. A test that is not about a number has no such number.
@@ -2255,7 +2268,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 			if splits(list) || isArguments(list) {
 				least = 1 // see length
 			}
-			s.reach = interval{constant.MakeInt64(least), s.r.integerOf(types.Typ[types.Int]).limits().end}.and(s.reach)
+			s.reach = interval{constant.MakeInt64(least), s.r.endOfLengths()}.and(s.reach)
 			return true
 		}
 		if own := s.calleesOf(x); len(own) > 0 {

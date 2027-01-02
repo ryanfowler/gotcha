@@ -4160,7 +4160,8 @@ each analysis, or a real bug with a finding that was too low or missing.
   element, and a loop over it had a wrong proof. gotcha now also compares the objects. The names of the places in the index stay without an object.
 - Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
 - The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
-  the function and can set the field. The function must not compare the two pointers, copy them, give both to one call, or change the field before.
+  the function and can set the field. The function must not compare the two pointers, or change the field before. It must also not give both of them,
+  or addresses in both, to other functions: after `remember(a)`, a call of `isLast(b)` can tell that both are one object.
 - Accepted limits: such fields without an exported name, and a function that first asks `a != b`, still have a `likely` finding.
 - The search for package variables that always have an error read its own results in the random order of a map. With `var errOld = errNew`, a finding was
   proven in one analysis and `likely` in the next one. The search now repeats until it finds no other variable.
@@ -4172,6 +4173,8 @@ each analysis, or a real bug with a finding that was too low or missing.
   `likely`, also without an alias.
 - For `n+1 > limit`, the search asked for `n > limit-1` and did not know that a sum can be too large for its type. So `n+1 > math.MaxInt64` had a wrong
   proof. The search now examines the numbers that start again at the other end of the type separately. Thus `n+1 == 0` for a `uint8` is proven.
+- The sum of a length and a small constant is never too large, because no memory has place for such a list. So `len(list)+1 < 0` is never true. gotcha
+  uses 1<<48 as the end of the lengths on a platform with 64 bits. Accepted limit: a longer list of elements without a size, such as `struct{}`.
 - Accepted limit: `n+1 < n` compares two values from the same data. This finding stays `likely`.
 - The largest `int64` also stood for each larger number. So `n > math.MaxInt64` and `n <= math.MaxInt64` were possible together for a `uint64` in a
   field. The search for values now calculates with the exact numbers of the type. The sets of numbers that a walk uses stay as they are, because they
