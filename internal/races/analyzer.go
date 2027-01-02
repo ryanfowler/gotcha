@@ -299,6 +299,7 @@ type syncState struct {
 	confinedObjs map[*ssa.Function]*confined              // see confinedIn
 	called       map[*ssa.Function]map[*ssa.Function]bool // see calls
 	audiences    map[audienceKey]*audience                // see audience
+	allFollowed  map[*summary]bool                        // see followed
 	idle         *bool                                    // see waitsForIdle
 	lockUsers    map[*ssa.Function]map[lockName]lockUse   // see usesOf
 }

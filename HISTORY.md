@@ -4394,5 +4394,13 @@ different object, path, or package.
   one of two such arrivals had no effect.
 - Some searches read all the callers of a function for each caller, or all the entries of the program for each function: `findServing`, `waysTo` and
   `ask`. Their time was quadratic for a helper method that thousands of handlers call. Now they use counters and an index. For such a program with
-  2000 handlers, one pass needed 1.5 s and needs 0.14 s. With 8000 handlers it needs 0.9 s. The searches for support, for locks around the start of a
-  goroutine (`unlocked`) and for the change of a goroutine in `meet` stayed below 1 s in programs with thousands of runs, so they did not change.
+  2000 handlers, one pass needed 1.5 s and needs 0.14 s. With 8000 handlers it needs 0.9 s. The searches for support and for the change of a goroutine
+  in `meet` stayed below 1 s in programs with thousands of runs, so they did not change.
+
+## Time for one large function or package
+
+- Generated programs of 48 kinds, with the sizes 100, 200 and 400, showed which parts need more than linear time. Most of the slow parts asked
+  the same question again for each pair of statements, for example for the paths between two blocks. Now they keep the answer. The findings are
+  identical.
+- Two parts stay slow, but only in unusual code. 400 locks, one in the other, need 4 GB of memory. 400 goroutines that leak in a function with 400
+  return statements need 35 s.

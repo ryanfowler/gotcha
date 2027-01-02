@@ -8,59 +8,60 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-// accessIndex finds the accesses of one goroutine that can use the same memory
-// as an access of another goroutine.
+// accessIndex finds the accesses of one goroutine that can conflict with an
+// access of another goroutine.
 //
 // Two locations overlap only if they have the same root; see
 // engine.Location.Overlaps. An append is different: it uses the array of its
 // slice, which can have another root. Thus an append is a partner of each access.
+//
+// A function can start hundreds of goroutines that use the fields of one object.
+// Most of these accesses have a different field, or both only read it. The index
+// remembers the partners for each kind of access, so that the caller does not
+// examine them for each pair of goroutines.
 type accessIndex struct {
 	accesses []access
-
-	// The fields below are nil before the first call of partners.
-	all     []*access
-	appends []*access
-	// byRoot holds, for the root of each access that is not an append, the
-	// accesses with that root and all appends.
-	byRoot map[ssa.Value][]*access
+	known    map[partnerKey][]*access // the results of partners
 }
 
-// partners returns the accesses that can use the same memory as x, in the order
+// partnerKey has all the properties of an access that decide its partners.
+type partnerKey struct {
+	root                    ssa.Value
+	path                    string
+	use                     use
+	write, atomic, isAppend bool
+}
+
+// partners returns the accesses that can conflict with x, in the order
 // of the accesses of the index. The caller must not change the result.
 func (ix *accessIndex) partners(x *access) []*access {
-	if ix.all == nil {
-		ix.build()
+	key := partnerKey{x.loc.Root, x.loc.Path, x.use, x.write, x.atomic, x.appendLen != 0}
+	if key.isAppend {
+		key = partnerKey{isAppend: true} // each access is a partner
 	}
-	if x.appendLen != 0 {
-		return ix.all
+	found, ok := ix.known[key]
+	if !ok {
+		for i := range ix.accesses {
+			if y := &ix.accesses[i]; canConflict(x, y) {
+				found = append(found, y)
+			}
+		}
+		if ix.known == nil {
+			ix.known = make(map[partnerKey][]*access)
+		}
+		ix.known[key] = found
 	}
-	if same, ok := ix.byRoot[x.loc.Root]; ok {
-		return same
-	}
-	return ix.appends
+	return found
 }
 
-func (ix *accessIndex) build() {
-	ix.all = make([]*access, len(ix.accesses))
-	ix.byRoot = make(map[ssa.Value][]*access)
-	for i := range ix.accesses {
-		a := &ix.accesses[i]
-		ix.all[i] = a
-		if a.appendLen != 0 {
-			ix.appends = append(ix.appends, a)
-		} else {
-			ix.byRoot[a.loc.Root] = nil
-		}
+// canConflict reports whether the kinds and the names of two accesses permit a race. It does not know if both select the same element.
+func canConflict(x, y *access) bool {
+	if x.appendLen != 0 || y.appendLen != 0 {
+		return true
 	}
-	for _, a := range ix.all {
-		if a.appendLen == 0 {
-			ix.byRoot[a.loc.Root] = append(ix.byRoot[a.loc.Root], a)
-			continue
-		}
-		for root := range ix.byRoot {
-			ix.byRoot[root] = append(ix.byRoot[root], a)
-		}
-	}
+	sameUse := x.use == y.use && (x.write || y.write) && !(x.atomic && y.atomic)
+	doneBeforeAdd := x.use == useWaitGroupDone && y.use == useWaitGroup && y.write
+	return (sameUse || doneBeforeAdd) && x.loc.CanOverlap(y.loc)
 }
 
 // foundAccesses holds, by the root of the location, an access to each memory

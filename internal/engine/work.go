@@ -24,6 +24,7 @@ type meter struct {
 	max, done  atomic.Int64
 	stoppedIn  atomic.Pointer[ssa.Function] // nil if the work is below the limit
 	soleStores sync.Map                     // ssa.Value to *ssa.Store (nil if none)
+	paths      sync.Map                     // pathsKey to keptPaths
 }
 
 var (

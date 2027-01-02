@@ -62,6 +62,12 @@ func (l Location) Overlaps(o Location) bool {
 	return pathsOverlap(l.Path, o.Path, sameElement)
 }
 
+// CanOverlap is Overlaps if one instruction possibly selected the "[?]" elements
+// of both. The roots and the paths decide the result.
+func (l Location) CanOverlap(o Location) bool {
+	return l.Root == o.Root && (l.Path == o.Path || pathsOverlap(l.Path, o.Path, true))
+}
+
 // sameElement reports whether one instruction selected the "[?]" element of l
 // and of o, as in
 //
