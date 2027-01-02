@@ -41,14 +41,22 @@ func Excluded(b *ssa.BasicBlock) bool {
 		return false
 	}
 	Work(b.Parent(), 1)
+	if fc := condsOf(b.Parent()); fc != nil {
+		return fc[b.Index].excluded
+	}
 	for ; b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
-		}
-		pred := b.Preds[0]
-		if len(pred.Succs) == 2 && pred.Succs[0] != pred.Succs[1] && NeverTaken(pred, slices.Index(pred.Succs, b)) {
+		if blockDirectlyExcluded(b) {
 			return true
 		}
 	}
 	return false
+}
+
+// blockDirectlyExcluded reports whether no run takes the only edge to b.
+func blockDirectlyExcluded(b *ssa.BasicBlock) bool {
+	if len(b.Preds) != 1 {
+		return false
+	}
+	pred := b.Preds[0]
+	return len(pred.Succs) == 2 && pred.Succs[0] != pred.Succs[1] && NeverTaken(pred, slices.Index(pred.Succs, b))
 }

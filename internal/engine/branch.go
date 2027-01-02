@@ -127,8 +127,76 @@ func Conditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
 	})
 }
 
+// blockCond holds the entry condition of a basic block, whether it is excluded,
+// and the index of the nearest dominating block that has an entry condition.
+type blockCond struct {
+	branch   *ssa.If
+	prev     int32 // -1 if no dominating block has an entry condition
+	holds    bool
+	excluded bool
+}
+
+// minIndexedCondsBlocks is the number of blocks from which condsOf keeps the conditions of a function.
+const minIndexedCondsBlocks = 16
+
+// condsOf returns the conditions of the blocks of fn, by the index of the block. A search through the dominators then visits only the blocks
+// with a condition. It returns nil for a small function, and if no analysis of its package runs: the meter keeps the result.
+func condsOf(fn *ssa.Function) []blockCond {
+	if fn == nil || len(fn.Blocks) < minIndexedCondsBlocks {
+		return nil
+	}
+	m := meterOf(fn)
+	if m == nil {
+		return nil
+	}
+	if v, ok := m.conds.Load(fn); ok {
+		return v.([]blockCond)
+	}
+	out := make([]blockCond, len(fn.Blocks))
+	done := make([]bool, len(fn.Blocks))
+	var fill func(*ssa.BasicBlock)
+	fill = func(b *ssa.BasicBlock) {
+		if done[b.Index] {
+			return
+		}
+		done[b.Index] = true
+		prev := int32(-1)
+		excl := blockDirectlyExcluded(b)
+		if idom := b.Idom(); idom != nil && idom != b {
+			fill(idom)
+			p := &out[idom.Index]
+			excl = excl || p.excluded
+			if p.branch != nil {
+				prev = int32(idom.Index)
+			} else {
+				prev = p.prev
+			}
+		}
+		branch, holds := entryCondition(b)
+		out[b.Index] = blockCond{branch: branch, prev: prev, holds: holds, excluded: excl}
+	}
+	for _, b := range fn.Blocks {
+		fill(b)
+	}
+	v, _ := m.conds.LoadOrStore(fn, out)
+	return v.([]blockCond)
+}
+
 // VisitConditions is like Conditions, but stops early if yield returns false.
 func VisitConditions(instr ssa.Instruction, yield func(branch *ssa.If, holds bool) bool) {
+	b := instr.Block()
+	if b == nil {
+		return
+	}
+	if fc := condsOf(b.Parent()); fc != nil {
+		Work(b.Parent(), 1)
+		for idx := int32(b.Index); idx >= 0; idx = fc[idx].prev {
+			if c := &fc[idx]; c.branch != nil && !yield(c.branch, c.holds) {
+				return
+			}
+		}
+		return
+	}
 	visitConditions(instr, yield, entryCondition)
 }
 

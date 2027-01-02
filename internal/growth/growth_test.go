@@ -62,10 +62,10 @@ var functions = []program{
 	{name: "contexts", n: 50, growth: 12.1, work: 50600, source: func(n int) string {
 		return "func run(ctx context.Context) {\n" + each(n, "c#, cancel# := context.WithCancel(ctx); defer cancel#(); go func() { <-c#.Done() }()") + "}\n"
 	}},
-	{name: "deferred calls", n: 50, growth: 12.6, work: 51100, source: func(n int) string {
+	{name: "deferred calls", n: 50, growth: 10.9, work: 27500, source: func(n int) string {
 		return "func run(name string) error {\n" + each(n, "f#, err := os.Open(name); if err != nil { return err }; defer f#.Close()") + "return nil\n}\n"
 	}},
-	{name: "locks", n: 75, growth: 10.0, work: 45400, source: func(n int) string {
+	{name: "locks", n: 75, growth: 8.3, work: 30300, source: func(n int) string {
 		return store + "func (s *store) run(k int) {\n" + each(n, "s.mu.Lock(); if k == # { s.mu.Unlock(); return }; s.n++; s.mu.Unlock()") + "}\n"
 	}},
 	{name: "nested locks", n: 20, growth: 11.9, work: 3600, source: func(n int) string {
@@ -73,7 +73,7 @@ var functions = []program{
 	}},
 	// Each call adds a condition to the way to all later calls, and a search examines all conditions before an instruction. Thus the growth is about
 	// the same as for checks by hand, as in if err := os.Remove(name); err != nil { os.Exit(1) }, which need 59,500 thousand statements.
-	{name: "checks", n: 75, growth: 11.6, work: 43300, source: func(n int) string {
+	{name: "checks", n: 75, growth: 9.0, work: 22300, source: func(n int) string {
 		return "func noError(err error) { if err != nil { fmt.Println(err); os.Exit(1) } }\nfunc run(name string) {\n" + each(n, "noError(os.Remove(name + \"#\"))") + "}\n"
 	}},
 }
