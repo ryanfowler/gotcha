@@ -4195,3 +4195,9 @@ next caller permits it. It now looks at up to 1024 chains, but only if none of t
 
 - The list never hides a finding. It only adds a doubt, so a list that is not complete gives no false proof.
 - Accepted limit: if none of the first 1024 chains permits the way, the finding is `likely`.
+
+**A value that the code replaces soon.** After `p.on = true; fmt.Println(p); p.on = false`, no code of the package seems to see `true`. But `Println` calls the
+method `String` of `p`, which can read the field. A library function that gets an object in an interface now counts as code that sees the value, if the
+interface has methods, or if the object has a method that libraries call for each value, such as `String` or `MarshalJSON`.
+
+- Not changed: a load between the two stores in the same function. No example showed a wrong level because of it.

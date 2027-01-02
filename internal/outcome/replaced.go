@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"go/token"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -176,8 +177,29 @@ func showsValue(instr ssa.Instruction) bool {
 		}
 		named := engine.CalleeOf(&x.Call)
 		return named == nil || named.Pkg() == nil || named.Pkg().Path() == "sync" || named.Pkg().Path() == "time" || slices.ContainsFunc(x.Call.Args, func(arg ssa.Value) bool {
-			return engine.FuncValue(engine.Origin(arg)) != nil
+			list, _ := arg.(*ssa.Slice)
+			return engine.FuncValue(engine.Origin(arg)) != nil || givesMethods(arg) || list != nil && slices.ContainsFunc(variadicOf(list), givesMethods)
 		})
 	}
 	return false
+}
+
+// calledByLibrary has the methods that functions such as fmt.Println and json.Marshal call if a value of any type has them.
+var calledByLibrary = []string{"Error", "Format", "GoString", "GobEncode", "LogValue", "MarshalBinary", "MarshalJSON", "MarshalText", "MarshalXML", "String"}
+
+// givesMethods reports whether v is an interface with an object of the package, and a library that gets it calls a method of the object.
+func givesMethods(v ssa.Value) bool {
+	boxed, ok := v.(*ssa.MakeInterface)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(engine.Deref(boxed.X.Type())).(*types.Named)
+	if !ok || boxed.Parent().Pkg == nil || named.Obj().Pkg() != boxed.Parent().Pkg.Pkg {
+		return false
+	}
+	if needed := boxed.Type().Underlying().(*types.Interface); needed.NumMethods() > 0 {
+		return true
+	}
+	methods := boxed.Parent().Prog.MethodSets.MethodSet(boxed.X.Type())
+	return slices.ContainsFunc(calledByLibrary, func(name string) bool { return methods.Lookup(named.Obj().Pkg(), name) != nil })
 }

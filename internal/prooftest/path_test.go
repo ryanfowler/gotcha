@@ -11231,6 +11231,7 @@ var pathImports = []struct {
 	{"runtime", "runtime", "_ = runtime.GC"},
 	{"debug", "runtime/debug", "_ = debug.Stack"},
 	{"slices", "slices", "_ = slices.Sort[[]int]"},
+	{"sort", "sort", "_ = sort.Ints"},
 	{"strconv", "strconv", "_ = strconv.Itoa"},
 	{"strings", "strings", "_ strings.Builder"},
 	{"sync", "sync", "_ sync.Mutex"},
