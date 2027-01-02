@@ -131,6 +131,7 @@ var inVariable = func(err error) { noErr(err) }
 var InVariable = func(err error) { noErr(err) } // each package can change it
 
 func isNil(v any)     { if v != nil && !reflect.ValueOf(v).IsNil() { panic("not nil") } }
+func isNilKey(v any)  { rv := reflect.ValueOf(v); for rv = range map[reflect.Value]int{} { }; if v != nil && !rv.IsNil() { panic("not nil") } }
 func replace(*func(error)) {}
 
 func pointer(f *failure)          { isNil(f) }
@@ -143,6 +144,7 @@ func expressionValue(err error)   { must := check.noErr; must(check{}, err) }
 func changedValue(err error)      { must := noErr; must = func(error) {}; must(err) }
 func addressValue(err error)      { must := noErr; replace(&must); must(err) }
 func rangeValue(err error)        { must := noErr; for _, must = range []func(error){nil} { }; must(err) }
+func rangeKey(err error)          { isNilKey(err) }
 func newPointer()                 { isNil(&failure{}); mark(5) }
 func typeParameter[E error](e E)  { isNil(e) }
 func parameter(must func(error), err error) { must(err) }
@@ -177,7 +179,7 @@ func mark(int) {}
 `)
 	for name, want := range map[string]int{
 		"one": 1, "call": 1, "order": 0, "chain": 1, "chainField": 0, "chainGlobal": 0, "chainChanged": 0, "chainLiteral": 0, "both": 2, "label": 2, "results": 0, "expression": 0, "good": 0, "literalInArg": 1,
-		"pointer": 0, "closure": 1, "inLiteral$1": 1, "methodValue": 1, "funcValue": 1, "expressionValue": 0, "changedValue": 0, "addressValue": 0, "rangeValue": 1, "typeParameter": 0, "parameter": 0, "packageValue": 1, "exportedValue": 0,
+		"pointer": 0, "closure": 1, "inLiteral$1": 1, "methodValue": 1, "funcValue": 1, "expressionValue": 0, "changedValue": 0, "addressValue": 0, "rangeValue": 1, "rangeKey": 0, "typeParameter": 0, "parameter": 0, "packageValue": 1, "exportedValue": 0,
 	} {
 		ifs, calls, returns := 0, 0, false
 		AnyInstr(srcFunc(t, p.SSA, name), func(instr ssa.Instruction) bool {

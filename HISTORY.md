@@ -3500,9 +3500,9 @@ The function can also be in a variable, if no code changes the variable after it
 `must := func(err error) { if err != nil { t.Fatal(err) } }`, which is usual in tests, a method value (`check := is.NoErr`), or a function. In 17
 projects, about 3000 calls run a closure that gets an error or a bool and can stop.
 
-`require.Nil(t, err)` (686 calls) uses `reflect.Value.IsNil`. The fact tells that an error that is not nil does not pass. This is not exact for an error that
-contains a nil pointer. Accepted limit: a defect that occurs only for such an error after `require.Nil` is not found. For an argument with a pointer
-type, such as `require.Nil(t, user)`, there is no fact.
+`require.Nil(t, err)` (686 calls) uses `reflect.Value.IsNil`. The fact tells that an error that is not nil does not pass. This is not exact for an error, or
+a different interface, that contains a nil pointer or a nil map. Accepted limit: a defect that occurs only for such a value after `require.Nil` is not found.
+For an argument with a pointer type, such as `require.Nil(t, user)`, there is no fact.
 
 The same search found a false proof for code with its own check: `ctx.Err()` is not nil after `<-ctx.Done()`.
 
