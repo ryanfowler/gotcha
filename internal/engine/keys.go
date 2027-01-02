@@ -752,9 +752,11 @@ func fieldsID(t *types.Struct) string {
 	h := fnv.New64a()
 	for f := range t.Fields() {
 		if !f.Exported() {
-			io.WriteString(h, f.Pkg().Path()+".")
+			io.WriteString(h, f.Pkg().Path())
+			io.WriteString(h, ".")
 		}
-		io.WriteString(h, f.Name()+" ")
+		io.WriteString(h, f.Name())
+		io.WriteString(h, " ")
 	}
 	return strconv.FormatUint(h.Sum64(), 36)
 }

@@ -31,8 +31,9 @@ type lockOrder struct {
 	fromKey, toKey   engine.LockKey
 	fromMode, toMode facts.LockMode
 	paramIdx         int // >= 0 when both locks are fields of the same parameter; -1 otherwise
-	// gates holds the other locks that are possibly held at the same time. Two
-	// orders with a common gate cannot run at the same time.
+	// gates holds the locks that are possibly held at the same time. Two orders
+	// with a common gate cannot run at the same time. All orders of one place
+	// share the map, so it also has from and to, which are no gates; see hasGate.
 	gates map[string]facts.LockMode
 	fn    *ssa.Function
 	instr ssa.Instruction
@@ -125,10 +126,7 @@ type lockPair struct{ from, to string }
 func (ds *deadlockState) checkLockOrderInversions(taken []blocking) {
 	byPair := make(map[lockPair][]*lockOrder)
 	outer := callerGates{ds.r.sched, make(map[*ssa.Function]map[string]facts.LockMode)}
-	for _, o := range lockOrders(taken) {
-		addGates(o.gates, outer.of(o.fn))
-		delete(o.gates, o.from.id)
-		delete(o.gates, o.to.id)
+	for _, o := range lockOrders(taken, &outer) {
 		k := lockPair{o.from.id, o.to.id}
 		byPair[k] = append(byPair[k], o)
 	}
@@ -209,9 +207,9 @@ func canWaitFor(sched *schedule, a, b *lockOrder) bool {
 // canRunTogether reports whether one goroutine can be at a while another one is
 // at b. No lock that both hold can then exclude them.
 func canRunTogether(sched *schedule, a, b *lockOrder) bool {
-	return !sharesGate(a.gates, b.gates) &&
-		!sharesGate(a.gates, map[string]facts.LockMode{b.from.id: b.fromMode}) &&
-		!sharesGate(b.gates, map[string]facts.LockMode{a.from.id: a.fromMode}) &&
+	return !sharesGate(a, b) &&
+		!hasGate(a, b.from.id, b.fromMode) &&
+		!hasGate(b, a.from.id, a.fromMode) &&
 		!(a.fn == b.fn && engine.MutuallyExclusive(a.instr, b.instr)) &&
 		!serializedInMain(sched, a.instr, b.instr)
 }
@@ -228,8 +226,8 @@ type blocking struct {
 }
 
 // lockOrders returns the places of the package that get a lock while they hold
-// another one.
-func lockOrders(taken []blocking) []*lockOrder {
+// another one. outer gives the locks that the callers hold.
+func lockOrders(taken []blocking, outer *callerGates) []*lockOrder {
 	var out []*lockOrder
 	for _, b := range taken {
 		fn := b.in.Fn
@@ -237,14 +235,19 @@ func lockOrders(taken []blocking) []*lockOrder {
 		if _, again := b.at.Locks[b.on.key]; !ok || again {
 			continue
 		}
+		var gates map[string]facts.LockMode
 		for _, k := range b.ownLocks() {
 			from, ok := ownerOf(fn, k)
 			if !ok || from == to || !validOrderPair(k, b.on.key) {
 				continue
 			}
+			if gates == nil {
+				gates = gatesAt(b.in, b.at)
+				addGates(gates, outer.of(fn))
+			}
 			o := &lockOrder{
 				from: from, to: to, fromKey: k, toKey: b.on.key, fromMode: b.at.Locks[k], toMode: b.on.mode, paramIdx: -1,
-				gates: gatesAt(b.in, b.at), fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after, locks: b.on.locks,
+				gates: gates, fn: fn, instr: b.instr, callee: b.callee, taken: b.on.pos, after: b.on.after, locks: b.on.locks,
 			}
 			if i := k.ParamIdx; k.Origin == engine.LockOriginParamField && k.SameRoot(b.on.key) &&
 				isValueLockPath(fn, i, k.FieldPath) && isValueLockPath(fn, i, b.on.key.FieldPath) {
@@ -385,8 +388,8 @@ func validOrderPair(a, b engine.LockKey) bool {
 func gatesAt(fi *lockset.FuncInfo, at lockset.Point) map[string]facts.LockMode {
 	out := make(map[string]facts.LockMode)
 	for k, mode := range at.Locks {
-		if lock, ok := ownerOf(fi.Fn, k); ok {
-			addGates(out, map[string]facts.LockMode{lock.id: mode})
+		if lock, ok := ownerOf(fi.Fn, k); ok && out[lock.id] != facts.LockExclusive {
+			out[lock.id] = mode
 		}
 	}
 	for k := range at.Maybe {
@@ -478,9 +481,22 @@ func (g callerGates) common(fn *ssa.Function) (map[string]facts.LockMode, bool) 
 	return common, common != nil || len(g.sched.callers[fn]) == 0
 }
 
-func sharesGate(a, b map[string]facts.LockMode) bool {
-	for k, modeA := range a {
-		if modeB, ok := b[k]; ok && (modeA == facts.LockExclusive || modeB == facts.LockExclusive) {
+// hasGate reports whether a lock that is held with the given mode excludes o, because it is a gate of o.
+func hasGate(o *lockOrder, id string, mode facts.LockMode) bool {
+	if id == o.from.id || id == o.to.id {
+		return false
+	}
+	m, ok := o.gates[id]
+	return ok && (m == facts.LockExclusive || mode == facts.LockExclusive)
+}
+
+// sharesGate reports whether a and b have a common gate.
+func sharesGate(a, b *lockOrder) bool {
+	if len(a.gates) > len(b.gates) {
+		a, b = b, a
+	}
+	for id, modeA := range a.gates {
+		if id != a.from.id && id != a.to.id && hasGate(b, id, modeA) {
 			return true
 		}
 	}
