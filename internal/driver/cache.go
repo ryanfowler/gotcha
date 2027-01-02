@@ -278,7 +278,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	}
 	return &diskCache{
 		dir:            dir,
-		configHash:     hash("results", resultSchema, s.Key()),
+		configHash:     hash("results", resultSchema+string(resultTypes()), s.Key()),
 		factConfigHash: hash("facts", factSchema, s.FactKey()),
 		loadStart:      loadStart,
 		factHashes:     make(map[*packages.Package]string),
@@ -1353,15 +1353,53 @@ func (c *diskCache) entryPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".json")
 }
 
+// resultTypes is the start of each gob stream of a pkgResult: the descriptors of its types. An entry of the cache does not have them,
+// because they are large and the same in each entry. They contain numbers that gob gives to the types in the order of their first use
+// in the process. An entry with other numbers is not readable, so the descriptors are a part of the key.
+var resultTypes = sync.OnceValue(func() []byte {
+	var buf bytes.Buffer
+	newResultEncoder(&buf)
+	return buf.Bytes()
+})
+
+// newResultEncoder returns an encoder that has written resultTypes to w.
+func newResultEncoder(w io.Writer) *gob.Encoder {
+	enc := gob.NewEncoder(w)
+	if err := enc.Encode(pkgResult{}); err != nil {
+		panic(fmt.Sprintf("the results have a type that gob cannot encode: %v", err))
+	}
+	return enc
+}
+
+// A resultDecoder has read resultTypes, and can read many entries.
+type resultDecoder struct {
+	from bytes.Reader
+	gob  *gob.Decoder
+}
+
+var resultDecoders = sync.Pool{New: func() any {
+	d := new(resultDecoder)
+	d.from.Reset(resultTypes())
+	d.gob = gob.NewDecoder(&d.from)
+	if err := d.gob.Decode(new(pkgResult)); err != nil {
+		panic(fmt.Sprintf("gob cannot read the types of the results: %v", err))
+	}
+	return d
+}}
+
 // get reads the results of a root package.
 func (c *diskCache) get(key string) (res pkgResult, ok bool) {
 	data, ok := c.getFramed(c.entryPath(key), resultFileMagic)
 	if !ok {
 		return pkgResult{}, false
 	}
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&res); err != nil {
-		return pkgResult{}, false
+	d := resultDecoders.Get().(*resultDecoder)
+	d.from.Reset(data)
+	if err := d.gob.Decode(&res); err != nil || d.from.Len() > 0 {
+		return pkgResult{}, false // and do not use d again
 	}
+	d.from.Reset(nil)
+	resultDecoders.Put(d)
 	return res, true
 }
 
@@ -1386,7 +1424,9 @@ func cacheableResult(res pkgResult) pkgResult {
 
 func (c *diskCache) put(key string, res pkgResult) {
 	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(cacheableResult(res)); err != nil {
+	enc := newResultEncoder(&buf)
+	buf.Reset()
+	if err := enc.Encode(cacheableResult(res)); err != nil {
 		return
 	}
 	c.putFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
