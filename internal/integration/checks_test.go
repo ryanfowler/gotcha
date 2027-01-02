@@ -17,6 +17,7 @@ const checkLibrary = `package check
 
 import (
 	"log"
+	"reflect"
 	"testing"
 )
 
@@ -78,6 +79,22 @@ func Must(err error) {
 	}
 }
 
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	value := reflect.ValueOf(v)
+	switch value.Kind() {
+	case reflect.Map, reflect.Ptr:
+		return value.IsNil()
+	}
+	return false
+}
+
+func Nil(t T, v any) { True(t, isNil(v)) }
+
+func NotNil(t T, v any) { True(t, !isNil(v)) }
+
 func Changed(t testing.TB, err error) {
 	err = nil
 	if err != nil {
@@ -129,6 +146,10 @@ func TestCheckedArgument(t *testing.T) {
 		{"bool", "check.True(t, X == nil)", "check.True(t, X != nil, name)"},
 		{"method", "check.New(t).NoErr(X)", "check.New(t).Err(X)"},
 		{"program", "check.Must(X)", "check.Err(t, X)"},
+		{"reflection", "check.Nil(t, X)", "check.NotNil(t, X)"},
+		{"closure", "{ must := func(err error) { t.Helper(); if err != nil { t.Fatal(err) } }; must(X) }", "{ fails := func(err error) { check.Err(t, err) }; fails(X) }"},
+		{"method value", "{ must := check.New(t).NoErr; must(X) }", "{ fails := check.New(t).Err; fails(X) }"},
+		{"function value", "{ must := check.NoErr; must(t, X) }", "{ fails := check.Err; fails(t, X) }"},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.24\n", "check/check.go": checkLibrary}
 	want, names := make(map[string]string), make(map[string]string) // for each file
@@ -188,6 +209,10 @@ func find(name string) (*user, error) {
 	for _, helper := range []string{`check.NoErr(t, other)`, `check.True(t, other == nil)`, `check.New(t).NoErr(other)`, `check.Changed(t, err)`, `check.Unless(t, err, name == "a")`, `check.Recovers(err)`} {
 		add(helper, report.RuleUseAfterError, `_, other := find("b"); u, err := find(name); if err != nil { `+helper+` }; fmt.Println(u.name); _ = other`)
 	}
+	const must = `must := func(err error) { if err != nil { t.Fatal(err) } }; `
+	add("closure in a subtest", "", must+`t.Run(name, func(t *testing.T) { u, err := find(name); if err != nil { must(err) }; fmt.Println(u.name) })`)
+	add("closure in a goroutine", "", must+`go func() { u, err := find(name); if err != nil { must(err) }; fmt.Println(u.name) }()`)
+	add("closure that the code changes", report.RuleUseAfterError, must+`must = func(err error) { fmt.Println(err) }; u, err := find(name); if err != nil { must(err) }; fmt.Println(u.name)`)
 	add("the answer in a variable of the package", "",
 		`u, err := find(name); good = err == nil; if err != nil { fmt.Println(err) }; check.True(t, good); fmt.Println(u.name)`)
 	add("the answer in a field", "",

@@ -313,6 +313,9 @@ func (e *editor) checkedCall(pkg *types.Package, call *ast.CallExpr, stmt *ast.E
 	var tests []ast.Stmt
 	for _, check := range checks {
 		t := params.At(check.Param).Type()
+		if own := e.info.TypeOf(call.Args[check.Param]); types.IsInterface(own) {
+			t = own // a rule knows the condition only for the type error, and the parameter can have the type any
+		}
 		name := &ast.Ident{NamePos: call.Args[check.Param].Pos(), Name: "arg"}
 		arg := types.NewVar(name.NamePos, pkg, name.Name, t)
 		e.info.Defs[name] = arg

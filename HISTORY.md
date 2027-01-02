@@ -3496,6 +3496,14 @@ copy of the syntax, as if the code had the check. No rule has to know helpers.
 The argument is in a variable before the call, so that the code runs it one time. A call whose argument is always wrong, such as
 `require.True(t, false)`, ends the run.
 
+The function can also be in a variable, if no code changes the variable after its declaration: a closure such as
+`must := func(err error) { if err != nil { t.Fatal(err) } }`, which is usual in tests, a method value (`check := is.NoErr`), or a function. In 17
+projects, about 3000 calls run a closure that gets an error or a bool and can stop.
+
+`require.Nil(t, err)` (686 calls) uses `reflect.Value.IsNil`. The fact tells that an error that is not nil does not pass. This is not exact for an error, or
+a different interface, that contains a nil pointer or a nil map. Accepted limit: a defect that occurs only for such a value after `require.Nil` is not found.
+For an argument with a pointer type, such as `require.Nil(t, user)`, there is no fact.
+
 The same search found a false proof for code with its own check: `ctx.Err()` is not nil after `<-ctx.Done()`.
 
 The first version stopped the analysis of `tsdb` in Prometheus with "needed too much work". The cause was not the quantity of work, but a cycle. In
@@ -3517,7 +3525,7 @@ Known gaps:
 
 - a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
 - a helper that only calls a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`; this needs a new fact about each function
-- a method value, as in `check := is.NoErr`
+- a helper in a variable that the code changes, or in a field
 - a type that ends the run, in a package that the package does not import directly
 
 ## Values that a run does not have
