@@ -38,7 +38,8 @@ func encodeTypes(w io.Writer, fset *token.FileSet, pkg *types.Package) error {
 }
 
 // decodeTypes reads what encodeTypes wrote. loaded must have all packages that the package imports, also indirectly: an importer, and not
-// this package, has the types of another package. decodeTypes adds the package to loaded. It returns an error if a necessary package is not there.
+// this package, has the types of another package. decodeTypes adds the package to loaded. It returns an error if a necessary package is not there, and then
+// loaded can have incomplete packages: do not use it again.
 func decodeTypes(data []byte, fset *token.FileSet, loaded map[string]*types.Package, path string) (*types.Package, error) {
 	pkg, err := gcexportdata.Read(bytes.NewReader(data), fset, loaded, path)
 	if err != nil {
