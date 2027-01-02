@@ -1,6 +1,7 @@
 package reach
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -170,18 +171,37 @@ type way struct {
 
 // startsBoth tells if one run of the program can start both of the runs a and b. doubt is the assumption that this needs, or "".
 func (p *Program) startsBoth(a, b arrival) (can bool, doubt string) {
-	for _, x := range p.waysTo(startOf(a)) {
-		for _, y := range p.waysTo(startOf(b)) {
+	ones, others := p.waysTo(startOf(a)), p.waysTo(startOf(b))
+	key := [2]symID{ones.id, others.id}
+	both, ok := p.both[key]
+	if !ok {
+		both = p.fitAny(ones.ways, others.ways)
+		p.both[key] = both
+	}
+	return both.can, both.doubt
+}
+
+// bothStart is a result of startsBoth.
+type bothStart struct {
+	can   bool
+	doubt string
+}
+
+// fitAny is startsBoth for the ways to start two runs.
+func (p *Program) fitAny(ones, others []way) bothStart {
+	var best bothStart
+	for _, x := range ones {
+		for _, y := range others {
 			fits, needs := p.fit(x, y)
 			if fits && needs == "" {
-				return true, ""
+				return bothStart{can: true}
 			}
-			if fits && !can {
-				can, doubt = true, needs
+			if fits && !best.can {
+				best = bothStart{true, needs}
 			}
 		}
 	}
-	return can, doubt
+	return best
 }
 
 // fit is startsBoth for two ways to start a run.
@@ -215,8 +235,14 @@ func (p *Program) isOption(value string) bool { return value != "" && !p.privacy
 // around reports whether literal is the function fn, or a function literal in it.
 func around(fn, literal string) bool { return fn == literal || strings.HasPrefix(literal, fn+"$") }
 
+// waysOfStart has the ways to start a run. Two values with the same contents have the same id.
+type waysOfStart struct {
+	ways []way
+	id   symID
+}
+
 // waysTo returns the ways to start a run.
-func (p *Program) waysTo(start startKey) []way {
+func (p *Program) waysTo(start startKey) waysOfStart {
 	if known, ok := p.ways[start]; ok {
 		return known
 	}
@@ -241,8 +267,9 @@ func (p *Program) waysTo(start startKey) []way {
 		}
 		out = append(out, w)
 	}
-	p.ways[start] = out
-	return out
+	known := waysOfStart{out, p.syms.id(fmt.Sprintf("%q", out))}
+	p.ways[start] = known
+	return known
 }
 
 // valueBehind returns the function that leads to fn and that the program uses as a value or a method of an interface; see way. ok is false if the

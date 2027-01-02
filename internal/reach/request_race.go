@@ -99,10 +99,8 @@ func (p *Program) raceOfRequests(d packageDatum, rule string) (best clash, found
 		} else if w.NotZero && !p.changes(d) {
 			own = "The old value can satisfy the condition of the write."
 		}
-		for m := range p.meetings(w.Place, w.Place) {
-			if !m.a.free() || !m.a.inRequest() || !m.b.inRequest() {
-				continue
-			}
+		requests := only(p.arrivals(w.Place), func(a arrival) bool { return a.inRequest() })
+		for m := range p.pairs(w.Access, w.Access, only(requests, func(a arrival) bool { return a.free() }), requests) {
 			assumed := p.assumed(m, w, w)
 			if own != "" {
 				assumed = append(assumed, own)
@@ -154,19 +152,29 @@ func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
 }
 
 func (p *Program) raceOfGoroutine(d packageDatum) (best clash, found bool) {
+	requests := make([][]arrival, len(d.Uses)) // for each use
+	for i, u := range d.Uses {
+		if u.free() {
+			requests[i] = only(p.arrivals(u.Place), func(a arrival) bool {
+				return a.free() && a.inRequest() && !claim.HasElement(p.syms.str(a.path))
+			})
+		}
+	}
 	for _, w := range d.Uses {
 		if !w.Write || w.Locked || w.Lazy || w.Append {
 			continue
 		}
-		for _, u := range d.Uses {
-			if !u.free() || (u.Symbol == w.Symbol && u.pkg == w.pkg) {
+		goroutines := only(p.arrivals(w.Place), func(a arrival) bool {
+			return !a.locked() && !a.inRequest() && (a.single || w.Again || a.again)
+		})
+		if len(goroutines) == 0 {
+			continue
+		}
+		for i, u := range d.Uses {
+			if u.Symbol == w.Symbol && u.pkg == w.pkg {
 				continue
 			}
-			for m := range p.meetings(u.Place, w.Place) {
-				again := !m.b.inRequest() && (m.b.single || w.Again || m.b.again)
-				if !m.a.free() || !m.a.inRequest() || m.b.locked() || !again || claim.HasElement(p.syms.str(m.a.path)) {
-					continue
-				}
+			for m := range p.pairs(u.Access, w.Access, requests[i], goroutines) {
 				assumed := p.assumed(m, u, w)
 				if !found || len(assumed) < len(best.assumed) {
 					best, found = clash{u, w, m, assumed}, true
@@ -178,6 +186,17 @@ func (p *Program) raceOfGoroutine(d packageDatum) (best clash, found bool) {
 		}
 	}
 	return best, found
+}
+
+// only returns the arrivals for which keep is true.
+func only(arrivals []arrival, keep func(arrival) bool) []arrival {
+	var out []arrival
+	for _, a := range arrivals {
+		if keep(a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // setUp reports whether the setup code gives d its value. A lazy write in a request is

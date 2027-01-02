@@ -4361,3 +4361,14 @@ different object, path, or package.
   and ran the complete `finish` pass again only to observe calls to `Program.doubts`. Recording each different function and doubt of an access once during
   `Finish` and reusing the same `Program` cut warm-run user instructions by 11.1 % on `syncthing`, 8.9 % on `moby ./daemon/...`, and 7.5 % on
   `consul`, with peak RSS down 12 to 23 %.
+
+## Faster search for request races
+
+- The search for a request race examined each pair of runs that come to a write, up to 64 x 64 for each write, and made a complete finding for each
+  pair. Now it first compares only the assumptions of the pairs, and makes one finding for the best pair.
+- `Program.pairs` leaves out a pair if an earlier one is equal in all that decides the assumptions. This occurs if handlers of different types lead to
+  one object. The names of the doubts are not a part of this comparison, but each doubt is in at least one pair: gotcha asks questions about it.
+- A program with 200 handlers and 1600 methods needed 13.7 s of CPU time for the two passes of a round, then 0.6 s with one pass. The findings and the
+  questions of each round are identical for it, and for `consul`, `moby` and `syncthing`.
+- Two arrivals at a place cannot be equal in all properties of `object`, because the bindings of a function are different. Thus the code that selected
+  one of two such arrivals had no effect.

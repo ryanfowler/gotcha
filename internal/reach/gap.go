@@ -42,7 +42,7 @@ func (p *Program) missing(use, change claim.Access) *report.Gap {
 		}
 	}
 	met := false
-	for range p.meetings(use.Place, change.Place) {
+	for range p.meetings(use, change) {
 		met = true // these runs have different second locks; see meet
 		break
 	}

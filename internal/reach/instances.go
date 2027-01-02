@@ -555,8 +555,13 @@ func (p *Program) oneObject(typ string) bool {
 	if !p.whole || !p.pkgs[packageOf(typ)] {
 		return false
 	}
-	places := here(p, p.makes[typ], func(m making) string { return m.Func })
-	return len(places) == 1 && !places[0].Many && !p.copies(typ) && p.runsOnce(places[0].Func)
+	one, ok := p.single[typ]
+	if !ok {
+		places := here(p, p.makes[typ], func(m making) string { return m.Func })
+		one = len(places) == 1 && !places[0].Many && !p.copies(typ) && p.runsOnce(places[0].Func)
+		p.single[typ] = one
+	}
+	return one
 }
 
 // copies reports whether the program can possibly make objects of a type with package reflect. The code for this needs a value of
@@ -643,8 +648,13 @@ func isInit(fn string) bool {
 // sameInstance reports whether the objects of two arrivals at one path are one object, if the paths start at root. They are if
 // the runs start with one object: two requests for one handler do, although its object can have no name.
 func (p *Program) sameInstance(a, b arrival, root string) bool {
-	return strings.HasPrefix(root, "var ") || p.oneObject(root) ||
+	return p.oneInstance(root) ||
 		sameValue(p.syms.str(a.of), p.syms.str(b.of)) || a.of == b.of && a.from.handler == b.from.handler
+}
+
+// oneInstance reports whether all runs that start with an object at root have the same one.
+func (p *Program) oneInstance(root string) bool {
+	return strings.HasPrefix(root, "var ") || p.oneObject(root)
 }
 
 // nearest returns the shortest name of the object at a path from root. The root, which can be a package variable, and each step of the path
