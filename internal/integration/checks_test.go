@@ -168,6 +168,8 @@ import "errors"
 
 type user struct{ name string }
 
+var good bool
+
 func find(name string) (*user, error) {
 	if name == "" {
 		return nil, errors.New("no name")
@@ -183,6 +185,8 @@ func find(name string) (*user, error) {
 	for _, helper := range []string{`check.NoErr(t, other)`, `check.True(t, other == nil)`, `check.New(t).NoErr(other)`, `check.Changed(t, err)`, `check.Unless(t, err, name == "a")`, `check.Recovers(err)`} {
 		add(helper, report.RuleUseAfterError, `_, other := find("b"); u, err := find(name); if err != nil { `+helper+` }; fmt.Println(u.name); _ = other`)
 	}
+	add("the answer in a variable of the package", "",
+		`u, err := find(name); good = err == nil; if err != nil { fmt.Println(err) }; check.True(t, good); fmt.Println(u.name)`)
 	rep := clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=all", "--confidence=likely", "--include-tests", "./...")
 	got := make(map[string][]string)
 	for _, f := range rep.Findings {

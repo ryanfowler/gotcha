@@ -231,6 +231,8 @@ func usesNil(outcomes *outcome.Results, step failedStep, a *inspect.Acquisition,
 			switch x := v.(type) {
 			case *ssa.Call, *ssa.Phi:
 				return x == ssa.Value(a.Call) || !engine.Dominates(x.(ssa.Instruction), a.Call)
+			case *ssa.UnOp:
+				return x.Op == token.MUL && !engine.Dominates(x, a.Call) // a variable or a field can have the answer of the code after the call
 			case *ssa.Alloc, *ssa.FreeVar:
 				return true // other code possibly changes the variable
 			}

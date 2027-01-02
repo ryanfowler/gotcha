@@ -36,6 +36,8 @@ func bad() bool { note(); return false }`, good},
 		{"changed", `func check(err error) { err = other; if err != nil { stop() } }`, nil},
 		{"changed in a literal", `func check(err error) { func() { err = nil }(); if err != nil { stop() } }`, nil},
 		{"address", `func check(err error) { set(&err); if err != nil { stop() } }; func set(*error) {}`, nil},
+		{"change in parentheses", `func check(err error) { (err) = nil; if err != nil { stop() } }`, nil},
+		{"range in parentheses", `func check(err error) { for _, (err) = range []error{nil} { }; if err != nil { stop() } }`, nil},
 		{"range", `func check(err error) { for _, err = range []error{nil} { }; if err != nil { stop() } }`, nil},
 		{"recover", `func check(err error) { defer func() { _ = recover() }(); if err != nil { stop() } }`, nil},
 		{"message", `func check(err error) { if err != nil { note() } }`, nil},
@@ -114,6 +116,13 @@ func literalInArg(err error) {
 func one(err error)               { noErr(err) }
 func call()                       { noErr(run()) }
 func order()                      { get().noErr(run()) }
+func chain(err error)             { get().noErr(err) }
+func chainField(f struct{ err error }) { get().noErr(f.err) }
+func chainGlobal()                { get().noErr(global) }
+func chainChanged(err error)      { set(&err).noErr(err) }
+func chainLiteral(err error)      { func() check { err = nil; return get() }().noErr(err) }
+func set(*error) check            { return check{} }
+var global error
 func both(err error, n int)       { two(err, n > 1) }
 func label(err error)             { again: noErr(err); if err == nil { goto again } }
 func results()                    { two(pair()) }
@@ -127,7 +136,7 @@ func wrongFormat()                { noErr(fmt.Errorf("x")); mark(3) }
 func mark(int) {}
 `)
 	for name, want := range map[string]int{
-		"one": 1, "call": 1, "order": 0, "both": 2, "label": 2, "results": 0, "expression": 0, "good": 0, "literalInArg": 1,
+		"one": 1, "call": 1, "order": 0, "chain": 1, "chainField": 0, "chainGlobal": 0, "chainChanged": 0, "chainLiteral": 0, "both": 2, "label": 2, "results": 0, "expression": 0, "good": 0, "literalInArg": 1,
 	} {
 		ifs, calls := 0, 0
 		AnyInstr(srcFunc(t, p.SSA, name), func(instr ssa.Instruction) bool {

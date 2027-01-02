@@ -149,7 +149,7 @@ func (c *checker) examine(sig *types.Signature, body *ast.BlockStmt) []Check {
 	ast.Inspect(body, func(n ast.Node) bool {
 		change := func(exprs ...ast.Expr) {
 			for _, expr := range exprs {
-				if id, ok := expr.(*ast.Ident); ok {
+				if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
 					changed[c.pass.TypesInfo.Uses[id]] = true
 				}
 			}
@@ -163,7 +163,7 @@ func (c *checker) examine(sig *types.Signature, body *ast.BlockStmt) []Check {
 			change(x.Key, x.Value)
 		case *ast.UnaryExpr:
 			if x.Op == token.AND {
-				change(ast.Unparen(x.X))
+				change(x.X)
 			}
 		case *ast.SwitchStmt:
 			if x.Tag != nil {
@@ -432,7 +432,7 @@ func (r *noReturnResult) findChecks(pass *analysis.Pass, funcs []*types.Func, de
 				return true
 			}
 			for _, check := range c.ofCall(call) {
-				if check.Result == noReturn && known.argument(call, check.Param) == notKnown && canMove(call, check.Param) {
+				if check.Result == noReturn && known.argument(call, check.Param) == notKnown && c.canMove(call, check.Param) {
 					r.checked[call.Lparen] = append(r.checked[call.Lparen], check)
 				}
 			}
@@ -447,20 +447,59 @@ func (r *noReturnResult) findChecks(pass *analysis.Pass, funcs []*types.Func, de
 	}
 }
 
-// canMove reports whether the code can get the value of argument i before the other parts of call, without a different order of two calls.
-func canMove(call *ast.CallExpr, i int) bool {
-	return !hasEffect(call.Args[i]) || !hasEffect(call.Fun) && !slices.ContainsFunc(call.Args[:i], hasEffect)
+// canMove reports whether the code can get the value of argument i before the other parts of call, with the same result.
+func (c *checker) canMove(call *ast.CallExpr, i int) bool {
+	arg, before := call.Args[i], append([]ast.Expr{call.Fun}, call.Args[:i]...)
+	if !slices.ContainsFunc(before, hasEffect) {
+		return true
+	}
+	return !hasEffect(arg) && c.isLocal(arg) && !slices.ContainsFunc(before, givesVariable)
+}
+
+// isLocal reports whether the value of expr depends only on constants and on local variables.
+func (c *checker) isLocal(expr ast.Expr) bool {
+	return !contains(expr, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr, *ast.StarExpr, *ast.IndexExpr, *ast.SliceExpr:
+			return true
+		case *ast.Ident:
+			v, ok := c.pass.TypesInfo.Uses[x].(*types.Var)
+			return ok && v.Parent() == c.pass.Pkg.Scope()
+		}
+		return false
+	})
+}
+
+// givesVariable reports whether the code in expr possibly lets other code change a local variable.
+func givesVariable(expr ast.Expr) bool {
+	return contains(expr, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return true
+		case *ast.UnaryExpr:
+			return x.Op == token.AND
+		}
+		return false
+	})
 }
 
 // hasEffect reports whether expr has a call or receives from a channel.
-func hasEffect(expr ast.Expr) (found bool) {
-	ast.Inspect(expr, func(n ast.Node) bool {
+func hasEffect(expr ast.Expr) bool {
+	return contains(expr, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			found = true
+			return true
 		case *ast.UnaryExpr:
-			found = found || x.Op == token.ARROW
+			return x.Op == token.ARROW
 		}
+		return false
+	})
+}
+
+// contains reports whether match is true for a node of expr.
+func contains(expr ast.Expr, match func(ast.Node) bool) (found bool) {
+	ast.Inspect(expr, func(n ast.Node) bool {
+		found = found || n != nil && match(n)
 		return !found
 	})
 	return found
