@@ -519,13 +519,11 @@ func hasPathAround(block *ssa.BasicBlock) bool {
 	for b := block; b.Idom() != nil; b = b.Idom() {
 		for _, other := range b.Idom().Succs {
 			if other != b && !other.Dominates(block) {
-				if slices.Contains(block.Succs, other) {
+				// Usually the paths meet again at once, as after an if statement. This needs no search through the function.
+				if slices.Contains(block.Succs, other) || slices.ContainsFunc(other.Succs, func(next *ssa.BasicBlock) bool {
+					return next != block && slices.Contains(block.Succs, next)
+				}) {
 					return true
-				}
-				for _, s := range other.Succs {
-					if s != block && slices.Contains(block.Succs, s) {
-						return true
-					}
 				}
 				others = append(others, other)
 			}
