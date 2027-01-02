@@ -136,10 +136,12 @@ func Memo[T any](c *Checker, find func() T) T {
 
 // Skip reports whether the run does not examine the code at pos: test code, usually.
 func (c *Checker) Skip(pos token.Pos) bool {
-	if !pos.IsValid() {
-		return false
-	}
-	return !c.Cfg.IncludeTests && strings.HasSuffix(c.Prog.Position(pos).Filename, "_test.go")
+	return pos.IsValid() && !c.Cfg.IncludeTests && c.InTest(pos)
+}
+
+// InTest reports whether pos is in a _test.go file.
+func (c *Checker) InTest(pos token.Pos) bool {
+	return strings.HasSuffix(c.Prog.Position(pos).Filename, "_test.go")
 }
 
 // At formats a position for a message, as "store.go:42".
