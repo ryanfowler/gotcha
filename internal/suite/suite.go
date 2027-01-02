@@ -339,6 +339,7 @@ func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 			s.unread = s.unread.For(p) // a package without a result does not get one later
 		}
 		p.Unread, p.Modules = s.unread, s.modules
+		p.Prepare()
 		return p
 	}
 }

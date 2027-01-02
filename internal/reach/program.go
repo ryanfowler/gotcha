@@ -123,8 +123,7 @@ type Program struct {
 	// before keeps the results of setBefore.
 	before map[string]map[string]bool
 	// callers holds the calls of each function; see repeat.go.
-	callers  map[string][]call
-	prepared bool // see prepare
+	callers map[string][]call
 }
 
 type packageDatum struct {
@@ -926,40 +925,19 @@ func (p *Program) variable(root, path string) variableID {
 	return variableID{p.syms.id(root), p.syms.id(path)}
 }
 
-// prepare builds the independent one-time indexes of a large program concurrently.
-// newProgram has already populated p.sole and p.behind for every call in p.calls,
-// so target and behindInterface are read-only here.
-func (p *Program) prepare() {
-	if p.prepared || len(p.calls) < 2000 {
+// Prepare builds the large tables of the program at the same time, and not each one at its first use. The program must have its Unread.
+// A builder reads only what the join made, and writes only its own table. For a small program, this gives no gain.
+func (p *Program) Prepare() {
+	if len(p.calls) < 2000 {
 		return
 	}
-	p.prepared = true
 	var wg sync.WaitGroup
-	run := func(fn func()) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fn()
-		}()
-	}
-	if p.schedule == nil {
-		run(func() { p.schedule = p.newSchedule() })
-	}
-	if p.privacy == nil {
-		run(func() { p.privacy = p.newPrivacy() })
-	}
-	if p.callers == nil {
-		run(func() { p.callers = p.findCallers() })
-	}
-	if p.running == nil {
-		run(func() { p.running = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] })) })
-	}
-	if (p.complete || p.Unread != nil) && p.public == nil {
-		run(func() { p.public = p.findPublic() })
-	}
-	if p.Unread != nil && p.calledUnread == nil {
-		run(func() { p.calledUnread = p.findCalledUnread() })
-	}
+	wg.Go(func() { p.schedule = p.newSchedule() })
+	wg.Go(func() { p.privacy = p.newPrivacy() })
+	wg.Go(func() { p.callers = p.findCallers() })
+	wg.Go(func() { p.running = p.findRunning() })
+	wg.Go(func() { p.public = p.findPublic() })
+	wg.Go(func() { p.calledUnread = p.findCalledUnread() })
 	wg.Wait()
 }
 
@@ -975,7 +953,6 @@ func (p *Program) prepare() {
 // supported one, and an unsupported finding comes last. A finding with a proven claim no
 // longer depends on the assumption that its accesses are concurrent.
 func (p *Program) Settle(findings []claim.Finding) []report.Finding {
-	p.prepare()
 	var out []report.Finding
 	type place struct {
 		file         string

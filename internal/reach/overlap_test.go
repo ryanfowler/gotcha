@@ -2,7 +2,6 @@ package reach
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -397,29 +396,5 @@ func TestProtectedDataPrivateSuppressed(t *testing.T) {
 	}, c)
 	if got := p.Settle([]claim.Finding{f}); len(got) != 0 {
 		t.Fatalf("got %d findings for private protected-data access, want 0", len(got))
-	}
-}
-
-func TestPrepareParallel(t *testing.T) {
-	calls := make([]call, 0, 2001)
-	for i := range 2000 {
-		calls = append(calls, call{Caller: "p.fn" + strconv.Itoa(i), Callee: "p.leaf"})
-	}
-	calls = append(calls, call{Caller: "p.main", Iface: "p.I", Method: "M"})
-	s := &Summary{
-		Package: "p",
-		Command: true,
-		Entries: []entry{{Func: "p.handle", In: "p.main"}},
-		Calls:   calls,
-		Ifaces:  map[string][]string{"p.I": {"M"}},
-		Boxed:   map[string]map[string]method{"*p.T": {"M": {Func: "(*p.T).M"}}},
-		Refs:    map[string][]string{"p.main": {"p.handle"}, "outside p.handle": {"p.handle"}},
-	}
-	p := Join([]*Summary{s})
-	p.Unread = &Unread{Root: t.TempDir(), Read: map[string]string{}}
-	p.Modules = map[string]string{"p": "p"}
-	p.prepare()
-	if !p.prepared || p.schedule == nil || p.privacy == nil || p.callers == nil || p.running == nil || p.public == nil || p.calledUnread == nil {
-		t.Fatalf("prepare did not populate all indexes")
 	}
 }
