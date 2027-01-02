@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/gcexportdata"
@@ -535,5 +536,120 @@ var _ rec.ExportedViaAlias[expAliasImpl]
 				}
 			}
 		})
+	}
+}
+
+// This package uses types, aliases, constants and instances of the package in compactSource.
+const userSource = `package user
+
+import (
+	"fmt"
+	"time"
+
+	"example.com/p"
+)
+
+const (
+	Wait         = 2 * time.Second
+	Mode p.Level = 3
+)
+
+type (
+	Reader  p.Reader
+	Level   p.Level
+	Tree    struct{ p.Tree }
+	Texts   = p.List[string]
+	Pair    = p.Pair[*Tree]
+	Link    p.Alias
+	Own[T fmt.Stringer] struct{ All map[string]p.List[T] }
+)
+
+var (
+	Private = p.Private
+	Literal = p.Literal
+	Sorted  p.Box[p.Pair[Own[time.Duration]]]
+)
+
+func (t *Tree) Same(other p.Alias) (p.Self, error) { return nil, nil }
+`
+
+// The types of a package stay the same if gotcha writes and reads them, and they use the types of the packages that were read before.
+func TestEncodeTypes(t *testing.T) {
+	fset := token.NewFileSet()
+	std := importer.ForCompiler(fset, "source", nil)
+	source := mapImporter{}
+	check := func(path, text string) {
+		t.Helper()
+		file, err := parser.ParseFile(fset, path+".go", text, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conf := types.Config{Importer: importerFunc(func(path string) (*types.Package, error) {
+			if pkg := source[path]; pkg != nil {
+				return pkg, nil
+			}
+			return std.Import(path)
+		})}
+		pkg, err := conf.Check(path, fset, []*ast.File{file}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source[path] = pkg
+	}
+	check("example.com/p", compactSource+"\ntype Level int\n")
+	check("example.com/user", userSource)
+
+	files := make(map[string][]byte)
+	loaded := map[string]*types.Package{"unsafe": types.Unsafe}
+	var load func(pkg *types.Package)
+	load = func(pkg *types.Package) {
+		if loaded[pkg.Path()] != nil {
+			return
+		}
+		for _, imported := range pkg.Imports() {
+			load(imported)
+		}
+		var buf bytes.Buffer
+		if err := encodeTypes(&buf, fset, pkg); err != nil {
+			t.Fatal(err)
+		}
+		files[pkg.Path()] = buf.Bytes()
+		read, err := decodeTypes(buf.Bytes(), fset, loaded, pkg.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := types.NewPackage("", "") // no original package
+		got, want := describePackage(t, fset, read, pkg), describePackage(t, fset, compactPackage(pkg), other)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: got %s\nwant %s", pkg.Path(), strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	load(source["example.com/user"])
+
+	user, p := loaded["example.com/user"], loaded["example.com/p"]
+	field := user.Scope().Lookup("Tree").Type().Underlying().(*types.Struct).Field(0)
+	if field.Type() != p.Scope().Lookup("Tree").Type() {
+		t.Error("the package has its own copy of a type of another package")
+	}
+	if bytes.Contains(files["example.com/user"], []byte("Counter")) {
+		t.Error("the file has the fields of a type of another package")
+	}
+
+	delete(loaded, "example.com/user")
+	delete(loaded, "example.com/p")
+	if _, err := decodeTypes(files["example.com/user"], fset, loaded, "example.com/user"); err == nil {
+		t.Error("no error without the package with the types")
+	}
+}
+
+// A type that its package does not declare has no name for the reader.
+func TestEncodeTypesLocal(t *testing.T) {
+	other := types.NewPackage("example.com/other", "other")
+	local := types.NewNamed(types.NewTypeName(token.NoPos, other, "local", nil), types.Typ[types.Int], nil)
+	pkg := types.NewPackage("example.com/p", "p")
+	pkg.Scope().Insert(types.NewVar(token.NoPos, pkg, "X", local))
+	pkg.MarkComplete()
+	if err := encodeTypes(new(bytes.Buffer), token.NewFileSet(), pkg); err == nil {
+		t.Error("no error for a type that the reader cannot find")
 	}
 }

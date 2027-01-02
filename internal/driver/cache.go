@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -34,7 +33,7 @@ import (
 
 const (
 	factsFileMagic  = "GTFA"
-	typesFileMagic  = "GTT2"
+	typesFileMagic  = "GTT3"
 	resultFileMagic = "GTRE"
 )
 
@@ -1066,7 +1065,7 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 	return sum
 }
 
-// getTypes reads the stored position-free type digest and gcexportdata payload
+// getTypes reads the stored position-free type digest and the data of encodeTypes
 // from the .types cache file for key.
 func (c *diskCache) getTypes(key string) (exportData []byte, noPosSum [sha256.Size]byte, ok bool) {
 	if key == "" {
@@ -1095,9 +1094,9 @@ func (c *diskCache) typesByKey(n *pkgNode, key string, fset *token.FileSet, mu *
 		}
 	}
 	mu.Lock()
-	tpkg, err := gcexportdata.Read(bytes.NewReader(exportData), fset, imports, n.pkg.PkgPath)
+	tpkg, err := decodeTypes(exportData, fset, imports, n.pkg.PkgPath)
 	mu.Unlock()
-	if err != nil || tpkg == nil {
+	if err != nil {
 		return nil, nil, [sha256.Size]byte{}, false
 	}
 	return tpkg, collectExportFiles(fset, tpkg), noPosSum, true
@@ -1148,7 +1147,7 @@ func collectExportFiles(fset *token.FileSet, pkg *types.Package) []*token.File {
 }
 
 // writeTypes computes the position-free type digest of n.tpkg and writes
-// [noPosSum || gcexportdata] to n's .types cache file.
+// [noPosSum || data of encodeTypes] to n's .types cache file.
 func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]byte, bool) {
 	var noPosSum [sha256.Size]byte
 	if !isImmutablePkg(n.pkg) {
@@ -1156,7 +1155,7 @@ func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]by
 	}
 	var buf bytes.Buffer
 	buf.Write(noPosSum[:])
-	if err := gcexportdata.Write(&buf, fset, n.tpkg); err != nil {
+	if err := encodeTypes(&buf, fset, n.tpkg); err != nil {
 		return noPosSum, false
 	}
 	c.stored.Store(true)
@@ -1166,7 +1165,7 @@ func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]by
 
 // storeTypes writes the exported types of n to disk if they are available.
 // On a content-key hit, it records n's output digests in memory and skips
-// gcexportdata.Write: importers in this run use n.tpkg from memory, and a
+// encodeTypes: importers in this run use n.tpkg from memory, and a
 // later run either hits rootCacheKey or rebuilds types cheaply via typesOnly.
 func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
 	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {

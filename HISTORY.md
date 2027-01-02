@@ -4579,7 +4579,7 @@ A generated program has 10,040 packages and 3,000 findings. It ran with an empty
   current packages, and memory that the collector did not free yet. With `GOGC`, the work of the collector depends on the allocated bytes, and only a little on the
   memory in use.
 - Writing the types of the packages to the cache makes 34 % of all allocated bytes of a run of `kubernetes ./...` with an empty cache, and 18 % of the generated
-  program. This is the largest single part that is known now.
+  program. The next section removes most of it.
 - Rejected: the join of the summaries uses the lists of names of a summary without a copy. It saves 6 of 205 MB, and no clear time.
 - Rejected: one table of texts for all summaries. It needs a lock, and it saves only 17 MB more.
 - Rejected: a list of the fields with text, in place of a walk through the types of a summary. It needs twice the code, a new field is easy to forget, and
@@ -4587,6 +4587,29 @@ A generated program has 10,040 packages and 3,000 findings. It ran with an empty
 - Rejected: one copy of equal tests of fields (180 MB to 170 MB).
 - Rejected: the second round uses parts of the first program again. Each table depends on the names and calls of all packages. A complete round now needs about
   3.5 s for 10,000 packages, and at most 1.5 s of it is for the parts that could stay.
+
+## The types of the packages in the cache
+
+- The cache keeps the types of each package for the packages that import it. `gcexportdata` also writes all types of other packages that the package can
+  reach. In `kubernetes ./...`, about 99 % of the written data was such copies, and the write needed 23 % of the CPU time of a run with an empty cache.
+- Now each file has only the declarations of its own package, and the names of the other types. `decodeTypes` finds them in the packages that gotcha read before.
+  The public interface of `gcexportdata` has no option for this. So `encodeTypes` gives it a copy of the package in which each type of another package has only
+  its name, its type parameters, and its kind. The kind is necessary: with a structure in place of an interface, `go/types` puts each constraint into one more
+  interface, and the package gets a different hash.
+- A package now needs the files of all its dependencies, and not only of its direct ones. The second analysis (`decide`) thus reads more files, but small ones.
+- The findings are identical. In kubernetes, consul, and pebble, the types of each package are the same after a round trip in the old and in the new format.
+
+| Instructions | Before | After |
+| --- | --- | --- |
+| `kubernetes ./...`, empty cache | 811 B | 616 B |
+| lines move in `pkg/apis/core/types.go` | 90 B | 67 B |
+| then an edit in `pkg/scheduler/scheduler.go` | 139 B | 53 B |
+| a new type in `pkg/apis/core/types.go` | 367 B | 263 B |
+| `consul ./...`, empty cache | 578 B | 553 B |
+| lines move in `agent/structs/structs.go` | 149 B | 142 B |
+| `syncthing ./...`, empty cache | 128 B | 127 B |
+
+The files with the types have 11 MB and not 855 MB on kubernetes, and the complete cache has 203 MB and not 1,009 MB.
 
 ## A test for the growth of the work
 
