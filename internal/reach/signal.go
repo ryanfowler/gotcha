@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"slices"
+
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -18,6 +20,41 @@ import (
 // The names of two channels can be equal although the channels are different, and a goroutine can use data after its signal. So the answer
 // is never that there surely is an order.
 
+// funcWaits holds the instructions of a function that ordered examines for each goroutine that the function starts.
+type funcWaits struct {
+	fn    *ssa.Function
+	locks []*ssa.Call // the calls for which Signals.LocksElse is true
+	waits []wait
+}
+
+// wait is an instruction, which starts no goroutine, with its signals.
+type wait struct {
+	instr   ssa.Instruction
+	signals []engine.Signal
+}
+
+// waitsOf returns the waits of fn. It keeps them for the next call, which is usually for the same function.
+func (s *summarizer) waitsOf(fn *ssa.Function) *funcWaits {
+	if s.waits != nil && s.waits.fn == fn {
+		return s.waits
+	}
+	s.waits = &funcWaits{fn: fn}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && s.signals.LocksElse(call) {
+				s.waits.locks = append(s.waits.locks, call)
+			}
+			if _, starts := instr.(*ssa.Go); starts {
+				continue // the waits of another goroutine
+			}
+			if signals := s.signals.At(instr); len(signals) > 0 {
+				s.waits.waits = append(s.waits.waits, wait{instr, signals})
+			}
+		}
+	}
+	return s.waits
+}
+
 // ordered reports whether two runs of fn possibly start their goroutines with the instruction at so that they never run at the same time.
 // held has the locks of fn at this instruction. There are three forms:
 //
@@ -29,31 +66,23 @@ func (s *summarizer) ordered(fn *ssa.Function, at ssa.CallInstruction, held lock
 	if len(gives) == 0 {
 		return false
 	}
-	mayHold := held.MayHold()
+	known := s.waitsOf(fn)
+	mayHold := held.MayHold() || slices.ContainsFunc(known.locks, func(call *ssa.Call) bool { return engine.MayPrecede(call, at, nil) })
 	frees := func(instr ssa.Instruction) bool { return freesAll(instr, held) }
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && s.signals.LocksElse(call) && engine.MayPrecede(call, at, nil) {
-				mayHold = true
-			}
+	for _, e := range known.waits {
+		if e.instr == at {
+			continue
 		}
-	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, starts := instr.(*ssa.Go); starts || instr == at {
-				continue // the waits of another goroutine
+		_, deferred := e.instr.(*ssa.Defer)
+		for _, w := range e.signals {
+			if !w.WaitsFor(gives) {
+				continue
 			}
-			_, deferred := instr.(*ssa.Defer)
-			for _, w := range s.signals.At(instr) {
-				if !w.WaitsFor(gives) {
-					continue
-				}
-				if !w.Made() && !deferred && engine.MayPrecede(instr, at, nil) && (!w.TakesLock() || handsOver(instr, at)) {
-					return true
-				}
-				if mayHold && (deferred || engine.Reaches(at, instr, frees, nil)) {
-					return true
-				}
+			if !w.Made() && !deferred && engine.MayPrecede(e.instr, at, nil) && (!w.TakesLock() || handsOver(e.instr, at)) {
+				return true
+			}
+			if mayHold && (deferred || engine.Reaches(at, e.instr, frees, nil)) {
+				return true
 			}
 		}
 	}

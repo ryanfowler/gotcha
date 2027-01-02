@@ -162,6 +162,7 @@ type summarizer struct {
 	noted    []noted                            // see note
 	branches map[*ssa.Function]map[*ssa.If]bool // the if statements that sidesOf names
 	signals  *engine.Signals
+	waits    *funcWaits // see waitsOf
 	names    names
 	inTurn   bool // see engine.Serving
 }
