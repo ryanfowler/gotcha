@@ -346,11 +346,11 @@ func parameterOf(fn *ssa.Function, v ssa.Value) int {
 	return slices.Index(fn.Params, p)
 }
 
-// numberOf returns the value of an integer constant, or of a bool constant as 0 or 1.
+// numberOf returns the value of an integer constant, of a bool constant as 0 or 1, or of nil as 0.
 func numberOf(v ssa.Value) (int64, bool) {
 	k, ok := v.(*ssa.Const)
 	if !ok || k.Value == nil {
-		return 0, false
+		return 0, ok && k.IsNil()
 	}
 	switch k.Value.Kind() {
 	case constant.Bool:
@@ -398,12 +398,15 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 		}
 		stop := r.mayStop(call)
 		if stop == nil {
-			return false
+			return r.judgesFailure(call, nil)
 		}
 		for i, arg := range call.Common().Args {
 			if isError(arg.Type()) && isExamined(arg) && !r.prog.ChecksArg(call, i) { // the way has the condition of a check
 				return true
 			}
+		}
+		if r.judgesFailure(call, stop) {
+			return true
 		}
 		b := instr.Block()
 		if end != nil && b.Dominates(end) && !r.neverReturns(call) {
@@ -419,6 +422,126 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 		}
 		return !runs
 	}
+}
+
+// judgesFailure reports whether the function that call runs possibly stops because of an argument that tells about a failure: an error, or a
+// bool that the code calculates from one, as in is.True(err == nil). stop is the fact about the function, or nil.
+func (r *Results) judgesFailure(call ssa.CallInstruction, stop *facts.MayStop) bool {
+	common := call.Common()
+	if stop != nil {
+		return slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool {
+			return c.Param < len(common.Args) && tellsFailure(common.Args[c.Param]) && !r.prog.ChecksArg(call, c.Param)
+		})
+	}
+	return common.IsInvoke() && slices.ContainsFunc(common.Args, tellsFailure) && r.methodJudges(common)
+}
+
+// tellsFailure reports whether the argument v is an error, or a bool that the code calculates from one. The parameter can have the type any.
+func tellsFailure(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.ChangeInterface:
+		v = x.X
+	case *ssa.MakeInterface:
+		v = x.X
+	}
+	if basic, ok := v.Type().Underlying().(*types.Basic); !isError(v.Type()) && !(ok && basic.Info()&types.IsBoolean != 0) {
+		return false // such as a text for a message
+	}
+	seen := make(map[ssa.Value]bool)
+	var usesError func(v ssa.Value) bool
+	usesError = func(v ssa.Value) bool {
+		if _, ok := v.(*ssa.Const); ok || seen[v] {
+			return false
+		}
+		seen[v] = true
+		if isError(v.Type()) {
+			return true
+		}
+		switch x := v.(type) {
+		case *ssa.Phi:
+			return slices.ContainsFunc(x.Edges, usesError) || slices.ContainsFunc(selectors(x), usesError)
+		case *ssa.BinOp, *ssa.UnOp, *ssa.Call, *ssa.Extract, *ssa.TypeAssert, *ssa.ChangeInterface, *ssa.MakeInterface:
+			return slices.ContainsFunc(x.(ssa.Instruction).Operands(nil), func(op *ssa.Value) bool { return usesError(*op) })
+		}
+		return false
+	}
+	return usesError(v)
+}
+
+// selectors returns the conditions between the block that dominates x and the block of x. They select the edge of x, as in a && b.
+func selectors(x *ssa.Phi) []ssa.Value {
+	var conditions []ssa.Value
+	seen := map[*ssa.BasicBlock]bool{x.Block(): true}
+	work := slices.Clone(x.Block().Preds)
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		if branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If); ok {
+			conditions = append(conditions, branch.Cond)
+		}
+		if b != x.Block().Idom() {
+			work = append(work, b.Preds...)
+		}
+	}
+	return conditions
+}
+
+// interfaceMethod is a method of an interface. An interface that embeds a different one has the same method, but fewer types implement it.
+type interfaceMethod struct {
+	iface  types.Type
+	method *types.Func
+}
+
+// methodJudges reports whether the method of an interface that call runs possibly does not return. It looks at the types of this package, and of
+// the packages that it imports. Without a type that has the method, nothing shows that it returns, but a method with a result usually does.
+func (r *Results) methodJudges(call *ssa.CallCommon) bool {
+	key := interfaceMethod{call.Value.Type(), call.Method}
+	if known, ok := r.judges.Load(key); ok {
+		return known.(bool)
+	}
+	found, stops := false, false
+	iface := key.iface.Underlying().(*types.Interface)
+	for _, pointer := range r.visibleTypes() {
+		if !types.Implements(pointer, iface) {
+			continue
+		}
+		obj, _, _ := types.LookupFieldOrMethod(pointer, false, call.Method.Pkg(), call.Method.Name())
+		if method, ok := obj.(*types.Func); ok && !types.IsInterface(method.Signature().Recv().Type()) { // not from an embedded interface
+			found = true
+			stops = stops || r.methodMayStop(method)
+		}
+	}
+	known, _ := r.judges.LoadOrStore(key, stops || !found && call.Signature().Results().Len() == 0)
+	return known.(bool)
+}
+
+// visibleTypes returns the pointers to the types with methods that this package, or a package that it imports, gives a name.
+func (r *Results) visibleTypes() []*types.Pointer {
+	r.visibleOnce.Do(func() {
+		for _, pkg := range append([]*types.Package{r.pass.Pkg}, r.pass.Pkg.Imports()...) {
+			for _, name := range pkg.Scope().Names() {
+				if named, ok := pkg.Scope().Lookup(name).(*types.TypeName); ok {
+					if pointer := types.NewPointer(named.Type()); types.NewMethodSet(pointer).Len() > 0 {
+						r.visible = append(r.visible, pointer)
+					}
+				}
+			}
+		}
+	})
+	return r.visible
+}
+
+// methodMayStop reports whether the code of the method possibly does not return.
+func (r *Results) methodMayStop(method *types.Func) bool {
+	if method.Pkg() == r.pass.Pkg {
+		fn := r.prog.SSA.Pkg.Prog.FuncValue(method.Origin())
+		return fn != nil && r.stops[fn] != nil
+	}
+	return r.pass.ImportObjectFact(method.Origin(), new(facts.MayStop))
 }
 
 // givesComparedError reports whether the code compares the error that the call gives. A different use is not sufficient: a statement such
