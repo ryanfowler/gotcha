@@ -59,7 +59,8 @@ func TestKeptPaths(t *testing.T) {
 		}
 	}
 	t.Run("search", func(t *testing.T) { check(t, false) })
-	m := &meter{prog: prog}
+	m := new(meter)
+	m.prog.Store(prog)
 	meters.Store(prog, m)
 	t.Cleanup(func() { meters.Delete(prog) })
 	t.Run("kept", func(t *testing.T) { check(t, true) })

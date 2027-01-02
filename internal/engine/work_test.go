@@ -62,3 +62,24 @@ func TestLimitWork(t *testing.T) {
 		t.Errorf("err = %v for a package without a search", err)
 	}
 }
+
+// TestLimitWorkForgetsPrograms checks that no program of a package stays in memory after the end of its analysis. A package can have two: the
+// first one shows which calls end the run.
+func TestLimitWorkForgetsPrograms(t *testing.T) {
+	pkg := types.NewPackage("p", "p")
+	first, second := &ssa.Function{Prog: new(ssa.Program)}, &ssa.Function{Prog: new(ssa.Program)}
+	end := LimitWork(pkg, 100)
+	startMeter(first.Prog, pkg)
+	startMeter(second.Prog, pkg)
+	if meterOf(second) == nil {
+		t.Error("the second program has no limit")
+	}
+	if err := end(); err != nil {
+		t.Error(err)
+	}
+	for name, fn := range map[string]*ssa.Function{"first": first, "second": second} {
+		if _, known := meters.Load(fn.Prog); known || meterOf(fn) != nil {
+			t.Errorf("the %s program is still there", name)
+		}
+	}
+}
