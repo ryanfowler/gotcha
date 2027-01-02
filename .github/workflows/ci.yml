@@ -43,7 +43,7 @@ jobs:
       - run: go build -o /dev/null .
       # Other jobs run the packages that this step leaves out.
       - run: |
-          packages=$(go list ./... | grep -Ev '/internal/(cli|integration|prooftest|eval)$')
+          packages=$(go list ./... | grep -Ev '/internal/(cli|integration|prooftest|eval|growth)$')
           go test -vet=off -count=1 -timeout 10m $packages
         shell: bash # with pipefail, so that an error of go list stops the step
 
@@ -89,6 +89,17 @@ jobs:
         with:
           version: ${{ env.GO_VERSION }}
       - run: .github/test-shard.sh ./internal/prooftest ${{ matrix.part }} 3
+
+  # Count the work for generated programs of two sizes, to find code that is much too slow for large programs.
+  test-growth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
+        with:
+          version: ${{ env.GO_VERSION }}
+      - run: go test -vet=off -count=1 -timeout 10m -v ./internal/growth
 
   # Compare the findings in the complete corpus with the reviewed findings of the ledgers. Each group of modules has its own runner.
   precision:
@@ -155,7 +166,7 @@ jobs:
   # The rules of the repository require only this job. Add each new job that must pass to its list.
   ci-ok:
     if: always()
-    needs: [test, test-command, test-integration, test-proof, precision]
+    needs: [test, test-command, test-integration, test-proof, test-growth, precision]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -178,6 +189,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - run: go vet ./... && go build -o /dev/null . && go test -vet=off -run '^$' ./...
+      # The program with counters that the job test-growth builds.
+      - run: go build -o /dev/null -buildvcs=false -cover -covermode=count -coverpkg=github.com/ryanfowler/gotcha/...,slices .
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
