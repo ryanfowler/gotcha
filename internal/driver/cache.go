@@ -1461,17 +1461,18 @@ func writeAtomicFile(path string, data []byte) {
 	cleanup = false
 }
 
-// The cache removes the files that no run used for maxUnused, and then the least
-// recently used files until the others have at most maxCacheBytes. Each build of
-// gotcha makes new files for all packages: about 35 MB for a project with 2500
-// packages and dependencies. Thus the limit has space for many builds.
+// The cache removes the files that no run used for maxUnused, and then other files
+// until the rest has at most maxCacheBytes; see prune. Each build of gotcha makes new
+// files for all packages: about 500 MB for a part of kubernetes with 2950 packages and
+// dependencies. The limit must be larger than the files of one program. If not, each
+// run removes files that the next run needs.
 //
 // As the build cache of Go does, the cache writes the time of the last use only if
 // the old one is older than usePrecision. A run that stores nothing looks for files
 // to remove at most once in each pruneInterval.
 const (
 	maxUnused     = 7 * 24 * time.Hour
-	maxCacheBytes = 512 << 20
+	maxCacheBytes = 10 << 30
 	usePrecision  = time.Hour
 	pruneInterval = 24 * time.Hour
 	pruneMarker   = ".gotcha-last-prune"

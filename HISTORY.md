@@ -4508,6 +4508,11 @@ different object, path, or package.
   was smaller than the loop combinations in `knows` gave -3.5 % instructions but only -0.9 % warm wall time (2.71 s to 2.68 s) on `tailscale ./...`
   for +41 lines.
 
+- The cache had a limit of 512 MB, and a run removed the files above this limit before it settled the findings. A part of kubernetes
+  (`./pkg/...`) already needs 511 MB. In a larger project, a run thus removed the types and the facts that it just stored, and then analyzed the
+  dependencies again to settle the findings. With a limit that is too small for it (64 MB, and 224 MB of files), the first run of consul needed 98 s
+  and not 55 s, with the same findings. The limit is now 10 GB, and the run removes files only after it settled the findings.
+
 ## A test for the growth of the work
 
 - `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of
