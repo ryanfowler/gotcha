@@ -3,6 +3,7 @@ package outcome
 import (
 	"go/constant"
 	"go/token"
+	"iter"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -45,13 +46,20 @@ type chain struct {
 }
 
 const (
-	maxChains = 64 // for one function
-	maxChain  = 6  // calls
+	maxChains    = 64   // that the search examines first for one function
+	maxAllChains = 1024 // that it examines if none of the first ones permits the way
+	maxChain     = 6    // calls
 )
 
-// chainsTo returns the chains of calls to fn, or nil if other code can call fn, or if no run gets to fn.
-func (r *Results) chainsTo(fn *ssa.Function) []chain {
-	if known, ok := r.chains.Load(fn); ok {
+// chainsOf is a question for the chains of calls to fn. The answer has not more than limit chains.
+type chainsOf struct {
+	fn    *ssa.Function
+	limit int
+}
+
+// chainsTo returns the first chains of calls to a function, or nil if other code can call it, or if no run gets to it.
+func (r *Results) chainsTo(of chainsOf) []chain {
+	if known, ok := r.chains.Load(of); ok {
 		return known.([]chain)
 	}
 	var chains []chain
@@ -62,7 +70,7 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 			if !r.prog.IsUnused(fn) {
 				chains = append(chains, c)
 			}
-			return len(chains) < maxChains
+			return len(chains) < of.limit
 		}
 		for _, call := range calls {
 			caller := call.Parent()
@@ -77,19 +85,31 @@ func (r *Results) chainsTo(fn *ssa.Function) []chain {
 		}
 		return true
 	}
-	if _, known := r.prog.CallsOf(fn); known {
-		add(fn, chain{})
+	if _, known := r.prog.CallsOf(of.fn); known {
+		add(of.fn, chain{})
 	}
-	r.chains.Store(fn, chains)
+	r.chains.Store(of, chains)
 	return chains
 }
 
-// runsOf is chainsTo, but has a chain without calls if there is none: the function itself then tells about its runs.
-func (r *Results) runsOf(fn *ssa.Function) []chain {
-	if chains := r.chainsTo(fn); len(chains) > 0 {
-		return chains
+// runsOf gives the chains of calls to fn, or a chain without calls if there is none: the function itself then tells about its runs. If fn has
+// more than maxAllChains, the rest is missing. A user must thus not take the list as complete for a proof.
+func (r *Results) runsOf(fn *ssa.Function) iter.Seq[chain] {
+	return func(yield func(chain) bool) {
+		chains := r.chainsTo(chainsOf{fn, maxChains})
+		if len(chains) == 0 {
+			yield(chain{})
+			return
+		}
+		for i := 0; i < len(chains); i++ {
+			if !yield(chains[i]) {
+				return
+			}
+			if i == maxChains-1 {
+				chains = r.chainsTo(chainsOf{fn, maxAllChains}) // it starts with the same ones
+			}
+		}
 	}
-	return []chain{{}}
 }
 
 // factsAt returns what a run knows at the call, the last one of the chain c.
@@ -423,7 +443,7 @@ func (r *Results) excludes(to ssa.Instruction) *Open { return r.neverAbove(to, U
 // neverAbove returns a condition around to if each chain of calls has one for which the answer of permits is at most most, or nil.
 func (r *Results) neverAbove(to ssa.Instruction, most Possibility) *Open {
 	var open *Open
-	for _, c := range r.runsOf(to.Parent()) {
+	for c := range r.runsOf(to.Parent()) {
 		excluded := r.excludedAt(c, to, most)
 		if excluded == nil {
 			return nil
@@ -449,7 +469,7 @@ func (r *Results) underCallers(w Way, found *Found) *Found {
 	var open *Open
 	b := w.Start.Block
 	path := w.pathOf(found)
-	for _, c := range r.runsOf(b.Parent()) {
+	for c := range r.runsOf(b.Parent()) {
 		if excluded := r.excludedAt(c, b.Instrs[0], Unclear); excluded != nil {
 			open = excluded
 			continue

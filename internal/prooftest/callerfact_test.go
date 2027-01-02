@@ -1,6 +1,7 @@
 package prooftest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/report"
@@ -136,6 +137,26 @@ func run(flag bool) {
 	open(c)
 }
 `},
+	manyCallers("callersmany", 70, `if c.on { open(c) }`, "file"),
+	manyCallers("callersfew", 3, `if c.on { open(c) }`, "file"),
+	manyCallers("callersmanynever", 70, ``, ""),
+	manyCallers("callersfewnever", 3, ``, ""),
+}
+
+// manyCallers returns a program with n calls of open that do not permit its leak, and then the code last.
+func manyCallers(name string, n int, last, shows string) pathCase {
+	return pathCase{name: name, rule: report.RuleResourceLeak, shows: shows, code: openCode + `
+func demo() {
+	c := &config{on: len(os.Args) > 0}
+	run(c)
+	end(c)
+}
+
+func run(c *config) {` + strings.Repeat("\n\tif !c.on { open(c) }", n) + `
+}
+
+func end(c *config) { ` + last + ` }
+`}
 }
 
 // TestCallerFacts is TestPathsOccur for callerFactCases.

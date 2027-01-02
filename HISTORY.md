@@ -4189,3 +4189,9 @@ Conditions about the field after the store then count again.
   `if !flag { open(c) }`. The same is true if the call depends on the result of the change, as in `if err := c.load(); err != nil { return }`. The
   finding then stays `likely`.
 - The opposite form has no false proof: after `c := &config{on: true}; c.off()`, the finding was `likely`, and it still is.
+
+**Functions with many callers.** gotcha knew at most 64 chains of calls to a function. If these did not permit a way, the finding was `likely`, also if the
+next caller permits it. It now looks at up to 1024 chains, but only if none of the first 64 permits the way. So there is almost no cost.
+
+- The list never hides a finding. It only adds a doubt, so a list that is not complete gives no false proof.
+- Accepted limit: if none of the first 1024 chains permits the way, the finding is `likely`.
