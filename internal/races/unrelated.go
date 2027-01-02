@@ -302,13 +302,16 @@ type speakerKey struct {
 	starter bool
 }
 
+// relayGroup holds the goroutines and the function literals of a function that have the same operations. Many goroutines are often equal here,
+// so spokenAfter examines each group only once.
 type relayGroup struct {
 	ops        []engine.Signal
-	spawnAt    ssa.Instruction // non-nil if at least one spawn has ops
-	multiSpawn bool            // true if >= 2 distinct spawn call sites have ops
-	funcs      []*ssa.Function // non-starter functions in the same frame with ops
+	spawnAt    ssa.Instruction // the first instruction that starts such a goroutine, or nil
+	multiSpawn bool            // a different instruction also starts one
+	funcs      []*ssa.Function // the functions in the frame of the function, without the function itself
 }
 
+// relayGroups returns the groups of the function of s, without the goroutines and the functions that have no operation.
 func (c *checker) relayGroups(s *summary) []relayGroup {
 	if groups, ok := c.namedGroups[s]; ok {
 		return groups
