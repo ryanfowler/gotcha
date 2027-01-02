@@ -4461,7 +4461,7 @@ different object, path, or package.
 - Editing one file in a widely imported package previously invalidated the source-based cache key of every transitive importer (for example, 40 s for
   one file in `kubernetes` `pkg/apis/core/types.go`).
 - Now each package also has a position-free content key built from its own inputs plus its dependencies' transitive position-free exported types
-  (`hashPkgTypesNoPos`) and transitive `.facts` hashes. Root results are stored under the content key only when a reflection walk (`hasDepPosition`)
+  (`hashPkgTypesNoPos`) and transitive `.facts` hashes. A run uses the root result of a content key only when a reflection walk (`hasDepPosition`)
   confirms no string in the result cites a foreign `.go`/`.s` file or foreign `<file>.go:<line>`. Content-key hits never load `.types`: leaf roots
   skip all work, while intermediate packages rebuild fresh `.types` with exact positions via the existing types-only path without running analyzers.
 - Measurement across 2,098 real roots (`moby ./daemon/...` 260/260, `consul ./...` 356/356, `kubernetes ./...` 1,482/1,482) showed 100 % have no

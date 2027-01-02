@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -224,7 +223,7 @@ type diskCache struct {
 // pkgNode. All fields are managed by diskCache.
 type pkgContentKeys struct {
 	factKey             string // content key for .facts
-	rootKey             string // content key for .json (only stored if !hasDepPosition)
+	rootKey             string // content key for .json (only used if !hasDepPosition)
 	transTypesNoPosHash string // transitive exported types without positions
 	transFactsHash      string // transitive exported facts
 }
@@ -724,7 +723,7 @@ func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
 		if targetRootKey, ok = c.getRef(n.content.rootKey); !ok {
 			return false, false
 		}
-		if res, ok = c.get(targetRootKey); !ok {
+		if res, ok = c.get(targetRootKey); !ok || hasDepPosition(n.pkg, res) {
 			return false, false
 		}
 	}
@@ -817,12 +816,10 @@ func (c *diskCache) contentRootKeyParts(contentFactKey string) []keyPart {
 	}
 }
 
-var depFileLineRe = regexp.MustCompile(`([^\s:'"()]+\.go):\d+`)
-
-// hasDepPosition reports whether any string in res records a file path outside
-// pkg's own source files, or mentions a foreign "<file>.go:<line>" reference.
-// Such results cannot be cached under a position-free content key because a
-// line move in a dependency would make the stored line stale.
+// hasDepPosition reports whether any string in res is the path of a file that is
+// not one of pkg, or mentions such a file, as in "written at other.go:12". An
+// edit that only moves lines in a dependency keeps the content key, so the line
+// in such a result can be old.
 func hasDepPosition(pkg *packages.Package, res pkgResult) bool {
 	own := make(map[string]bool)
 	ownBase := make(map[string]bool)
@@ -834,19 +831,17 @@ func hasDepPosition(pkg *packages.Package, res pkgResult) bool {
 		if (strings.HasSuffix(s, ".go") || strings.HasSuffix(s, ".s")) && !own[s] {
 			return true
 		}
-		if strings.Contains(s, ".go:") {
-			for _, m := range depFileLineRe.FindAllStringSubmatch(s, -1) {
-				file := m[1]
-				if strings.ContainsAny(file, `/\`) {
-					if !own[file] {
-						return true
-					}
-				} else if !ownBase[file] {
-					return true
-				}
+		for {
+			before, after, ok := strings.Cut(s, ".go:")
+			if !ok {
+				return false
 			}
+			file := before[strings.LastIndexAny(before, " \t\n:'\"()")+1:] + ".go"
+			if !own[file] && !ownBase[file] {
+				return true
+			}
+			s = after
 		}
-		return false
 	}
 	var walk func(v reflect.Value) bool
 	walk = func(v reflect.Value) bool {
@@ -1274,7 +1269,7 @@ func (c *diskCache) storeResult(n *pkgNode) {
 	if c != nil && n.factCacheKey != "" && !n.changed {
 		c.stored.Store(true)
 		c.put(n.rootCacheKey, n.pkgResult)
-		if n.content.rootKey != "" && n.content.rootKey != n.rootCacheKey && !hasDepPosition(n.pkg, n.pkgResult) {
+		if n.content.rootKey != "" && n.content.rootKey != n.rootCacheKey {
 			c.putRef(n.content.rootKey, n.rootCacheKey)
 		}
 	}
