@@ -4498,6 +4498,10 @@ different object, path, or package.
   (+0.2 %), and could miss a line move in an indirect dependency `Y` whose type appeared in a direct dependency `X`. Calling `gcexportdata.Write` a
   second time without a `FileSet` was also rejected because it added 22.6 % cold overhead on `kubernetes ./...` (re-exporting transitive API types in
   every importer) and differed between `compactPackage` and `gcexportdata.Read` on `k8s.io/apimachinery/pkg/apis/meta/internalversion`.
+- Rejected: keeping slimmed `reach.Summary.doubts` (`engine.Program`, `outcome.Results`, `noted`, `data.instrs`) in memory between `analyze` and
+  `settle` so `decide` would not re-analyze large packages. Even when bounded to at most 6 roots >= 256 KB, keeping the 3 qualifying roots on
+  `moby ./daemon/...` raised peak RSS by +40.3 % (1204 MB to 1689 MB) for -2.28 % instructions, and on `consul ./agent/...` raised peak RSS by
+  +7.1 % (2863 MB to 3066 MB) for -3.44 % instructions, because `outcome.Results.pass` retains `facts.imported` and `ssa.Program` stubs across phases.
 
 ## A test for the growth of the work
 
