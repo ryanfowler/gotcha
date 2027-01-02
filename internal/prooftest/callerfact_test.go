@@ -35,9 +35,9 @@ func open(c *config) {
 }
 `
 
-// callerFactCases call open. The caller stores a value in the field, and possibly changes it before the call.
+// callerFactCases call open. The caller stores a value in the field, and possibly changes it before the call. Such a change gives no proof.
 var callerFactCases = []pathCase{
-	{name: "callerfactstore", rule: report.RuleResourceLeak, shows: "file", code: openCode + `
+	{name: "callerfactstore", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: openCode + `
 func demo() { run(true) }
 
 func run(flag bool) {
@@ -48,7 +48,7 @@ func run(flag bool) {
 	open(c)
 }
 `},
-	{name: "callerfactcall", rule: report.RuleResourceLeak, shows: "file", code: openCode + `
+	{name: "callerfactcall", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: openCode + `
 func demo() { run(true) }
 
 func run(flag bool) {
@@ -59,7 +59,7 @@ func run(flag bool) {
 	open(c)
 }
 `},
-	{name: "callerfactobject", rule: report.RuleResourceLeak, shows: "file", code: openCode + `
+	{name: "callerfactobject", rule: report.RuleResourceLeak, shows: "file", unproven: true, code: openCode + `
 func demo() { run(config{on: true}) }
 
 func run(other config) {

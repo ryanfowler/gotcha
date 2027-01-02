@@ -4162,16 +4162,18 @@ object to the call without a store. A constructor can also give such an object.
   has no answer, so the finding can stay `likely`.
 
 **A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
-`if flag { c.on = true }` or a call of a method that sets the field comes between them. gotcha now finds all the values that the field can have at the
-call (`storedValues`), and one of them must fulfil the condition in `open`. Conditions about the field after the store also count.
+`if flag { c.on = true }` or a call of a method that sets the field comes between them. Such a change now makes the answer Unclear, and a finding that
+needs the field is `likely`.
 
-- A value counts only if the callers permit its store, and permit a way around each later store. So `run(false)` does not do `if flag { c.on = true }`.
-- If the conditions of a later store and of the call read the same state, they possibly exclude each other, as in `if flag { c.on = true }` and
-  `if !flag { open(c) }`. The same is true if the call depends on the result of the change, as in `if err := c.load(); err != nil { return }`. The
-  finding then stays `likely`.
-- Rejected: to forget the store after each change. This gave false proofs if the change is for a different object, as in `other.enable()`, and if it
-  always stores the same value, as in `c.disable()`.
-- Accepted limit: if other code gets the object, as in `json.Unmarshal(data, c)`, the values are not known. A real leak is then only `likely`.
+- Rejected: a proof from the values that the field can have at the call. Each store and each field was examined alone, but the stores and the conditions
+  of one run depend on each other. This gave false proofs in five forms, with `c.on` false before the code and a leak in `open` if it is true:
+  - Two stores have the same condition: `if flag { c.on = true }; if flag { c.on = false }; open(c)`.
+  - The condition of the store is in a method: `c.enable(flag); if !flag { open(c) }`.
+  - The condition of the call is in a function between them: `if flag { c.enable() }; middle(c, flag)`, and `middle` calls `open` if `!flag`.
+  - The leak needs two fields: `if flag { c.a = true; c.b = true }; open(c)`, and the condition is `c.a && !c.b`.
+  - Both branches of a method store the same value: `c.on` is true, and `c.set(flag)` always makes it false.
+- A correct version needs one search for a complete run. No project of the scans showed a gain from such a proof.
+- Accepted limit: a real leak of this form is only `likely`.
 
 **Functions with many callers.** gotcha knew at most 64 chains of calls to a function. If these did not permit a way, the finding was `likely`, also if the
 next caller permits it. It now looks at up to 1024 chains, but only if none of the first 64 permits the way. So there is almost no cost.
@@ -4232,6 +4234,10 @@ each analysis, or a real bug with a finding that was too low or missing.
 - What a caller knows is not true if the field can change before the second test. This was not examined, and gave wrong proofs. A change is now also a
   store to the complete struct, a store through a pointer to the field, a decoder such as `json.Unmarshal`, and a new object in the pointer that leads
   to the field. This also removes wrong proofs in one function.
+- A review found more such changes: a function of `sync/atomic`, `reflect`, and a pointer to the field that comes from a result, a map, or a channel.
+  Each use of the address of a field now counts, except a load, a store to it, and the selection of a part. A deferred call runs at the end, so each
+  change after the `defer` statement is before it.
+- Accepted limit: gotcha does not follow the argument through a generic function, as in `func helper[T *box](b T) { open(b) }`. Such a finding is `likely`.
 - Accepted limit: code that makes a different object of the type also counts as a change, because gotcha knows a field only by its name there. And for
   `if a.on { open(b) }`, a leak that needs `b.on` is `likely`, also if it is real.
 - Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.

@@ -11215,6 +11215,7 @@ var pathImports = []struct {
 	{"driver", "database/sql/driver", "_ driver.Conn"},
 	{"hex", "encoding/hex", "_ = hex.EncodeToString"},
 	{"json", "encoding/json", "_ json.Decoder"},
+	{"reflect", "reflect", "_ reflect.Value"},
 	{"errors", "errors", "_ = errors.New"},
 	{"fmt", "fmt", "_ = fmt.Sprint"},
 	{"io", "io", "_ io.Reader"},

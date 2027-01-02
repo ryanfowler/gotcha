@@ -33,7 +33,6 @@ type callFact struct {
 	tests   []test
 	origins []any
 	since   ssa.Instruction // the condition or the store
-	at      ssa.CallInstruction
 }
 
 // given is the origin of a value that a caller examines and then gives to the function that it calls. The value itself can have no place: it
@@ -117,7 +116,7 @@ func (r *Results) runsOf(fn *ssa.Function) iter.Seq[chain] {
 // factsAt returns what a run knows at the call, the last one of the chain c.
 func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 	var facts []callFact
-	stored := make(map[any]*ssa.Store) // the last store before the call
+	stored := make(map[any]bool)
 	for b := call.Block(); b != nil; b = b.Idom() {
 		for _, instr := range slices.Backward(b.Instrs) {
 			store, ok := instr.(*ssa.Store)
@@ -125,10 +124,10 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 				continue
 			}
 			field, ok := store.Addr.(*ssa.FieldAddr)
-			if place := placeAt(store.Addr); ok && place != nil && stored[place] == nil && slices.Contains(call.Common().Args, field.X) {
-				stored[place] = store
+			if place := placeAt(store.Addr); ok && place != nil && !stored[place] && slices.Contains(call.Common().Args, field.X) {
+				stored[place] = true
 				if k, ok := store.Val.(*ssa.Const); ok && (k.Value != nil || k.IsNil()) {
-					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}, store, call})
+					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}, store})
 				}
 			}
 		}
@@ -143,13 +142,10 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 			// The condition is about a result, and not about the object.
 			return isCall && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.Deref(arg.Type()) != arg.Type() })
 		})
-		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool {
-			store := stored[origin]
-			return store != nil && (!engine.Dominates(store, branch) || !r.newSources().changesBetween(store, origin, call))
-		}) {
+		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool { return stored[origin] }) {
 			return
 		}
-		known := callFact{origins: origins, since: branch, at: call}
+		known := callFact{origins: origins, since: branch}
 		if step, list := iterationOf(branch.Cond); list != nil {
 			if holds != (step == 0) {
 				return // the end of a loop tells nothing
@@ -267,7 +263,6 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 		return false
 	})
 	var needed []test
-	var stored [][]ssa.Value // the values of each field that a caller stores
 	v, tests, isTest := testOf(branch.Cond, holds)
 	if step, list := iterationOf(branch.Cond); list != nil {
 		if holds != (step == 0) {
@@ -285,22 +280,7 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 		if !isTest || !known.isAbout(c, v) || r.changesSince(c, known, branch, v) {
 			return Unclear // the search does not know what the one condition tells about the other
 		}
-		if _, isStore := known.since.(*ssa.Store); isStore {
-			values, shown := r.storedValues(c, known)
-			if !shown {
-				return Unclear
-			}
-			stored = append(stored, values)
-			continue
-		}
 		needed = append(needed, known.tests...)
-	}
-	for _, values := range stored {
-		if k, ok := values[0].(*ssa.Const); ok && every(values, func(v ssa.Value) bool { return v == values[0] || sameConstant(v, k) }) {
-			needed = append(needed, test{op: token.EQL, value: k.Value})
-		} else if all := append(slices.Clip(needed), tests...); !slices.ContainsFunc(values, func(v ssa.Value) bool { return r.newSources().value(v, all).can == Possible }) {
-			return Unclear
-		}
 	}
 	if len(needed) == 0 || !slices.ContainsFunc(tests, func(t test) bool { return !containsTest(needed, t) }) {
 		return Possible
@@ -318,14 +298,13 @@ func (r *Results) permits(c chain, branch *ssa.If, holds bool) Possibility {
 }
 
 // changesSince reports whether a run possibly changes the value v of the last function of the chain after the fact, and before the
-// instruction to. The pointers that lead to the object count too. For a store, storedValues knows the changes before the call.
+// instruction to. The pointers that lead to the object count too.
 func (r *Results) changesSince(c chain, known callFact, to ssa.Instruction, v ssa.Value) bool {
 	s := r.newSources()
 	places := append(placesIn(v), known.origins...)
 	if known.value != nil {
 		places = append(places, placesIn(known.value)...)
 	}
-	store, _ := known.since.(*ssa.Store)
 	return slices.ContainsFunc(places, func(place any) bool {
 		to := to
 		for _, call := range c.calls {
@@ -337,7 +316,7 @@ func (r *Results) changesSince(c chain, known callFact, to ssa.Instruction, v ss
 			}
 			to = call
 		}
-		return (store == nil || placeAt(store.Addr) != place) && s.changesBetween(known.since, place, to)
+		return s.changesBetween(known.since, place, to)
 	})
 }
 

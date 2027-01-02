@@ -7,7 +7,7 @@ import (
 )
 
 // storedValue returns a case in which run stores a constant in a field, and then calls open with the object. open forgets its file if the field is
-// true. Some other object can have this value, so the values of this one object decide.
+// true. Some other object can have this value. A change of the field between the store and the call gives no proof, also if the defect occurs.
 func storedValue(name, shows, run string) pathCase {
 	return pathCase{name: name, rule: report.RuleResourceLeak, shows: shows, code: `
 type config struct{ on bool }
@@ -127,29 +127,29 @@ func run2(flag bool) {
 	open(c)
 }
 `),
-	storedValue("storedvalueoff", "file", `func run(flag bool, other config) {
+	unproven(storedValue("storedvalueoff", "file", `func run(flag bool, other config) {
 	c := &config{on: true}
 	if !flag {
 		c.disable()
 	}
 	open(c)
 }
-`),
-	storedValue("storedvaluepointer", "file", `func run(flag bool, other config) {
+`)),
+	unproven(storedValue("storedvaluepointer", "file", `func run(flag bool, other config) {
 	c := &config{on: false}
 	if flag {
 		setPointer(&c.on)
 	}
 	open(c)
 }
-`),
-	storedValue("storedvalueset", "file", `func run(flag bool, other config) {
+`)),
+	unproven(storedValue("storedvalueset", "file", `func run(flag bool, other config) {
 	c := &config{on: false}
 	set(c, flag)
 	open(c)
 }
-`),
-	storedValue("storedvalueparameter", "file", `func run(flag bool, other config) {
+`)),
+	unproven(storedValue("storedvalueparameter", "file", `func run(flag bool, other config) {
 	run2(flag, &other)
 }
 func run2(flag bool, c *config) {
@@ -158,6 +158,94 @@ func run2(flag bool, c *config) {
 		c.on = true
 	}
 	open(c)
+}
+`)),
+	// The conditions of the stores and of the call depend on each other, so no run has the defect.
+	storedValue("storedvaluesetandunset", "", `func run(flag bool, other config) {
+	run2(len(os.Args) > 1)
+}
+func run2(flag bool) {
+	c := &config{on: false}
+	if flag {
+		c.on = true
+	}
+	if flag {
+		c.on = false
+	}
+	open(c)
+}
+`),
+	storedValue("storedvalueenabledif", "", `func run(flag bool, other config) {
+	run2(len(os.Args) > 1)
+}
+func run2(flag bool) {
+	c := &config{on: false}
+	c.enableIf(flag)
+	if !flag {
+		open(c)
+	}
+}
+func (c *config) enableIf(flag bool) {
+	if flag {
+		c.on = true
+	}
+}
+`),
+	storedValue("storedvaluemiddle", "", `func run(flag bool, other config) {
+	run2(len(os.Args) > 1)
+}
+func run2(flag bool) {
+	c := &config{on: false}
+	if flag {
+		c.enable()
+	}
+	middle(c, flag)
+}
+func middle(c *config, flag bool) {
+	if !flag {
+		open(c)
+	}
+}
+`),
+	storedValue("storedvaluetwofields", "", `func run(flag bool, other config) {
+	run2(len(os.Args) > 1)
+}
+func run2(flag bool) {
+	p := &pair{first: false, second: false}
+	if flag {
+		p.first = true
+		p.second = true
+	}
+	openPair(p)
+}
+
+type pair struct{ first, second bool }
+
+func openPair(p *pair) {
+	f, err := os.Open(".")
+	if err != nil {
+		return
+	}
+	if p.first && !p.second {
+		return
+	}
+	f.Close()
+}
+`),
+	storedValue("storedvaluebothoff", "", `func run(flag bool, other config) {
+	run2(len(os.Args) > 1)
+}
+func run2(flag bool) {
+	c := &config{on: true}
+	c.unset(flag)
+	open(c)
+}
+func (c *config) unset(flag bool) {
+	if flag {
+		c.on = false
+	} else {
+		c.on = false
+	}
 }
 `),
 }
