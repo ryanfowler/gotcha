@@ -4501,3 +4501,44 @@ different object, path, or package.
 - The old code of #727 and of each commit of #729 makes the test fail. The package `slices` needs counters too: without them, the test did not find
   the old comparison of two instructions, which calls `slices.Index`. The test does not see loops in other packages, for example `go/ssa`, and it does
   not see memory.
+
+## False findings in test code
+
+Version ccf8bfed ran with the default rules and `--include-tests` on 13 projects. It gave 484 findings in `_test.go` files, and the ledger had none of
+them. A sample of 60, by rule and spread over the projects, was read in the source. Harmless means that the message is correct, but that the defect has
+no effect in a test, such as a file that stays open until the test program ends.
+
+| Rule | All | Read | Real | Harmless | False |
+| --- | --- | --- | --- | --- | --- |
+| `resource-leak` | 102 | 8 | 0 | 8 | 0 |
+| `test-fatal-in-goroutine` | 65 | 5 | 5 | 0 | 0 |
+| `use-after-error` | 64 | 8 | 8 | 0 | 0 |
+| `http-body-leak` | 63 | 6 | 0 | 2 | 4 |
+| `unchecked-iteration-error` | 39 | 5 | 0 | 5 | 0 |
+| `header-after-reply` | 26 | 4 | 0 | 4 | 0 |
+| `use-before-error-check` | 23 | 4 | 4 | 0 | 0 |
+| `nil-error-use` | 20 | 4 | 2 | 0 | 2 |
+| `reply-after-error` | 10 | 2 | 2 | 0 | 0 |
+| `short-read` | 9 | 2 | 1 | 0 | 1 |
+| Other rules | 63 | 12 | 7 | 5 | 0 |
+| All | 484 | 60 | 29 | 24 | 7 |
+| Estimate for all, by weight | | | 44 % | 44 % | 12 % |
+
+All 170 `proven` findings were read too, and 9 of them are false:
+
+- In 5, the server of the test sends only a status. The body is then `http.NoBody`, and no connection waits for a close. Usually, the server is a part
+  of the same program, and gotcha does not examine what it sends. `http-body-leak` now gives no proof in a `_test.go` file if the code never reads the
+  body.
+- In 1, the code sets the scheme of the URL to `https` after it made the request for a server without TLS, so the call always fails. There is now no
+  proof if the code possibly changes the scheme or the host of this URL. The field `Host` of the request does not matter: the server still answers.
+- In 2, no code calls the function.
+- In 1, `db.Prepare` gets a constant text that is not correct SQL (go-sqlite3). This stays: gotcha does not know the syntax of SQL.
+
+Three causes of false `likely` findings stay:
+
+- The message prints the error that is nil, and also the error that is not nil, as in `t.Fatalf("%v %v", err, resp.Error())`: 7 findings, all in vault.
+- A short read from a reader in memory: 3 findings, all in moby.
+- A transport of the test makes the response, so there is no connection: at least 5 findings in 4 projects. A safe correction needs about 60 to 100
+  lines and removes only 2 of them.
+
+A status check with `require.Equal(t, 204, resp.StatusCode)` also does not tell gotcha that there is no body. A direct comparison does.

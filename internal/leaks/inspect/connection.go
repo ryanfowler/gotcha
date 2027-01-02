@@ -22,6 +22,7 @@ const (
 	doubtLimit   = "The program sends many requests before the time limit of the client ends: this limit closes each connection."
 	doubtContext = "The context of the request does not end soon after the function returns."
 	doubtLoop    = "The loop sends many requests: their contexts end only when the function returns."
+	doubtTarget  = "The server still gives a response after the code possibly changes the address of the request."
 	doubtRead    = "The code does not read the body to its end: a complete read also releases the connection."
 )
 
@@ -281,6 +282,9 @@ func asksKind(err ssa.Value, seen map[ssa.Value]bool) bool {
 // inspectRequest adds to a the ends of the context of its request req, and the condition about this context if the function does not show it.
 func (c *Checker) inspectRequest(a *Acquisition, req ssa.Value) requestParts {
 	made := madeRequest(req, 0)
+	if made.setsTarget {
+		a.Assumes = append(a.Assumes, doubtTarget)
+	}
 	if !made.knowsContext {
 		if made.context != nil {
 			life, _ := c.endWithContext(a, made.context)
@@ -380,6 +384,7 @@ type requestParts struct {
 	context      ssa.Value       // nil for a request without one
 	knowsContext bool            // false if the function does not show that the request has the context
 	setsCancel   bool            // code possibly assigns the field Cancel
+	setsTarget   bool            // code possibly changes the server to which the request goes
 }
 
 // madeRequest examines how the function of req makes it: with a function of net/http, or with a function of the package that does this, and
@@ -388,8 +393,9 @@ func madeRequest(req ssa.Value, depth int) (made requestParts) {
 	methodChanges := false
 	for range engine.MaxSteps {
 		req = loaded(req)
-		made.setsCancel = made.setsCancel || assigns(req, "Cancel", 0)
-		methodChanges = methodChanges || assigns(req, "Method", 0)
+		made.setsCancel = made.setsCancel || assigns(req, 0, "Cancel")
+		methodChanges = methodChanges || assigns(req, 0, "Method")
+		made.setsTarget = made.setsTarget || assigns(req, 0, "URL", "Scheme") || assigns(req, 0, "URL", "Host")
 		if result, ok := req.(*ssa.Extract); ok {
 			req = result.Tuple
 		}
@@ -414,6 +420,7 @@ func madeRequest(req ssa.Value, depth int) (made requestParts) {
 		default:
 			inner := constructedRequest(call, depth)
 			made.setsCancel = made.setsCancel || inner.setsCancel
+			made.setsTarget = made.setsTarget || inner.setsTarget
 			if !methodChanges {
 				made.method, made.user = inner.method, call
 			}
@@ -495,30 +502,37 @@ func loaded(v ssa.Value) ssa.Value {
 // maxRequestDepth limits the calls that assigns follows.
 const maxRequestDepth = 3
 
-// assigns reports whether code can change the field with the given name of the request req: this function, or a function that gets the
-// request. The functions of net/http do not change the fields Method and Cancel.
-func assigns(req ssa.Value, name string, depth int) bool {
-	if req.Referrers() == nil {
-		return !engine.IsNilConst(req) // other code can change the request in a package variable
+// assigns reports whether code can change a field of v: this function, or a function that gets v. v is a request, or the URL of one. path has
+// the names of the fields to the field, such as URL and Host. The functions of net/http and net/url do not change a field that matters here.
+func assigns(v ssa.Value, depth int, path ...string) bool {
+	if v.Referrers() == nil {
+		return !engine.IsNilConst(v) // other code can change the request in a package variable
 	}
-	return slices.ContainsFunc(*req.Referrers(), func(ref ssa.Instruction) bool {
+	return slices.ContainsFunc(*v.Referrers(), func(ref ssa.Instruction) bool {
 		switch x := ref.(type) {
 		case *ssa.DebugRef, *ssa.BinOp:
 			return false
+		case *ssa.UnOp:
+			return x.Op != token.MUL // a copy of the struct
 		case *ssa.Return:
 			return depth > 0 // the caller has the result as a different value
 		case *ssa.FieldAddr:
 			field, ok := engine.FieldVar(x)
-			return !ok || field.Name() == name && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool { return !engine.OnlyLoads(use) })
+			return !ok || field.Name() == path[0] && slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
+				if load, ok := use.(*ssa.UnOp); ok && len(path) > 1 {
+					return assigns(load, depth, path[1:]...)
+				}
+				return !engine.OnlyLoads(use)
+			})
 		case *ssa.Store:
 			variable, ok := x.Addr.(*ssa.Alloc)
 			return !ok || slices.ContainsFunc(*variable.Referrers(), func(use ssa.Instruction) bool {
 				load, ok := use.(*ssa.UnOp)
-				return use != x && (!ok || assigns(load, name, depth))
+				return use != x && (!ok || assigns(load, depth, path...))
 			})
 		case ssa.CallInstruction:
 			callee := engine.CalleeOf(x.Common())
-			if callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "net/http" {
+			if callee != nil && callee.Pkg() != nil && slices.Contains([]string{"net/http", "net/url"}, callee.Pkg().Path()) {
 				return false
 			}
 			fn := x.Common().StaticCallee()
@@ -526,7 +540,7 @@ func assigns(req ssa.Value, name string, depth int) bool {
 				return true
 			}
 			for i, arg := range x.Common().Args {
-				if arg == req && assigns(fn.Params[i], name, depth+1) {
+				if arg == v && assigns(fn.Params[i], depth+1, path...) {
 					return true
 				}
 			}

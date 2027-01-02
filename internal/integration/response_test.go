@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -57,6 +58,7 @@ var functions = map[string]func(string){
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
 	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentShifted": lentShifted, "lentEmptyByDefer": lentEmptyByDefer, "lentByClass": lentByClass, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
+	"otherScheme": otherScheme, "otherSchemeLater": otherSchemeLater, "otherSchemeByHelper": otherSchemeByHelper, "otherSchemeOfURL": otherSchemeOfURL, "otherHost": otherHost, "otherURL": otherURL, "otherHostHeader": otherHostHeader, "constructedOther": constructedOther, "sendsToOther": sendsToOther, "otherQuery": otherQuery,
 }
 
 func methodValue(url string) { // likely, released: over the network
@@ -1008,6 +1010,85 @@ func closed(url string) { // none
 	if err == nil {
 		resp.Body.Close()
 	}
+}
+
+// A server without TLS gives no response to these requests.
+func otherScheme(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	req.URL.Scheme = "https"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func otherSchemeLater(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	target := req.URL
+	same := req
+	_ = same.URL
+	target.Scheme = "https"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func useTLS(req *http.Request) { req.URL.Scheme = "https" }
+
+func otherSchemeByHelper(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	useTLS(req)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func setScheme(u *neturl.URL) { u.Scheme = "https" }
+
+func otherSchemeOfURL(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	setScheme(req.URL)
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func otherHost(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	req.URL.Host = "127.0.0.1:1"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func otherHostHeader(url string) { // proven
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Host = "other.example.com"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func otherURL(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	req.URL = &neturl.URL{Scheme: "http", Host: "127.0.0.1:1"}
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func newTLS(url string) *http.Request {
+	req, _ := http.NewRequest("GET", url, nil)
+	req.URL.Scheme = "https"
+	return req
+}
+
+func constructedOther(url string) { // likely: changes the address
+	_, _ = http.DefaultClient.Do(newTLS(url))
+}
+
+func doTLS(req *http.Request) (*http.Response, error) {
+	req.URL.Scheme = "https"
+	return http.DefaultClient.Do(req)
+}
+
+func sendsToOther(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	_, _ = doTLS(req)
+}
+
+func otherQuery(url string) { // proven
+	req, _ := http.NewRequest("GET", url, nil)
+	query := req.URL.Query()
+	query.Set("page", "2")
+	req.URL.RawQuery = query.Encode()
+	req.Header.Set("X-Host", req.URL.Host)
+	_, _ = http.DefaultClient.Do(req)
 }
 
 func setHead(req *http.Request) { req.Method = "HEAD" }
@@ -2209,6 +2290,54 @@ func transport(rt http.RoundTripper) string {
 		_, want, _ := strings.Cut(line, " // ")
 		if got[i+1] != want {
 			t.Errorf("line %d: the confidence is %q, want %q: %s", i+1, got[i+1], want, line)
+		}
+	}
+}
+
+// TestResponseOfTestServer tests that a finding in a _test.go file is proven only if the code expects a body.
+func TestResponseOfTestServer(t *testing.T) {
+	t.Parallel()
+	const source = `package main
+
+import (
+	"io"
+	"net/http"
+)
+
+func status(url string) bool {
+	resp, err := http.Get(url)
+	return err == nil && resp.StatusCode == 200
+}
+
+func discard(url string) {
+	_, _ = http.Get(url)
+}
+
+func closesOnPath(url string) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != 200 {
+		return
+	}
+	resp.Body.Close()
+}
+
+func readsOnPath(url string) {
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != 200 {
+		return
+	}
+	_, _ = io.ReadAll(resp.Body)
+}
+`
+	dir := clitest.WriteModule(t, map[string]string{"main.go": "package main\n\nfunc main() {}\n", "main_test.go": source})
+	findings := make(map[string]report.Finding)
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=http-body-leak", "--include-tests", "./...").Findings {
+		findings[f.Struct[strings.LastIndex(f.Struct, ".")+1:]] = f
+	}
+	for name, want := range map[string]string{"status": "likely", "discard": "likely", "closesOnPath": "likely", "readsOnPath": "proven"} {
+		f := findings[name]
+		if f.Confidence != want || want == "likely" && (len(f.Assumptions) != 1 || !strings.Contains(f.Assumptions[0], "sends a body")) {
+			t.Errorf("%s: the confidence is %q with %q, want %q", name, f.Confidence, f.Assumptions, want)
 		}
 	}
 }

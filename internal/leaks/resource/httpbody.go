@@ -122,6 +122,24 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 		msg,
 		evidence)
 	if f != nil && known {
+		if c.InTest(call.Pos()) && !readsBody(bodyVals) {
+			unread = append(unread, "The server sends a body: a response without one keeps no connection.")
+		}
 		f.Confirm(slices.Concat(got.Assumes, unread, c.Doubts(witness))...)
 	}
+}
+
+// readsBody reports whether the code possibly reads a body of the response. It then expects that there is one. This is important in a test: the
+// server is usually a part of the same program, often sends only a status, and gotcha does not examine what it sends.
+func readsBody(bodies []ssa.Value) bool {
+	return slices.ContainsFunc(bodies, func(body ssa.Value) bool {
+		return slices.ContainsFunc(*body.Referrers(), func(ref ssa.Instruction) bool {
+			call, ok := ref.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			callee := engine.CalleeOf(call.Common())
+			return callee == nil || callee.Name() != "Close"
+		})
+	})
 }
