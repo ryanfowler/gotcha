@@ -35,13 +35,26 @@ func endsByName(obj types.Object) bool {
 		return false
 	}
 	sig, ok := obj.Type().Underlying().(*types.Signature)
-	if !ok || sig.Results().Len() > 0 {
+	if !ok || sig.Results().Len() > 0 || strings.HasPrefix(obj.Name(), "Exit") && !exitsProcess(sig) {
 		return false
 	}
 	if variable, ok := obj.(*types.Var); ok {
 		return variable.IsField()
 	}
 	return sig.Recv() != nil && types.IsInterface(sig.Recv().Type())
+}
+
+// exitsProcess reports whether a function named Exit has the parameters of os.Exit, or those of a logger. The method Exit of a state or of
+// a window, which returns, has others.
+func exitsProcess(sig *types.Signature) bool {
+	if sig.Variadic() {
+		return true
+	}
+	if sig.Params().Len() != 1 {
+		return false
+	}
+	code, ok := sig.Params().At(0).Type().Underlying().(*types.Basic)
+	return ok && code.Info()&types.IsInteger != 0
 }
 
 // endsTest reports whether the method m of testing.TB ends the test.

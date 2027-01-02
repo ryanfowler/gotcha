@@ -3477,6 +3477,9 @@ ask if a call ends the run, and a new rule cannot forget it. A change in each ru
 The name of a method usually decides. If the package has a method with the same name that returns, or a function value, gotcha first builds the SSA form to
 find the functions that the call can run. This second SSA form is necessary in few packages. gotcha does not build it for the standard library.
 
+A method `Exit` needs the parameters of `os.Exit`, or those of a logger. The review found `state.Exit()` of a state machine, after which the function
+continues. A logger that does nothing and comes from another package still counts as the end of the run.
+
 `missing-signal` and `goroutine-leak` have no finding after `t.Fatal`, although the other goroutines continue: the test failed, and its program ends soon.
 `testing.TB` now has the same answer. In consul, this removes three findings after `require.FailNow`.
 

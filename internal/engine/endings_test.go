@@ -86,6 +86,47 @@ func generic[T Logger](l T) {
 	mark(99)
 }
 `, 7},
+		{"exit of a process or of a state", `
+type state interface {
+	Enter()
+	Exit()
+}
+
+type view interface{ Exit(next state) }
+
+type process interface{ Exit(code int) }
+
+type logger interface{ Exit(...any) }
+
+type dialog struct {
+	Exit     func()
+	ExitFunc func(code int)
+}
+
+func change(from, to state, v view, d *dialog) {
+	from.Exit()
+	to.Enter()
+	mark(0)
+	v.Exit(to)
+	mark(1)
+	d.Exit()
+	mark(2)
+}
+
+func end(p process, l logger, d *dialog, n int) {
+	switch n {
+	case 1:
+		p.Exit(1)
+		mark(99)
+	case 2:
+		l.Exit("x")
+		mark(99)
+	case 3:
+		d.ExitFunc(1)
+		mark(99)
+	}
+}
+`, 3},
 		{"testing", `
 type check struct{ testing.TB }
 

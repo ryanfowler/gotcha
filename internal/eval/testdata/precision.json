@@ -2440,6 +2440,20 @@
         "code": "errors <- err",
         "why": "If stopCh closes while writeItem runs, Lock returns. If writeItem then gives an error, the goroutine sends it and no code receives.",
         "proven": true
+      },
+      {
+        "rule": "index-past-check",
+        "file": "vault/testing.go",
+        "symbol": "(*TestCluster).StopCore",
+        "code": "tcc := cluster.Cores[idx]",
+        "why": "The check idx > len(cluster.Cores) accepts an index that is equal to the length. The test then panics and does not show the message about the invalid index."
+      },
+      {
+        "rule": "index-past-check",
+        "file": "vault/testing.go",
+        "symbol": "(*TestCluster).StartCore",
+        "code": "tcc := cluster.Cores[idx]",
+        "why": "The check idx > len(cluster.Cores) accepts an index that is equal to the length. The test then panics and does not show the message about the invalid index."
       }
     ]
   },
