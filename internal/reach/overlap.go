@@ -148,9 +148,9 @@ func (p *Program) ask(a askedAccess) {
 }
 
 // callsTo returns the calls and the go statements through which findShared comes to fn.
-func (p *Program) callsTo(fn string) []call {
+func (p *Program) callsTo(fn string) []*call {
 	if p.callsBy == nil {
-		p.callsBy = make(map[string][]call)
+		p.callsBy = make(map[string][]*call)
 		for _, calls := range p.calls {
 			for _, c := range calls {
 				if callee, _ := p.target(c); callee != "" && !c.Last && !c.Dead {

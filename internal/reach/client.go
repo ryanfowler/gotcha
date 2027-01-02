@@ -60,10 +60,10 @@ func (p *Program) offers(name string) bool {
 
 // handedOver tells how a client gets the object o of the function that c starts, while the goroutine runs. Each
 // function between the start and the client must return without a wait, because it possibly waits for the goroutine.
-func (p *Program) handedOver(c call, o claim.Object) handing {
+func (p *Program) handedOver(c *call, o claim.Object) handing {
 	seen := make(map[string]bool)
-	var find func(c call, o claim.Object) handing
-	find = func(c call, o claim.Object) handing {
+	var find func(c *call, o claim.Object) handing
+	find = func(c *call, o claim.Object) handing {
 		if !c.Leaves || p.turns[c.Caller] || len(seen) == maxStarts {
 			return handing{}
 		}

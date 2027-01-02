@@ -34,15 +34,14 @@ func TestPrepare(t *testing.T) {
 		t.Fatal("Prepare does nothing for this program, thus the test checks nothing")
 	}
 	lazy.runners()
-	lazy.callsOf("p.f0")
-	lazy.callers = lazy.findCallers()
+	lazy.passing()
+	lazy.callersOf("p.f0")
 	lazy.executes("p.none")
 	lazy.public = lazy.findPublic()
 	for name, tables := range map[string][2]any{
 		"schedule":     {prepared.schedule, lazy.schedule},
-		"calledBy":     {prepared.privacy.calledBy, lazy.privacy.calledBy},
 		"hidden":       {prepared.privacy.hidden, lazy.privacy.hidden},
-		"callers":      {len(prepared.callers), len(lazy.callers)}, // the calls of one function have no fixed order
+		"callers":      {prepared.callers, lazy.callers},
 		"running":      {prepared.running, lazy.running},
 		"public":       {prepared.public, lazy.public},
 		"calledUnread": {prepared.calledUnread, lazy.calledUnread},

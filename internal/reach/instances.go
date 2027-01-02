@@ -606,7 +606,7 @@ func (p *Program) calledOnce(fn string) bool {
 	switch {
 	case isInit(fn):
 		return true // no code can call it
-	case p.passed[fn] || p.privacy.hidden[fn]:
+	case p.passed[fn] || p.isHidden(fn):
 		return false
 	case p.commands[fn]:
 		return known == 0 // the start of the program is the only call
@@ -617,11 +617,8 @@ func (p *Program) calledOnce(fn string) bool {
 }
 
 // callsOf returns the calls of fn that count for runsOnce.
-func (p *Program) callsOf(fn string) []call {
-	if p.privacy == nil {
-		p.privacy = p.newPrivacy()
-	}
-	return here(p, p.privacy.calledBy[fn], func(c call) string { return c.Caller })
+func (p *Program) callsOf(fn string) []*call {
+	return here(p, p.callersOf(fn), func(c *call) string { return c.Caller })
 }
 
 // here returns the places in the functions that a command of the program can run. The others are for tests, or for other programs. If a command

@@ -7,8 +7,6 @@ import (
 
 // privacy knows which parameters get only new objects in the whole program.
 type privacy struct {
-	// calledBy holds the static calls of each function.
-	calledBy map[string][]call
 	// hidden holds the functions that code which the summaries do not show
 	// can call: the entries, and the methods of the types that the program converts to an
 	// interface, or uses as type arguments, and of the parts of these types.
@@ -39,22 +37,20 @@ func (p *Program) private(fn string, param int) bool {
 	if !p.complete {
 		return false
 	}
-	if p.privacy == nil {
-		p.privacy = p.newPrivacy()
-	}
+	known := p.passing().known
 	key := privateKey{fn, param}
-	if ok, done := p.privacy.known[key]; done {
+	if ok, done := known[key]; done {
 		return ok
 	}
-	p.privacy.known[key] = false // a recursive call proves nothing
+	known[key] = false // a recursive call proves nothing
 	ok := p.findPrivate(fn, param)
-	p.privacy.known[key] = ok
+	known[key] = ok
 	return ok
 }
 
 func (p *Program) findPrivate(fn string, param int) bool {
-	calls := p.privacy.calledBy[fn]
-	if len(calls) == 0 || p.values[fn] || p.privacy.hidden[fn] {
+	calls := p.callersOf(fn)
+	if len(calls) == 0 || p.values[fn] || p.isHidden(fn) {
 		return false
 	}
 	for _, c := range calls {
@@ -69,18 +65,21 @@ func (p *Program) findPrivate(fn string, param int) bool {
 	return true
 }
 
+// passing returns the privacy of the program.
+func (p *Program) passing() *privacy {
+	if p.privacy == nil {
+		p.privacy = p.newPrivacy()
+	}
+	return p.privacy
+}
+
+// isHidden reports whether code that the summaries do not show can call fn; see privacy.
+func (p *Program) isHidden(fn string) bool { return p.passing().hidden[fn] }
+
 func (p *Program) newPrivacy() *privacy {
 	v := &privacy{
-		calledBy: make(map[string][]call),
-		hidden:   make(map[string]bool),
-		known:    make(map[privateKey]bool),
-	}
-	for _, calls := range p.calls {
-		for _, c := range calls {
-			if c.Callee != "" {
-				v.calledBy[c.Callee] = append(v.calledBy[c.Callee], c)
-			}
-		}
+		hidden: make(map[string]bool),
+		known:  make(map[privateKey]bool),
 	}
 	for _, e := range p.entries {
 		v.hidden[e.Func] = true

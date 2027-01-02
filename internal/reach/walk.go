@@ -27,7 +27,7 @@ const maxPaths = 512
 type schedule struct {
 	callers map[string][]incoming
 	// starters holds the functions that start each goroutine.
-	starters map[string][]call
+	starters map[string][]*call
 	entries  map[string][]entry
 	// withoutLock has the functions that a call without a lock leads to; see unlocked. It is nil before the first use.
 	withoutLock map[string]bool
@@ -39,7 +39,7 @@ type schedule struct {
 // incoming is a call that runs a function. recv is the path from the first
 // argument to the receiver, for a method of an embedded field.
 type incoming struct {
-	call
+	*call
 	recv string
 }
 
@@ -269,7 +269,7 @@ func (p *Program) runners() *schedule {
 func (p *Program) newSchedule() *schedule {
 	s := &schedule{
 		callers:  make(map[string][]incoming),
-		starters: make(map[string][]call),
+		starters: make(map[string][]*call),
 		entries:  make(map[string][]entry),
 		stops:    make(map[claim.Place]*stop),
 		paths:    make(map[string]int),
@@ -288,6 +288,11 @@ func (p *Program) newSchedule() *schedule {
 				}
 				callees = dispatch[key]
 			}
+			if c.Kept && !c.Async { // a function that gets a literal can call it under a lock
+				kept := *c
+				kept.Locked, kept.Holds = true, ""
+				c = &kept
+			}
 			for _, callee := range callees {
 				if callee.Func == "" {
 					continue
@@ -295,10 +300,6 @@ func (p *Program) newSchedule() *schedule {
 				if c.Async {
 					s.starters[callee.Func] = append(s.starters[callee.Func], c)
 				} else {
-					// A function that gets a literal can call it under a lock.
-					if c.Kept {
-						c.Locked, c.Holds = true, ""
-					}
 					s.callers[callee.Func] = append(s.callers[callee.Func], incoming{c, callee.Path})
 				}
 			}
