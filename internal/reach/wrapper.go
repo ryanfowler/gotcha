@@ -469,12 +469,13 @@ func (f *follower) stored(p place, addr ssa.Value) bool {
 }
 
 // runs reports whether the call c of a value at p runs the handler for a request. The value of a call through an interface can be the
-// handler, or an object that holds it, as middleware does. A method without a request, such as Run, can start a server and then return.
+// handler, or an object that holds it, as middleware does. Each method that gets the request can do the work of the handler. A method
+// without a request, such as Run, can start a server and then return.
 func (f *follower) runs(p place, c *ssa.CallCommon) bool {
 	if c.Value != p.v || !c.IsInvoke() {
 		return c.Value == p.v
 	}
-	return isRequest(c.Signature()) && (p.field != nil || !f.isObject || c.Method.Name() == "ServeHTTP")
+	return isRequest(c.Signature())
 }
 
 func (f *follower) call(p place, x ssa.CallInstruction) bool {

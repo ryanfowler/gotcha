@@ -49,6 +49,16 @@ func (p *plain) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.count++ }
 
 func (p *plain) Name() string { return "plain" }
 
+type worker struct{ count int }
+
+func (o *worker) ServeHTTP(w http.ResponseWriter, r *http.Request) { o.Handle(w, r) }
+
+func (o *worker) Handle(w http.ResponseWriter, r *http.Request) { o.count++ }
+
+type caller interface {
+	Handle(http.ResponseWriter, *http.Request)
+}
+
 // Config holds a handler, and starts a server with it.
 type Config struct{ Handler http.HandlerFunc }
 
@@ -95,6 +105,18 @@ func main() {
 		"lockedHolder": {`locked(&wrapper{next: (&server{}).hit})`, ""},
 		"lockedFunc":   {`locked(http.HandlerFunc((&server{}).hit))`, ""},
 		"lockedObject": {`locked(&plain{})`, ""},
+		"lockedMethod": {`var h caller = &worker{}
+	http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		h.Handle(w, r)
+	}))`, ""},
+		"unlockedMethod": {`var h caller = &worker{}
+	http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mu.Unlock()
+		h.Handle(w, r)
+	}))`, report.ConfidenceLikely},
 		"lockedOther": {`var h service = &plain{}
 	http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
