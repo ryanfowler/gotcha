@@ -1111,6 +1111,125 @@ func main() {
 	}
 }
 
+type decideProgress struct {
+	noProgress
+	settling   bool
+	decideRuns int
+	usedDeps   bool
+}
+
+func (p *decideProgress) Stage(name string) {
+	if name == "settling findings" {
+		p.settling = true
+	}
+}
+
+func (p *decideProgress) Packages(_ int, withDeps bool) {
+	if p.settling {
+		p.decideRuns++
+		p.usedDeps = p.usedDeps || withDeps
+	}
+}
+
+// TestDecideAfterContentHit verifies that when a direct dependency of a decide
+// root got a content-key cache hit (and thus wrote no .types file), loadImports
+// still succeeds without falling back to selectWork/processAll.
+func TestDecideAfterContentHit(t *testing.T) {
+	testModule(t, map[string]string{
+		"leaf/leaf.go": `package leaf
+
+type Item struct {
+	Count int
+}
+`,
+		"mid/mid.go": `package mid
+
+import "example.com/m/leaf"
+
+type Holder struct {
+	Item *leaf.Item
+	Flag bool
+}
+
+func (h *Holder) Bump() {
+	h.Item.Count++
+}
+`,
+		"r1/r1.go": `package r1
+
+import (
+	"net/http"
+	"example.com/m/mid"
+)
+
+type API struct {
+	H *mid.Holder
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "" {
+		a.H.Bump()
+	}
+}
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+	"example.com/m/leaf"
+	"example.com/m/mid"
+	"example.com/m/r1"
+)
+
+func main() {
+	h := &mid.Holder{Item: &leaf.Item{}}
+	http.Handle("/1", &r1.API{H: h})
+	http.ListenAndServe(":0", nil)
+}
+`,
+	})
+
+	s := testSuite(t, report.RuleRequestRace)
+	cacheDir := t.TempDir()
+	if _, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2, CacheDir: cacheDir}); err != nil || broken != nil {
+		t.Fatalf("cold: err = %v, broken = %v", err, broken)
+	}
+
+	// Edit leaf (so mid gets a content-key hit and skips .types) and r1 (so r1
+	// re-analyzes and enters decide with mid as a direct dependency).
+	for _, p := range []string{"leaf/leaf.go", "r1/r1.go"} {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, append([]byte("// edited\n"), src...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var prog decideProgress
+	rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2, CacheDir: cacheDir, Progress: &prog})
+	if err != nil || broken != nil {
+		t.Fatalf("cached edit: err = %v, broken = %v", err, broken)
+	}
+	if prog.decideRuns == 0 {
+		t.Fatal("decide did not run")
+	}
+	if prog.usedDeps {
+		t.Fatal("decide fell back to selectWork/processAll instead of using loadImports")
+	}
+
+	noCache, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2})
+	if err != nil || broken != nil {
+		t.Fatalf("no-cache: err = %v, broken = %v", err, broken)
+	}
+	gotJSON, _ := json.Marshal(rep.Findings)
+	wantJSON, _ := json.Marshal(noCache.Findings)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("findings differ:\nwant: %s\ngot:  %s", wantJSON, gotJSON)
+	}
+}
+
 // TestDecideCachedTestVariants checks that loadImports detects two package
 // variants sharing one PkgPath (such as "mid" and "mid [mid.test]" under
 // --include-tests) and falls back cleanly without colliding.
