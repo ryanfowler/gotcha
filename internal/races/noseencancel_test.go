@@ -254,6 +254,12 @@ func AfterEndOfParameter(ctx context.Context, on bool, n int, d time.Duration) i
 	return x
 }
 
+func InSwitch(ctx context.Context) int {
+	x := 0
+	switch ctx.Err() { case context.Canceled: go after(ctx, func() { x = 1 }) }
+	return x
+}
+
 func InCaseOfEnd(ctx context.Context) int {
 	x := 0
 	select {

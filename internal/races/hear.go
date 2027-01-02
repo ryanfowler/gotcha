@@ -243,6 +243,9 @@ func (h *hearing) startsBeforeEnd(ctx ssa.Value) bool {
 	ended := false // a condition around the start needs the end
 	visitGuards(start, func(g guard) bool {
 		v, isNil, ok := engine.NilTest(g.cond, g.holds)
+		if test, isTest := g.cond.(*ssa.BinOp); !ok && isTest && g.holds == (test.Op == token.EQL) {
+			v, ok = test.X, true // ctx.Err() == context.Canceled
+		}
 		call, isCall := v.(*ssa.Call)
 		ended = ok && !isNil && isCall && isContextErr(call) && slices.Contains(contexts, engine.Origin(call.Call.Value))
 		return !ended

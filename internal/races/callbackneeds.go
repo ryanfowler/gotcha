@@ -242,28 +242,48 @@ func (c *checker) asksFor(needs []facts.RaceNeed, args []ssa.Value, call ssa.Ins
 //
 //	run(func() bool { return true }, func() { n++ })
 //
-// The answer is no if the function first waits, also for a case of a select statement: nobody possibly gives the signal.
+// The answer is no if each way to at waits, also for a case of a select statement: nobody possibly gives the signal.
 func (c *checker) permits(t target, call, at ssa.Instruction) bool {
 	waits := func(instr ssa.Instruction) bool {
-		if sel, ok := instr.(*ssa.Select); ok && !sel.Blocking && len(sel.States) == 1 && isContextDone(sel.States[0].Chan) {
-			return false // callbackNeeds knows this one
+		if sel, ok := instr.(*ssa.Select); ok {
+			// Each case is a way of its own. But a signal before the call possibly excludes the default case.
+			return slices.ContainsFunc(sel.States, func(st *ssa.SelectState) bool { return c.hasSignalBefore(t, call, st.Chan) })
 		}
 		if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() == nil {
 			return false // a callback, or ctx.Err()
 		}
 		return c.orders.of(instr).acquire&(bySignal|byCancel) != 0
 	}
-	if first := t.fn.Blocks[0].Instrs[0]; first != at && (waits(first) || !engine.Reaches(first, at, waits, nil)) {
+	waitsInCase := func(from, to *ssa.BasicBlock) bool { return acquiredBy(engine.SelectedCase(from, to)) != 0 }
+	if first := t.fn.Blocks[0].Instrs[0]; first != at && (waits(first) || !engine.Reaches(first, at, waits, waitsInCase)) {
 		return false
 	}
-	canceled := false // the case <-ctx.Done() of a select statement leads to at
-	visitDeciding(at, func(g guard, _ bool) { canceled = canceled || g.isSelect() && contextOfSelect(g) == nil })
 	needs, conditional := c.callbackNeeds(t.fn, func(ssa.Value) bool { return false }, at)
-	if canceled || conditional {
+	if conditional {
 		return false
 	}
 	asked, given := c.asksFor(needs, t.args, call)
 	return asked == asksSurely && len(given) == 0
+}
+
+// hasSignalBefore reports whether code possibly closes the channel ch of the target, or sends to it, before the call. The answer is no for a
+// channel of a parameter, a field, or a package variable.
+func (c *checker) hasSignalBefore(t target, call ssa.Instruction, ch ssa.Value) bool {
+	if p, ok := engine.Origin(ch).(*ssa.Parameter); ok && p.Parent() == t.fn {
+		ch = t.args[slices.Index(t.fn.Params, p)]
+	}
+	made := channelObject(ch)
+	if made == nil {
+		_, isResult := engine.Origin(ch).(*ssa.Call)
+		return isResult && !isContextDone(ch) && !engine.IsTimerChannel(ch)
+	}
+	senders, known := c.senders(made)
+	return !known || slices.ContainsFunc(senders, func(sender ssa.Instruction) bool {
+		if _, atEnd := sender.(*ssa.Defer); atEnd && sender.Parent() == call.Parent() {
+			return false
+		}
+		return sender.Parent() != call.Parent() || engine.MayPrecede(sender, call, nil)
+	})
 }
 
 // fulfils tells whether v fulfils the condition need. Only a constant, a function that returns one, or a function that always gives an error or

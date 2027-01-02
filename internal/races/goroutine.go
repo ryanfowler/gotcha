@@ -90,27 +90,32 @@ func (c *checker) checkGoroutines(s *summary) {
 	memoryRule := report.RuleGoroutineRace
 	var assumes []string // see starterRacesByName
 	const unrelated = report.RuleUnrelatedWait
-	// likely has the findings with an assumption, and those that the report does not show. Each of them waits for the end of the search,
-	// because a later pair of accesses can prove a race on the same memory. Without a proof, the first one counts. The number has a limit,
-	// because a function can have millions of pairs.
-	const maxLikely = 16
+	// likely has the first finding with an assumption for each memory, and waiting has their memory. They wait for the end of the search,
+	// because a later pair of accesses can prove a race on the same memory. A function can have millions of pairs, so the search for a proof
+	// examines only maxRepeats of them.
+	const maxRepeats = 1000
 	type finding struct {
 		x, y access
 		emit func()
 	}
 	var likely []finding
+	waiting, repeats := make(foundAccesses), 0
 	emitLikely := func() {
 		for _, f := range likely {
 			if !done.has(f.x, f.y) {
 				f.emit()
 			}
 		}
-		likely = nil
+		likely, waiting = nil, make(foundAccesses)
 	}
-	wait := func(f finding) {
-		if likely = append(likely, f); len(likely) == maxLikely {
-			emitLikely()
+	// isSettled reports whether the finding for the memory of x and y is known.
+	isSettled := func(x, y access) bool {
+		if !done.has(x, y) && waiting.has(x, y) {
+			if repeats++; repeats == maxRepeats {
+				emitLikely()
+			}
 		}
+		return done.has(x, y)
 	}
 	found := func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence) {
 		var steps *doubt // about a run that does the two steps in s.fn
@@ -123,11 +128,16 @@ func (c *checker) checkGoroutines(s *summary) {
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
-		if i, ok := c.startersAt[yp]; ok && !slices.Contains(c.findings[i].Starters, claim.FuncID(s.fn)) {
+		isRepeat := waiting.has(x, y)
+		if i, ok := c.startersAt[yp]; ok && !isRepeat && !slices.Contains(c.findings[i].Starters, claim.FuncID(s.fn)) {
 			c.findings[i].Starters = append(c.findings[i].Starters, claim.FuncID(s.fn))
 		}
+		isHidden := c.pairs[pair] || c.reported[yp] || c.skip(yp) // emit gives no finding
+		if isRepeat && isHidden {
+			return
+		}
 		if c.pairs[pair] {
-			wait(finding{x, y, func() { done.add(x) }})
+			done.add(x)
 			return
 		}
 		var assumptions []string
@@ -180,9 +190,6 @@ func (c *checker) checkGoroutines(s *summary) {
 		usual := memoryRule
 		emit := func() {
 			done.add(x)
-			if c.pairs[pair] {
-				return
-			}
 			c.pairs[pair] = true
 			rule, title := usual, fmt.Sprintf("data race on %s", x.loc)
 			switch x.use {
@@ -217,11 +224,13 @@ func (c *checker) checkGoroutines(s *summary) {
 				f.Assume(text)
 			}
 		}
-		if len(assumptions) > 0 || c.reported[yp] || c.skip(yp) {
-			wait(finding{x, y, emit})
-			return
+		switch {
+		case len(assumptions) == 0 || isHidden || repeats >= maxRepeats:
+			emit()
+		case !isRepeat:
+			likely = append(likely, finding{x, y, emit})
+			waiting.add(x)
 		}
-		emit()
 	}
 	// conflict resolves an append to the shared element before checking
 	// order and deciding whether the memory already has a finding.
@@ -284,7 +293,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		start = g.at
 		for _, y := range self {
-			if x, ok := c.useBeforeStore(s, g, y); ok && !done.has(x, y) {
+			if x, ok := c.useBeforeStore(s, g, y); ok && !isSettled(x, y) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
 				evidence = addAccess(evidence, x, "in the timer function")
 				evidence = addAccess(evidence, y, "after the timer starts")
@@ -300,7 +309,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue // see useBeforeStore
 				}
 				if x.use == useWaitGroupDone && y.use == useWaitGroup && y.write {
-					if x.loc.Overlaps(y.loc) && !done.has(x, y) && c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
+					if x.loc.Overlaps(y.loc) && !isSettled(x, y) && c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
 						evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 						evidence = addAccess(evidence, x, "in the goroutine")
 						evidence = addAccess(evidence, y, "after the goroutine starts")
@@ -314,7 +323,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				if !ok || strings.Contains(x.loc.Path, "[?]") && engine.SameSweep(y.at, g.at) {
 					continue
 				}
-				if done.has(x, y) {
+				if isSettled(x, y) {
 					if x.use != useWaitGroup {
 						c.meter.pair(x, y, silentReported)
 					}
@@ -385,7 +394,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					if !ok {
 						continue
 					}
-					if done.has(x, y) {
+					if isSettled(x, y) {
 						c.meter.pair(x, y, silentReported)
 						continue
 					}
@@ -413,7 +422,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		memoryRule = unrelated
 		for _, p := range silent {
 			x, y, _ := conflict(*p.x, *p.y)
-			if done.has(x, y) || orderedByOnce(&x, &y) {
+			if isSettled(x, y) || orderedByOnce(&x, &y) {
 				continue
 			}
 			var races bool

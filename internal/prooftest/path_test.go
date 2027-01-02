@@ -11677,6 +11677,37 @@ func checkPaths(t *testing.T, cases []pathCase) {
 	}
 }
 
+// TestIgnoredRace checks the line of a race that has a likely pair of accesses, and then a proven one. An ignore comment counts
+// only at the line of the finding.
+func TestIgnoredRace(t *testing.T) {
+	t.Parallel()
+	const ignore = " //gotcha:ignore goroutine-race checked"
+	dir := clitest.WriteModule(t, map[string]string{
+		"go.mod": "module example.com/demo\n\ngo 1.25\n",
+		"p.go": `package p
+
+func AtLikely() int {
+	x := 0
+	for i := 0; i < 2; i++ {
+		go func() { x = 1 }()
+	}
+	return x` + ignore + `
+}
+
+func AtProven() int {
+	x := 0
+	for i := 0; i < 2; i++ {
+		go func() { x = 1 }()` + ignore + `
+	}
+	return x
+}
+`})
+	findings := clitest.JSONReportIn(t, dir, "--enable=goroutine-race", "./...").Findings
+	if len(findings) != 1 || findings[0].Line != 6 || findings[0].Confidence != report.ConfidenceProven {
+		t.Errorf("got %+v, want only the proven race at line 6", findings)
+	}
+}
+
 // TestPanicWithUnknownDefer checks that a panic has no proof if the code of a different package can stop it.
 func TestPanicWithUnknownDefer(t *testing.T) {
 	t.Parallel()

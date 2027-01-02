@@ -220,6 +220,12 @@ func TestCallbackNeedsInPackage(t *testing.T) {
 		{"Closed", "closable", yes, no, ""},
 		{"OuterTrue", "outerRun", yes, no, ""}, // a known gap
 		{"Select", "inSelect(ch, ", yes, no, ""},
+		{"Default", "inDefault(ch, ", yes, no, proven},
+		{"AfterSelect", "afterSelect(ch, ", yes, no, proven},
+		{"DefaultOfClosed", "inDefault(closedChannel(), ", yes, no, ""},
+		{"DefaultAfterClose", "made := make(chan int); close(made); inDefault(made, ", yes, no, ""},
+		{"DefaultBeforeClose", "made := make(chan int); defer close(made); inDefault(made, ", yes, no, proven},
+		{"DefaultAfterSend", "made := make(chan int, 1); made <- 1; inDefault(made, ", yes, no, ""},
 		{"Receive", "received(ch, ", yes, no, ""},
 		{"Range", "inRange(ch, ", yes, no, ""},
 		{"Done", "inDone(context.Background(), ", yes, no, ""},
@@ -301,6 +307,9 @@ var closed bool
 var ch = make(chan int) // no code sends to it
 
 func inSelect(ch <-chan int, check func() bool, fn func()) { select { case <-ch: if check() { go fn() }; default: } }
+func inDefault(ch <-chan int, check func() bool, fn func()) { select { case <-ch: return; default: if check() { go fn() } } }
+func afterSelect(ch <-chan int, check func() bool, fn func()) { select { case <-ch: default: }; if check() { go fn() } }
+func closedChannel() chan int { c := make(chan int); close(c); return c }
 func received(ch <-chan int, check func() bool, fn func()) { <-ch; if check() { go fn() } }
 func inRange(ch <-chan int, check func() bool, fn func())  { for range ch { if check() { go fn() } } }
 func inDone(ctx context.Context, check func() bool, fn func()) { select { case <-ctx.Done(): if check() { go fn() }; default: } }
