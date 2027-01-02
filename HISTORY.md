@@ -4487,6 +4487,13 @@ different object, path, or package.
   dependency position in `pkgResult`. First-edit line moves save 69.4 % of instructions on `pebble` (`internal/base/internal.go`, 6.55 s to 1.77 s),
   54.2 % on `syncthing` (`lib/protocol/protocol.go`, 2.34 s to 1.24 s), and 32.3 % on `kubernetes ./...` (`pkg/apis/core/types.go`, 40.05 s to 27.62 s),
   with cold-run overhead of -0.2 % on `bbolt`, +1.0 % on `syncthing`, and +1.5 % on `kubernetes ./...`.
+- Skipping `gcexportdata.Write` in `storeTypes` on content-key hits (recording only `hashPkgTypesNoPos` and the already-loaded `.facts` bytes in
+  memory, since importers in the same run use `n.tpkg` directly and later runs either hit `rootCacheKey` or rebuild types via `typesOnly`) removes
+  another 29.0 % to 44.9 % of instructions on `kubernetes ./...` after an edit to `pkg/apis/core/types.go` (`edit1`: 286.7 B to 203.5 B, 34.5 s to
+  23.2 s; `edit2`: 313.9 B to 173.0 B, 29.0 s to 15.4 s; subsequent edit to `pkg/scheduler/scheduler.go`: 259.7 B to 251.6 B, 25.8 s to 19.4 s),
+  5.6 % on `pebble`, and 4.7 % to 5.6 % on `syncthing`. The second analysis (`decide`) also needs the `.types` of the direct dependencies. Without more
+  work it would analyze all dependencies again (consul: 1.83 s to 2.53 s). Thus `loadOrCheckTypes` loads the nearest `.types` below, and type-checks
+  only the missing packages. Cost: a scan after a later edit in a different package can need up to 9 % more instructions (consul, `agent/agent.go`).
 - Rejected earlier form with positions in the key (`typesPosHash` for direct dependencies): it gave no gain for edits that move lines on `pebble`
   (+0.2 %), and could miss a line move in an indirect dependency `Y` whose type appeared in a direct dependency `X`. Calling `gcexportdata.Write` a
   second time without a `FileSet` was also rejected because it added 22.6 % cold overhead on `kubernetes ./...` (re-exporting transitive API types in
@@ -4531,7 +4538,7 @@ All 170 `proven` findings were read too, and 9 of them are false:
   body.
 - In 1, the code sets the scheme of the URL to `https` after it made the request for a server without TLS, so the call always fails. There is now no
   proof if the code possibly changes the scheme or the host of this URL. The field `Host` of the request does not matter: the server still answers.
-- In 2, no code calls the function.
+- In 2, no code calls the function; see the next section.
 - In 1, `db.Prepare` gets a constant text that is not correct SQL (go-sqlite3). This stays: gotcha does not know the syntax of SQL.
 
 Three causes of false `likely` findings stay:
@@ -4542,3 +4549,12 @@ Three causes of false `likely` findings stay:
   lines and removes only 2 of them.
 
 A status check with `require.Equal(t, 204, resp.StatusCode)` also does not tell gotcha that there is no body. A direct comparison does.
+
+## Functions in tests that no code uses
+
+- A finding in a function that no code calls is not proven, and gotcha hides it by default. But it did not do this for functions in `_test.go` files:
+  the summaries do not have the code of tests. So 2 `endless-marshal` proofs of tailscale were false. A generator writes these functions only so that
+  the compiler examines a type. All other rules had the same problem, for example `resource-leak`.
+- gotcha now finds the functions of a package in `_test.go` files that no code of the package uses, and treats them in the same way. This is for
+  functions without an exported name and without a receiver.
+- Known gaps: two unused functions that call each other, and a package with a file that this build ignores.

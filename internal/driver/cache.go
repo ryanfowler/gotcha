@@ -226,6 +226,7 @@ type pkgContentKeys struct {
 	rootKey             string // content key for .json (only used if !hasDepPosition)
 	transTypesNoPosHash string // transitive exported types without positions
 	transFactsHash      string // transitive exported facts
+	factsData           []byte // raw .facts bytes from loadContent, until process returns
 }
 
 type keyPart struct {
@@ -756,6 +757,7 @@ func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
 		return true, true
 	}
 	n.ownFacts = facts
+	n.content.factsData = factsData
 	markUsed(c.refPath(n.content.factKey), now)
 	markUsed(c.factsPath(targetFactKey), now)
 	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, factsData)
@@ -1226,8 +1228,19 @@ func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]by
 }
 
 // storeTypes writes the exported types of n to disk if they are available.
+// On a content-key hit, it records n's output digests in memory and skips
+// gcexportdata.Write: importers in this run use n.tpkg from memory, and a
+// later run either hits rootCacheKey or rebuilds types cheaply via typesOnly.
 func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
 	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {
+		return
+	}
+	if factsData := n.content.factsData; factsData != nil {
+		var noPosSum [sha256.Size]byte
+		if !isImmutablePkg(n.pkg) {
+			noPosSum = hashPkgTypesNoPos(n.tpkg)
+		}
+		c.recordDigests(n, factsData, noPosSum)
 		return
 	}
 	noPosSum, ok := c.writeTypes(n, fset)

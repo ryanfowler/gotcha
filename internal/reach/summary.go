@@ -59,6 +59,8 @@ type Summary struct {
 	Command bool `json:"command,omitempty"`
 	// TestFiles holds the files with code for tests; see Program.WithoutTests.
 	TestFiles []string `json:"test_files,omitempty"`
+	// UnusedTests holds the functions in _test.go files that no code uses; see engine.Program.UnusedTests.
+	UnusedTests []string `json:"unused_tests,omitempty"`
 	// Needs holds the packages of its module that the package imports; see Program.whole. The
 	// code that loads the packages sets it, because the analysis does not know their modules.
 	Needs []string `json:"-"`

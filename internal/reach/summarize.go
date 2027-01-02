@@ -33,6 +33,7 @@ var Analyzer = &analysis.Analyzer{
 		s := summarize(pass.ResultOf[engine.Analyzer].(*engine.Program), pass.ResultOf[lockset.Analyzer].(*lockset.Result), pass.ResultOf[callbacks.Analyzer].(*callbacks.Runs), pass.ResultOf[outcome.Analyzer].(*outcome.Results), pass.TypesSizes)
 		s.Command = pass.Pkg.Name() == "main"
 		s.TestFiles = pass.ResultOf[report.MetaAnalyzer].(*report.PackageMeta).TestFiles
+		s.UnusedTests = pass.ResultOf[engine.Analyzer].(*engine.Program).UnusedTests
 		return s, nil
 	},
 }

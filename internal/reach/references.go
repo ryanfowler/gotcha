@@ -171,6 +171,9 @@ func (p *Program) named(roots []string) map[string]bool {
 
 // uncalled reports whether no code can call the function fn: neither a command, nor an init function, nor code that the summaries do not show.
 func (p *Program) uncalled(fn string) bool {
+	if p.unused[declared(fn)] {
+		return true
+	}
 	if !p.complete && p.Unread == nil || p.refs[outside+declared(fn)] == nil || isInit(fn) || p.commands[fn] {
 		return false
 	}

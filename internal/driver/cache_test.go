@@ -818,16 +818,26 @@ func TestContentCacheRandomEdits(t *testing.T) {
 		return prog.hits.Load()
 	}
 
+	countTypes := func() int {
+		files, _ := filepath.Glob(filepath.Join(cacheDir, "*", "*.types"))
+		return len(files)
+	}
+
 	// Cold run populates both source and content keys.
 	runBoth("cold")
+	typesAfterCold := countTypes()
 
-	// Trailing comment in leaf must hit content cache for mid and top.
+	// Trailing comment in leaf must hit content cache for mid and top,
+	// and mid must not write a new .types file.
 	st.leafComment++
 	for name, src := range render(st) {
 		writeFile(t, name, src)
 	}
 	if hits := runBoth("leaf-comment"); hits < 2 {
 		t.Errorf("leaf trailing comment got %d cache hits, want >= 2 (mid and top)", hits)
+	}
+	if got := countTypes(); got != typesAfterCold+1 {
+		t.Errorf("after leaf-comment: cache has %d .types files, want %d (only leaf, not mid)", got, typesAfterCold+1)
 	}
 
 	// Moving lines in leaf must still hit content cache for indirect importer top.
@@ -837,6 +847,9 @@ func TestContentCacheRandomEdits(t *testing.T) {
 	}
 	if hits := runBoth("leaf-move-lines"); hits < 1 {
 		t.Errorf("leaf line move got %d cache hits, want >= 1 (indirect importer top)", hits)
+	}
+	if got := countTypes(); got != typesAfterCold+2 {
+		t.Errorf("after leaf-move-lines: cache has %d .types files, want %d (only leaf, not mid)", got, typesAfterCold+2)
 	}
 
 	// 100 random edits across all kinds.
