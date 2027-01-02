@@ -473,41 +473,51 @@ func (s *summarizer) handOver(c *call, site ssa.CallInstruction) {
 func (s *summarizer) setsBefore() map[string][]string {
 	sets := make(map[string][]string)
 	seen := make(map[*ssa.Function]bool)
-	var add func(fn *ssa.Function) []string
-	add = func(fn *ssa.Function) []string {
+	var add func(fn *ssa.Function)
+	add = func(fn *ssa.Function) {
 		if fn == nil || fn.Pkg != s.pkg || seen[fn] {
-			return nil
+			return
 		}
 		seen[fn] = true
-		places := engine.PlacesSet(fn)
-		started := make(map[*ssa.Function]bool)
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				switch x := instr.(type) {
-				case *ssa.Go:
-					started[x.Call.StaticCallee()] = true
-				case ssa.CallInstruction:
-					if callee := x.Common().StaticCallee(); callee != nil && callee.Parent() != fn {
-						add(callee)
-					}
-				}
-			}
-		}
-		for _, literal := range fn.AnonFuncs {
-			if !started[literal] {
-				places = append(places, add(literal)...)
-			}
-		}
-		if len(places) > 0 {
+		if places := placesIn(fn); len(places) > 0 {
 			slices.Sort(places)
 			sets[claim.FuncID(fn)] = slices.Compact(places)
 		}
-		return places
+		for _, literal := range unstartedLiterals(fn) {
+			add(literal)
+		}
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				if _, starts := call.(*ssa.Go); !starts {
+					add(call.Common().StaticCallee())
+				}
+			}
+			return false
+		})
 	}
 	for fn := range s.leaves {
 		add(fn)
 	}
 	return sets
+}
+
+// placesIn returns the places that fn sets, and those of its literals.
+func placesIn(fn *ssa.Function) []string {
+	places := engine.PlacesSet(fn)
+	for _, literal := range unstartedLiterals(fn) {
+		places = append(places, placesIn(literal)...)
+	}
+	return places
+}
+
+// unstartedLiterals returns the function literals of fn that no go statement of fn starts.
+func unstartedLiterals(fn *ssa.Function) []*ssa.Function {
+	return slices.DeleteFunc(slices.Clone(fn.AnonFuncs), func(literal *ssa.Function) bool {
+		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			start, ok := instr.(*ssa.Go)
+			return ok && start.Call.StaticCallee() == literal
+		})
+	})
 }
 
 // source names an object of a function: the value that makes it, and the index of the result if the value is a call.
