@@ -164,10 +164,10 @@ func (s *summarizer) launch(c call, target callback, run facts.CallbackRun, at s
 	if locked {
 		c.Locked, c.Holds = true, ""
 	}
-	c.Args = make([]*claim.Object, len(target.args))
+	c.Args = make([]callArg, len(target.args))
 	for i, value := range target.args {
 		if object, ok := claim.ObjectOf(value, at.Parent()); ok && claim.Refers(value.Type()) {
-			c.Args[i] = &object
+			c.Args[i] = callArg{Object: object, Set: true}
 		}
 	}
 	if run.Has(facts.RunInGoroutine) {

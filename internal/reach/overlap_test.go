@@ -130,11 +130,11 @@ func TestOpenConditions(t *testing.T) {
 			{Func: "p.elsewhere", Frame: other, In: "p.main"},
 		},
 		Calls: []call{
-			{Caller: "p.waiter", Callee: "p.guarded", Args: []*claim.Object{{}}, After: engine.Waits},
-			{Caller: "p.read", Callee: "p.underA", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a")},
-			{Caller: "p.write", Callee: "p.underAB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.a", "p.b")},
-			{Caller: "p.write", Callee: "p.underB", Args: []*claim.Object{{}}, Locked: true, Holds: claim.NamedLocks("p.b")},
-			{Caller: "p.write", Callee: "p.underSome", Args: []*claim.Object{{}}, Locked: true},
+			{Caller: "p.waiter", Callee: "p.guarded", Args: []callArg{{Set: true}}, After: engine.Waits},
+			{Caller: "p.read", Callee: "p.underA", Args: []callArg{{Set: true}}, Locked: true, Holds: claim.NamedLocks("p.a")},
+			{Caller: "p.write", Callee: "p.underAB", Args: []callArg{{Set: true}}, Locked: true, Holds: claim.NamedLocks("p.a", "p.b")},
+			{Caller: "p.write", Callee: "p.underB", Args: []callArg{{Set: true}}, Locked: true, Holds: claim.NamedLocks("p.b")},
+			{Caller: "p.write", Callee: "p.underSome", Args: []callArg{{Set: true}}, Locked: true},
 		},
 	}})
 	holding := func(a claim.Access, locks claim.Locks) claim.Access { a.Locks = locks; return a }
@@ -188,7 +188,7 @@ func TestOpenConditions(t *testing.T) {
 // TestQuestions checks which doubts the search for two runs asks about: those on the ways to both accesses, also on other ways than the one
 // that it found.
 func TestQuestions(t *testing.T) {
-	shared, object := []root{{Type: "p.S", Of: "p.main#s"}}, []*claim.Object{{}}
+	shared, object := []root{{Type: "p.S", Of: "p.main#s"}}, []callArg{{Set: true}}
 	summaries := []*Summary{{
 		Package: "p",
 		Entries: []entry{
@@ -246,8 +246,8 @@ func TestGap(t *testing.T) {
 		Calls: []call{
 			{Caller: "p.main", Callee: "p.change", Async: true, Frame: []root{{Type: "p.S"}}},
 			{Caller: "p.change", Callee: "p.change$1", Same: true, Kept: true}, // no code calls the literal
-			{Caller: "p.change", Callee: "p.part", Args: []*claim.Object{{Param: 0}}},
-			{Caller: "p.read", Callee: "p.unnamed", Args: []*claim.Object{nil}},
+			{Caller: "p.change", Callee: "p.part", Args: []callArg{{Object: claim.Object{Param: 0}, Set: true}}},
+			{Caller: "p.read", Callee: "p.unnamed", Args: []callArg{{}}},
 		},
 	}})
 	access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }

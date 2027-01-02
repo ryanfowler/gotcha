@@ -245,10 +245,10 @@ func before(c incoming, o claim.Object) (claim.Object, bool) {
 	if c.Same || o.Global != "" {
 		return o, true
 	}
-	if o.Param >= len(c.Args) || c.Args[o.Param] == nil {
+	if o.Param >= len(c.Args) || !c.Args[o.Param].Set {
 		return claim.Object{}, false
 	}
-	from := *c.Args[o.Param]
+	from := c.Args[o.Param].Object
 	if o.Param == 0 {
 		from.Path = claim.Join(from.Path, c.recv)
 	}

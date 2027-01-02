@@ -187,7 +187,7 @@ func (p *Program) findSharing() map[privateKey]bool {
 			given = append(given, param)
 		default:
 			for i, arg := range c.Args {
-				if arg != nil && arg.Global == "" && (i == param || param == allParams) {
+				if arg.Set && arg.Global == "" && (i == param || param == allParams) {
 					given = append(given, arg.Param)
 				}
 			}
@@ -238,7 +238,7 @@ func (p *Program) passesNew(c incoming, callee string, param int) bool {
 			return slices.ContainsFunc(other.New, func(i int) bool { return other.Iface != "" || p.shares(privateKey{other.Callee, i}) })
 		})
 	}
-	if !slices.Contains(c.Fwd, param) || param >= len(c.Args) || c.Args[param] == nil {
+	if !slices.Contains(c.Fwd, param) || param >= len(c.Args) || !c.Args[param].Set {
 		return false
 	}
 	from := c.Args[param].Param
@@ -267,5 +267,5 @@ func (p *Program) oneRun(t thread) bool {
 	if start.Same {
 		return p.private(start.Caller, param)
 	}
-	return param < len(start.Args) && start.Args[param] != nil && start.Args[param].Global == "" && start.Args[param].Path == "" && p.private(start.Caller, start.Args[param].Param)
+	return param < len(start.Args) && start.Args[param].Set && start.Args[param].Global == "" && start.Args[param].Path == "" && p.private(start.Caller, start.Args[param].Param)
 }
