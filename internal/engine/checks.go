@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -29,6 +30,7 @@ const (
 	notKnown known = iota
 	isNil
 	notNil
+	typedNil // an interface that is not nil, but possibly contains a nil pointer
 	isTrue
 	isFalse
 	noReturn // the call does not return
@@ -70,7 +72,72 @@ type checker struct {
 	pass  *analysis.Pass
 	nr    *noReturnResult
 	decls map[*types.Func]*ast.FuncDecl
-	found map[*types.Func][]Check // has no checks for a function until its examination ends
+	found map[any][]Check // for a *types.Func or a *ast.FuncLit; has no checks for a function until its examination ends
+	fixed map[*types.Var]ast.Expr
+}
+
+// fixedValues returns the values of the variables that no code changes after their declaration, if the type is a function or reflect.Value. They
+// show the function that a call runs:
+//
+//	must := func(err error) { require.NoError(t, err) }
+//	must(run())
+func fixedValues(pass *analysis.Pass) map[*types.Var]ast.Expr {
+	values := make(map[*types.Var]ast.Expr)
+	changed := make(map[types.Object]bool)
+	declare := func(name *ast.Ident, value ast.Expr) {
+		v, ok := pass.TypesInfo.Defs[name].(*types.Var)
+		if !ok || v.Parent() == pass.Pkg.Scope() && v.Exported() {
+			return
+		}
+		if _, isFunc := v.Type().Underlying().(*types.Signature); isFunc || TypeIs(v.Type(), "reflect.Value") {
+			values[v] = value
+		}
+	}
+	change := func(expr ast.Expr) {
+		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			changed[pass.TypesInfo.Uses[id]] = true
+		}
+	}
+	for _, file := range pass.Files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for i, left := range x.Lhs {
+					change(left)
+					if name, ok := left.(*ast.Ident); ok && x.Tok == token.DEFINE && len(x.Lhs) == len(x.Rhs) {
+						declare(name, x.Rhs[i])
+					}
+				}
+			case *ast.ValueSpec:
+				if len(x.Names) == len(x.Values) {
+					for i, name := range x.Names {
+						declare(name, x.Values[i])
+					}
+				}
+			case *ast.RangeStmt:
+				change(x.Key)
+				change(x.Value)
+			case *ast.UnaryExpr:
+				if x.Op == token.AND {
+					change(x.X)
+				}
+			}
+			return true
+		})
+	}
+	maps.DeleteFunc(values, func(v *types.Var, _ ast.Expr) bool { return changed[v] })
+	return values
+}
+
+// value returns the value of expr, if this is a variable that no code changes, or expr.
+func (c *checker) value(expr ast.Expr) ast.Expr {
+	expr = ast.Unparen(expr)
+	if id, ok := expr.(*ast.Ident); ok {
+		if v, ok := c.pass.TypesInfo.Uses[id].(*types.Var); ok && c.fixed[v] != nil {
+			return ast.Unparen(c.fixed[v])
+		}
+	}
+	return expr
 }
 
 // of returns the checks of fn.
@@ -124,9 +191,14 @@ func isBool(t types.Type) bool {
 	return ok && basic.Info()&types.IsBoolean != 0
 }
 
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
+}
+
 // valuesOf returns the values of a parameter that a function can check.
 func valuesOf(t types.Type) []known {
-	if _, ok := types.Unalias(t).(*types.TypeParam); ok {
+	if isTypeParam(t) {
 		return nil
 	}
 	switch t.Underlying().(type) {
@@ -134,7 +206,9 @@ func valuesOf(t types.Type) []known {
 		if isBool(t) {
 			return []known{isTrue, isFalse}
 		}
-	case *types.Interface, *types.Pointer, *types.Map, *types.Slice, *types.Chan, *types.Signature:
+	case *types.Interface:
+		return []known{isNil, notNil, typedNil}
+	case *types.Pointer, *types.Map, *types.Slice, *types.Chan, *types.Signature:
 		return []known{isNil, notNil}
 	}
 	return nil
@@ -214,8 +288,8 @@ func (c *checker) neverReturns(call *ast.CallExpr) bool {
 
 // ofCall returns the checks of the function that call runs.
 func (c *checker) ofCall(call *ast.CallExpr) []Check {
-	fn := typeutil.StaticCallee(c.pass.TypesInfo, call)
-	if fn == nil || len(call.Args) < fixedParams(fn.Signature()) {
+	sig, ok := c.pass.TypesInfo.TypeOf(call.Fun).Underlying().(*types.Signature)
+	if !ok || len(call.Args) < fixedParams(sig) { // not ok is a conversion
 		return nil
 	}
 	if len(call.Args) == 1 {
@@ -223,12 +297,23 @@ func (c *checker) ofCall(call *ast.CallExpr) []Check {
 			return nil
 		}
 	}
-	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+	value := c.value(call.Fun)
+	if lit, ok := value.(*ast.FuncLit); ok {
+		if _, ok := c.found[lit]; !ok {
+			c.found[lit] = nil
+			c.found[lit] = c.examine(sig, lit.Body)
+		}
+		return c.found[lit]
+	}
+	if sel, ok := value.(*ast.SelectorExpr); ok {
 		if selection := c.pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
 			return nil
 		}
 	}
-	return c.of(fn)
+	if fn := typeutil.StaticCallee(c.pass.TypesInfo, &ast.CallExpr{Fun: value}); fn != nil {
+		return c.of(fn)
+	}
+	return nil
 }
 
 // paramType returns the type of parameter i of the function that call runs.
@@ -356,12 +441,31 @@ func (r *run) eval(expr ast.Expr) known {
 	case *ast.CallExpr:
 		if fn := typeutil.StaticCallee(info, x); fn != nil && FuncIs(fn, "errors.New", "fmt.Errorf") {
 			return notNil
+		} else if fn != nil && FuncIs(fn, "(reflect.Value).IsNil") {
+			return r.reflectsNil(ast.Unparen(x.Fun))
 		}
 		if result := r.callResult(x); result != noReturn {
 			return result
 		}
 	}
 	return notKnown
+}
+
+// reflectsNil returns the value of reflect.ValueOf(x).IsNil() for the method IsNil. It is false for an interface that is not nil. This ignores an
+// error that contains a nil pointer: a function such as require.Nil then returns, but usually no code wants this.
+func (r *run) reflectsNil(method ast.Expr) known {
+	sel, ok := method.(*ast.SelectorExpr)
+	if !ok {
+		return notKnown
+	}
+	made, ok := r.c.value(sel.X).(*ast.CallExpr)
+	if !ok {
+		return notKnown
+	}
+	if fn := typeutil.StaticCallee(r.c.pass.TypesInfo, made); fn == nil || !FuncIs(fn, "reflect.ValueOf") || r.eval(made.Args[0]) != notNil {
+		return notKnown
+	}
+	return isFalse
 }
 
 // equal returns the value of x == y.
@@ -397,8 +501,12 @@ func (r *run) callResult(call *ast.CallExpr) known {
 // argument returns what is known about the value of parameter i in the called function.
 func (r *run) argument(call *ast.CallExpr, i int) known {
 	arg := call.Args[i]
-	if types.IsInterface(r.c.paramType(call, i)) && !types.IsInterface(r.c.pass.TypesInfo.TypeOf(arg)) && !r.isNilWord(arg) {
-		return notNil // also if the argument is a nil pointer
+	argType := r.c.pass.TypesInfo.TypeOf(arg)
+	if types.IsInterface(r.c.paramType(call, i)) && !types.IsInterface(argType) && !r.isNilWord(arg) {
+		if slices.Contains(valuesOf(argType), isNil) && r.eval(arg) != notNil {
+			return typedNil
+		}
+		return notNil
 	}
 	return r.eval(arg)
 }
@@ -408,7 +516,7 @@ func (r *noReturnResult) findChecks(pass *analysis.Pass, funcs []*types.Func, de
 	if IsStdlibPkg(pass.Pkg.Path()) {
 		return
 	}
-	c := &checker{pass: pass, nr: r, decls: decls, found: make(map[*types.Func][]Check)}
+	c := &checker{pass: pass, nr: r, decls: decls, found: make(map[any][]Check), fixed: fixedValues(pass)}
 	for _, fn := range funcs { // the order is important if functions call each other
 		if checks := c.of(fn); len(checks) > 0 && fn.Exported() {
 			pass.ExportObjectFact(fn, &Checks{checks})
@@ -432,7 +540,7 @@ func (r *noReturnResult) findChecks(pass *analysis.Pass, funcs []*types.Func, de
 				return true
 			}
 			for _, check := range c.ofCall(call) {
-				if check.Result == noReturn && known.argument(call, check.Param) == notKnown && c.canMove(call, check.Param) {
+				if check.Result == noReturn && check.Value != typedNil && known.argument(call, check.Param) == notKnown && !isTypeParam(pass.TypesInfo.TypeOf(call.Args[check.Param])) && c.canMove(call, check.Param) {
 					r.checked[call.Lparen] = append(r.checked[call.Lparen], check)
 				}
 			}
