@@ -95,7 +95,7 @@ func (r *Results) runsOf(fn *ssa.Function) []chain {
 // factsAt returns what a run knows at the call, the last one of the chain c.
 func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 	var facts []callFact
-	stored := make(map[any]bool)
+	stored := make(map[any]*ssa.Store) // the last store before the call
 	for b := call.Block(); b != nil; b = b.Idom() {
 		for _, instr := range slices.Backward(b.Instrs) {
 			store, ok := instr.(*ssa.Store)
@@ -103,10 +103,17 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 				continue
 			}
 			field, ok := store.Addr.(*ssa.FieldAddr)
-			if place := placeAt(store.Addr); ok && place != nil && !stored[place] && slices.Contains(call.Common().Args, field.X) {
-				stored[place] = true
-				if k, ok := store.Val.(*ssa.Const); ok && (k.Value != nil || k.IsNil()) {
+			if place := placeAt(store.Addr); ok && place != nil && stored[place] == nil && slices.Contains(call.Common().Args, field.X) {
+				stored[place] = store
+				k, ok := store.Val.(*ssa.Const)
+				if !ok || k.Value == nil && !k.IsNil() {
+					continue
+				}
+				switch r.changedBetween(store, call, place) {
+				case Impossible:
 					facts = append(facts, callFact{nil, []test{{op: token.EQL, value: k.Value}}, []any{place}})
+				case Unclear:
+					facts = append(facts, callFact{origins: []any{place}})
 				}
 			}
 		}
@@ -121,7 +128,10 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 			// The condition is about a result, and not about the object.
 			return isCall && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool { return engine.Deref(arg.Type()) != arg.Type() })
 		})
-		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool { return stored[origin] }) {
+		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin any) bool {
+			store := stored[origin]
+			return store != nil && (!engine.Dominates(store, branch) || r.changedBetween(store, call, origin) == Impossible)
+		}) {
 			return
 		}
 		known := callFact{origins: origins}
@@ -136,6 +146,68 @@ func (r *Results) factsAt(call ssa.CallInstruction, c chain) []callFact {
 		facts = append(facts, known)
 	})
 	return facts
+}
+
+// changedBetween tells if a run can give the field at place a different value after the store and before the call. An object that the function
+// makes is a different one than each other object of the function. The answer is Unclear if the conditions of the change and those of the call
+// possibly exclude each other.
+func (r *Results) changedBetween(store *ssa.Store, call ssa.CallInstruction, place any) Possibility {
+	object := store.Addr.(*ssa.FieldAddr).X
+	isOther := func(v ssa.Value) bool {
+		_, isMade := object.(*ssa.Alloc)
+		_, isNew := v.(*ssa.Alloc)
+		return isMade && isNew && v != object
+	}
+	changes := func(instr ssa.Instruction) bool {
+		switch x := instr.(type) {
+		case *ssa.Store:
+			if field, ok := x.Addr.(*ssa.FieldAddr); ok && placeAt(field) == place {
+				return !isOther(field.X) && !sameConstant(x.Val, store.Val) && !(engine.IsNilConst(x.Val) && engine.IsNilConst(store.Val))
+			}
+			return x.Addr == object // the complete object
+		case *ssa.Call:
+			return possiblyRuns(&x.Call, r.changersOf(place)) || r.decodes(x, object, place)
+		case *ssa.Go:
+			return possiblyRuns(&x.Call, r.changersOf(place))
+		}
+		return false
+	}
+	// stateAt returns the state that decides if a run after the store gets to the instruction.
+	stateAt := func(at ssa.Instruction) (state []any) {
+		engine.Conditions(at, func(branch *ssa.If, _ bool) {
+			if engine.Dominates(store, branch) {
+				state = append(state, r.originsOf(branch.Cond)...)
+				originsOf(branch.Cond, func(part ssa.Value) bool {
+					state = append(state, given{part})
+					return false
+				})
+			}
+		})
+		return state
+	}
+	can := Impossible
+	engine.AnyInstr(store.Parent(), func(instr ssa.Instruction) bool {
+		if instr != ssa.Instruction(store) && instr != ssa.Instruction(call) && changes(instr) && comesBefore(store, instr) && comesBefore(instr, call) {
+			needed := stateAt(instr)
+			if v, ok := instr.(ssa.Value); ok {
+				needed = append(needed, given{v}) // the result possibly tells if the call made the change
+			}
+			if can = Possible; share(needed, stateAt(call)) {
+				can = Unclear
+			}
+		}
+		return can == Possible
+	})
+	return can
+}
+
+// decodes reports whether the call gives the object to a function of a different package that sets its fields, as json.Unmarshal does.
+func (r *Results) decodes(call *ssa.Call, object ssa.Value, place any) bool {
+	key, ok := place.(engine.FieldKey)
+	return ok && r.uses().isDecoded(key) && slices.ContainsFunc(call.Call.Args, func(arg ssa.Value) bool {
+		boxed, ok := arg.(*ssa.MakeInterface)
+		return ok && boxed.X == object
+	})
 }
 
 // conditionsAt is engine.Conditions, but also knows a condition directly before a loop around the call.

@@ -4180,3 +4180,12 @@ object to the call without a store. A constructor can also give such an object.
 
 - The zero value does not count after `if h.fn != nil`, and if the conditions around the call are also those of a store.
 - Accepted limit: if the conditions are related in a different way, such as `n == 1` and `n > 0`, a real leak is only `likely`.
+
+**A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
+`if flag { c.on = true }` or a call of a method that sets the field comes between them. A change between the store and the call now ends this fact.
+Conditions about the field after the store then count again.
+
+- If the conditions of the change and of the call read the same state, they possibly exclude each other, as in `if flag { c.on = true }` and
+  `if !flag { open(c) }`. The same is true if the call depends on the result of the change, as in `if err := c.load(); err != nil { return }`. The
+  finding then stays `likely`.
+- The opposite form has no false proof: after `c := &config{on: true}; c.off()`, the finding was `likely`, and it still is.
