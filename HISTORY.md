@@ -4558,3 +4558,45 @@ A status check with `require.Equal(t, 204, resp.StatusCode)` also does not tell 
 - gotcha now finds the functions of a package in `_test.go` files that no code of the package uses, and treats them in the same way. This is for
   functions without an exported name and without a receiver.
 - Known gaps: two unused functions that call each other, and a package with a file that this build ignores.
+
+## False findings in code that is not test code
+
+Version b4e1b3a1 ran with the default rules and without tests on 39 projects that no earlier measurement used. It gave 35 `proven` and 96 `likely`
+findings. All the `proven` ones and a random sample of 40 `likely` ones were read with the code that they call. Harmless means that the message is
+correct, but that the defect has no practical effect.
+
+| Level | Read | Real | Harmless | False |
+| --- | --- | --- | --- | --- |
+| `proven` | 35 | 31 | 4 | 0 |
+| `likely` | 40 | 22 | 14 | 4 |
+
+With 0 of 35, the true part of false proofs can still be up to about 8 %.
+
+The 4 false `likely` findings have 4 different causes, so there is no correction:
+
+- `index-past-check` in go-ora: the code examines a length of 10, but the function itself always adds 15 elements.
+- `lost-once-error` in go-containerregistry: the error comes from a hash of a `bytes.Reader`, which cannot fail.
+- `protected-data` in swarmkit: the function takes the read lock, and the goroutine that it starts releases it. The goroutine holds the lock for its read.
+- `resource-leak` in client-go: the return needs a parse error for the port of `listener.Addr()`, which is always a number.
+
+The projects:
+
+- Servers: swarmkit, runc, nri.
+- Command-line tools: mc, atlas, go-containerregistry, buildtools, ent.
+- Cloud services: go-tfe, godo, madmin-go, spanner, gophercloud, bce-sdk-go, scaleway-sdk-go, hcloud-go.
+- Databases: aerospike-client-go, gocbcore, gocb, go-ora, go-mssqldb, mongo-driver, bleve, influxdb-client-go.
+- Libraries: go-git, ebpf, wazero, compress, dockertest, webauthn, controller-runtime, client-go, gomedia, goupnp, go-diameter, netlink, gopsutil, fhttp,
+  gopacket.
+
+The sample has limits. Most projects ran with other versions of their dependencies, because only these were on the computer. Packages that did not load
+were not scanned, and there are only 3 servers.
+
+### Known gap: a variable that is still nil after an error
+
+`OpenChainIndex` of go-git declares `var index Index` and sets it in a loop. If the first file does not open, the code calls `index.Close()` and panics.
+`use-after-error` does not find this: it examines only the value that the failed call itself gives, and here the nil value comes from the declaration.
+
+A trial version also looked for such variables. It finds a small copy of this bug. With uses only after an error, it has 2 new findings, both at one
+place in moby, in 6 sets of packages, 7 projects of the list above, and parts of etcd, caddy, kubernetes, and VictoriaMetrics. Both are wrong: an
+earlier check excludes the nil value. Without this condition it has findings at many more places. At 8 places that were read, all are wrong, because a
+flag, a limit of a loop, or a rule of the project excludes the nil value. So this stays a gap.
