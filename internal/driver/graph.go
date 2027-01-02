@@ -181,7 +181,7 @@ type run struct {
 	// fset has the files of all packages, because importers share the types of
 	// a package.
 	fset     *token.FileSet
-	exportMu sync.Mutex // serializes gcexportdata.Read across workers
+	exportMu sync.Mutex // serializes decodeTypes across workers
 
 	roots, all []*pkgNode
 	keepsTypes bool            // a new analysis of a package needs the types and the facts of its dependencies, and no cache has them

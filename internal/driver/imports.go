@@ -1,20 +1,16 @@
 package driver
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"go/token"
 	"go/types"
 	"sync/atomic"
-
-	"golang.org/x/tools/go/gcexportdata"
 )
 
 // loadedImports holds the shared types and facts loaded from the disk cache
-// for one round of decide. It loads only the .types of the direct imports, which
-// also have the types of the indirect ones that they use, but the .facts of all
-// dependencies: an analyzer can ask for the package facts of each one.
+// for one round of decide. It loads those of all dependencies: a package can use
+// the types of an indirect one, and an analyzer can ask for the facts of each one.
 type loadedImports struct {
 	fset       *token.FileSet
 	pkgs       map[string]*types.Package
@@ -22,8 +18,7 @@ type loadedImports struct {
 	depChanged map[*pkgNode]bool
 }
 
-// importedFacts has the facts of a dependency. A dependency that no loaded type
-// uses has a package without declarations.
+// importedFacts has the facts of a dependency.
 type importedFacts struct {
 	tpkg  *types.Package
 	facts *pkgFacts
@@ -76,21 +71,19 @@ func (l *loadedImports) importer(n *pkgNode) types.Importer {
 // corrupted, or if two variants of the same package path collide (as with
 // --include-tests).
 func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports, bool, error) {
-	inDirect := make(map[*pkgNode]bool)
 	depChanged := make(map[*pkgNode]bool, len(roots))
 	for _, n := range roots {
 		for _, dep := range n.deps {
 			if dep.pkgErr != nil {
 				return nil, false, nil
 			}
-			inDirect[dep] = true
 			if dep.changed {
 				depChanged[n] = true
 			}
 		}
 	}
 
-	ordered := make([]*pkgNode, 0, len(inDirect))
+	var ordered []*pkgNode // all dependencies; a package comes after its imports
 	depByPath := make(map[string]*pkgNode)
 	seen := make(map[*pkgNode]bool)
 	collision := false
@@ -108,9 +101,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		for _, sub := range d.deps {
 			visit(sub)
 		}
-		if inDirect[d] {
-			ordered = append(ordered, d)
-		}
+		ordered = append(ordered, d)
 	}
 	for _, n := range roots {
 		for _, dep := range n.deps {
@@ -124,7 +115,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	// Read raw .types payloads in parallel, then decode into one shared map in
 	// topological order so every package (including indirect ones) has one identity.
 	rawTypes := make([][]byte, len(ordered))
-	var invalid, hasMissing atomic.Bool
+	var invalid atomic.Bool
 	eachParallel(len(ordered), min(r.workers, len(ordered)), func(i int) {
 		if ctx.Err() != nil || invalid.Load() {
 			return
@@ -136,8 +127,6 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 		}
 		if data, _, ok := r.cache.getTypes(dep.factCacheKey); ok {
 			rawTypes[i] = data
-		} else {
-			hasMissing.Store(true)
 		}
 	})
 	if ctx.Err() != nil {
@@ -150,15 +139,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	fset := token.NewFileSet()
 	pkgs := make(map[string]*types.Package, len(ordered)+1)
 	pkgs["unsafe"] = types.Unsafe
-	if !hasMissing.Load() {
-		for i, dep := range ordered {
-			tpkg, err := gcexportdata.Read(bytes.NewReader(rawTypes[i]), fset, pkgs, dep.pkg.PkgPath)
-			rawTypes[i] = nil
-			if err != nil || tpkg == nil {
-				return nil, false, nil
-			}
-		}
-	} else if !r.loadOrCheckTypes(ctx, roots, ordered, rawTypes, fset, pkgs) {
+	if !r.loadOrCheckTypes(ctx, ordered, rawTypes, fset, pkgs) {
 		return nil, false, context.Cause(ctx)
 	}
 
@@ -189,90 +170,29 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 	}
 	facts := make(map[*pkgNode]importedFacts, len(targets))
 	for i, dep := range targets {
-		tpkg := pkgs[dep.pkg.PkgPath]
-		if tpkg == nil {
-			tpkg = types.NewPackage(dep.pkg.PkgPath, dep.pkg.Name)
-		}
-		facts[dep] = importedFacts{tpkg: tpkg, facts: loadedFacts[i]}
+		facts[dep] = importedFacts{tpkg: pkgs[dep.pkg.PkgPath], facts: loadedFacts[i]}
 	}
 	return &loadedImports{fset: fset, pkgs: pkgs, facts: facts, depChanged: depChanged}, true, nil
 }
 
-// loadOrCheckTypes populates pkgs when one or more direct dependencies of roots
-// have no .types file on disk (for example after a content-key cache hit). It
-// stops expanding at the first layer whose .types exist on disk, then loads or
-// type-checks (typesOnly) only the needed packages in topological order so every
-// package keeps a single identity in pkgs. It returns false if this is not
-// possible, or if ctx is done.
-func (r *run) loadOrCheckTypes(ctx context.Context, roots, ordered []*pkgNode, rawTypes [][]byte, fset *token.FileSet, pkgs map[string]*types.Package) bool {
-	rawByNode := make(map[*pkgNode][]byte, len(ordered))
-	needCheck := make(map[*pkgNode]bool)
-	for i, dep := range ordered {
-		if rawTypes[i] != nil {
-			rawByNode[dep] = rawTypes[i]
-		} else {
-			needCheck[dep] = true
-		}
-	}
-	var expand func(d *pkgNode) bool
-	expand = func(d *pkgNode) bool {
-		for _, sub := range d.deps {
-			if sub.pkgErr != nil || sub.factCacheKey == "" || r.cache.hasEdited(sub) {
-				return false
-			}
-			if rawByNode[sub] != nil || needCheck[sub] {
-				continue
-			}
-			if data, _, ok := r.cache.getTypes(sub.factCacheKey); ok {
-				rawByNode[sub] = data
-				continue
-			}
-			needCheck[sub] = true
-			if !expand(sub) {
-				return false
-			}
-		}
-		return true
-	}
-	for _, dep := range ordered {
-		if needCheck[dep] && !expand(dep) {
-			return false
-		}
-	}
-	plan := make([]*pkgNode, 0, len(rawByNode)+len(needCheck))
-	seen := make(map[*pkgNode]bool)
-	var addPlan func(d *pkgNode)
-	addPlan = func(d *pkgNode) {
-		if seen[d] {
-			return
-		}
-		seen[d] = true
-		for _, sub := range d.deps {
-			addPlan(sub)
-		}
-		if rawByNode[d] != nil || needCheck[d] {
-			plan = append(plan, d)
-		}
-	}
-	for _, n := range roots {
-		for _, dep := range n.deps {
-			addPlan(dep)
-		}
-	}
+// loadOrCheckTypes adds the types of the packages to pkgs. Each package comes after
+// its imports, and rawTypes has its .types file. A package without one (for example
+// after a content-key cache hit) gets a type check (typesOnly). It returns false if
+// this is not possible, or if ctx is done.
+func (r *run) loadOrCheckTypes(ctx context.Context, ordered []*pkgNode, rawTypes [][]byte, fset *token.FileSet, pkgs map[string]*types.Package) bool {
 	subRun := &run{
 		cache:   r.cache,
 		workers: r.workers,
 		fset:    fset,
 		loaded:  &loadedImports{fset: fset, pkgs: pkgs},
 	}
-	for _, d := range plan {
+	for i, d := range ordered {
 		if ctx.Err() != nil {
 			return false
 		}
-		if data := rawByNode[d]; data != nil {
-			rawByNode[d] = nil
-			tpkg, err := gcexportdata.Read(bytes.NewReader(data), fset, pkgs, d.pkg.PkgPath)
-			if err != nil || tpkg == nil {
+		if data := rawTypes[i]; data != nil {
+			rawTypes[i] = nil
+			if _, err := decodeTypes(data, fset, pkgs, d.pkg.PkgPath); err != nil {
 				return false
 			}
 			continue

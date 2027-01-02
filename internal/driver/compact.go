@@ -1,10 +1,15 @@
 package driver
 
 import (
+	"bytes"
 	"cmp"
+	"fmt"
 	"go/token"
 	"go/types"
+	"io"
 	"slices"
+
+	"golang.org/x/tools/go/gcexportdata"
 )
 
 // compactPackage returns a copy of pkg for the packages that import it. The copy has the
@@ -17,13 +22,48 @@ import (
 //
 // pkg must be complete, and must have no type errors.
 func compactPackage(pkg *types.Package) *types.Package {
-	c := &compactor{
+	return newCompactor(pkg).run()
+}
+
+// encodeTypes writes the declarations of a result of compactPackage. It writes only the names of the types of other packages, because
+// decodeTypes finds these types in the packages that it gets. Without that, each package would contain a copy of all types that it can reach.
+func encodeTypes(w io.Writer, fset *token.FileSet, pkg *types.Package) error {
+	c := newCompactor(pkg)
+	c.stubs = make(map[*types.Package]*types.Package)
+	stubbed := c.run()
+	if c.unnamed != nil {
+		return fmt.Errorf("the type %v has no name in its package", c.unnamed)
+	}
+	return gcexportdata.Write(w, fset, stubbed)
+}
+
+// decodeTypes reads what encodeTypes wrote. loaded must have all packages that the package imports, also indirectly: an importer, and not
+// this package, has the types of another package. decodeTypes adds the package to loaded. It returns an error if a necessary package is not there, and then
+// loaded can have incomplete packages: do not use it again.
+func decodeTypes(data []byte, fset *token.FileSet, loaded map[string]*types.Package, path string) (*types.Package, error) {
+	pkg, err := gcexportdata.Read(bytes.NewReader(data), fset, loaded, path)
+	if err != nil {
+		return nil, err
+	}
+	for _, imported := range pkg.Imports() {
+		if !imported.Complete() {
+			return nil, fmt.Errorf("the types of %s need the package %s", path, imported.Path())
+		}
+	}
+	return pkg, nil
+}
+
+func newCompactor(pkg *types.Package) *compactor {
+	return &compactor{
 		from:    pkg,
 		to:      types.NewPackage(pkg.Path(), pkg.Name()),
 		types:   make(map[types.Type]types.Type),
 		imports: make(map[*types.Package]bool),
 	}
-	scope := pkg.Scope()
+}
+
+func (c *compactor) run() *types.Package {
+	scope := c.from.Scope()
 	for _, name := range scope.Names() {
 		if token.IsExported(name) {
 			c.declare(scope.Lookup(name))
@@ -69,6 +109,10 @@ type compactor struct {
 	constraints []copiedConstraint
 	interfaces  []*types.Interface
 	instances   []types.Type
+
+	// stubs has the packages that replace the other packages, or it is nil. See encodeTypes.
+	stubs   map[*types.Package]*types.Package
+	unnamed types.Type // a type of another package that the scope of its package does not have
 }
 
 // A copiedConstraint is the constraint for the copy of a type parameter.
@@ -101,10 +145,56 @@ func (c *compactor) pkg(p *types.Package) *types.Package {
 	if p == c.from {
 		return c.to
 	}
-	if p != nil {
-		c.imports[p] = true
+	if p == nil {
+		return nil
 	}
+	if c.stubs != nil {
+		stub := c.stubs[p]
+		if stub == nil {
+			stub = types.NewPackage(p.Path(), p.Name())
+			c.stubs[p] = stub
+		}
+		p = stub
+	}
+	c.imports[p] = true
 	return p
+}
+
+// stub returns a type that has only the name of t, a type of another package, and as much of t as its users need: the type parameters,
+// the basic type for the value of a constant, and an interface for a constraint.
+func (c *compactor) stub(t interface {
+	types.Type
+	Obj() *types.TypeName
+	TypeParams() *types.TypeParamList
+}) types.Type {
+	obj := t.Obj()
+	if c.stubs == nil || obj.Pkg() == nil {
+		return t
+	}
+	if obj.Pkg().Scope().Lookup(obj.Name()) != obj {
+		c.unnamed = t
+	}
+	params := make([]*types.TypeParam, t.TypeParams().Len())
+	for i := range params {
+		param := types.NewTypeName(token.NoPos, c.pkg(obj.Pkg()), t.TypeParams().At(i).Obj().Name(), nil)
+		params[i] = types.NewTypeParam(param, types.Universe.Lookup("any").Type())
+	}
+	var underlying types.Type = types.NewStruct(nil, nil)
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		underlying = u
+	case *types.Interface:
+		underlying = types.NewInterfaceType(nil, nil)
+	}
+	name := types.NewTypeName(token.NoPos, c.pkg(obj.Pkg()), obj.Name(), nil)
+	if _, ok := t.(*types.Alias); ok {
+		alias := types.NewAlias(name, underlying)
+		alias.SetTypeParams(params)
+		return alias
+	}
+	named := types.NewNamed(name, underlying, nil)
+	named.SetTypeParams(params)
+	return named
 }
 
 // typ returns the copy of t, or t itself if it cannot refer to the package from.
@@ -199,7 +289,7 @@ func (c *compactor) named(t *types.Named) types.Type {
 	obj := t.Obj()
 	pkg := c.pkg(obj.Pkg())
 	if pkg != c.to {
-		return t
+		return c.stub(t)
 	}
 	name := types.NewTypeName(obj.Pos(), pkg, obj.Name(), nil)
 	named := types.NewNamed(name, nil, nil)
@@ -227,7 +317,7 @@ func (c *compactor) alias(t *types.Alias) types.Type {
 	obj := t.Obj()
 	pkg := c.pkg(obj.Pkg())
 	if pkg != c.to {
-		return t
+		return c.stub(t)
 	}
 	params := c.typeParams(t.TypeParams())
 	rhs := c.typ(t.Rhs())
