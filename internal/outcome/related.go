@@ -468,9 +468,13 @@ func (s *sources) isFree(v, cond ssa.Value, holds bool) bool {
 	})
 }
 
-// areSeparate reports whether a and b are fields of two struct parameters, or two fields of one. Code of other packages can call the function
-// with any value for each of them.
+// areSeparate reports whether a and b are fields of two struct parameters, or two fields of one, or fields of two objects. Code of other
+// packages can call the function with any value for each of them.
 func (s *sources) areSeparate(a, b ssa.Value) bool {
+	return s.areCopiedFields(a, b) || s.areOfTwoObjects(a, b)
+}
+
+func (s *sources) areCopiedFields(a, b ssa.Value) bool {
 	x, fieldsX := copiedParameter(a)
 	y, fieldsY := copiedParameter(b)
 	if x == nil || y == nil || x.Parent() != y.Parent() || x == y && slices.Equal(fieldsX, fieldsY) {
@@ -478,6 +482,83 @@ func (s *sources) areSeparate(a, b ssa.Value) bool {
 	}
 	_, known := s.r.prog.CallsOf(x.Parent())
 	return !known
+}
+
+// areOfTwoObjects reports whether a and b are fields of the objects of two pointer parameters, or the lengths of such fields, and code of
+// other packages can select both objects and both fields. The function must not show both objects to code that can relate them:
+//
+//	func (s *Store) Merge(other *Store) {
+//		if s.Closed && !other.Closed { // some run gets here
+func (s *sources) areOfTwoObjects(a, b ssa.Value) bool {
+	loadA, x := fieldOfParameter(a)
+	loadB, y := fieldOfParameter(b)
+	if x == nil || y == nil || x == y || x.Parent() != y.Parent() || !s.r.isCallable(x.Parent()) {
+		return false
+	}
+	isFree := func(load *ssa.UnOp, x *ssa.Parameter) bool {
+		if _, _, known := s.argument(x); known {
+			return false // the objects of this call
+		}
+		place := loadedPlace(load)
+		return place != nil && !s.isCopied(place) && s.unchangedBefore(place, load)
+	}
+	if showsObject(x) && showsObject(y) || !isFree(loadA, x) || !isFree(loadB, y) {
+		return false
+	}
+	defer func(before []Source) { s.needs = before }(s.needs)
+	return s.outside(a) && s.outside(b)
+}
+
+// fieldOfParameter returns the load of a field of the object of a pointer parameter, for its value or its length v. The result is nil for a
+// different value.
+func fieldOfParameter(v ssa.Value) (load *ssa.UnOp, x *ssa.Parameter) {
+	if isLength(v) {
+		v = v.(*ssa.Call).Call.Args[0]
+	}
+	load, ok := v.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return nil, nil
+	}
+	addr := load.X
+	for field, ok := addr.(*ssa.FieldAddr); ok; field, ok = addr.(*ssa.FieldAddr) {
+		addr = field.X
+	}
+	if addr == load.X {
+		return nil, nil
+	}
+	x, _ = addr.(*ssa.Parameter)
+	return load, x
+}
+
+// showsObject reports whether the function possibly gives other code the address of an object or of a part of it, or compares the address. Two
+// functions can relate two objects if each of them gets one:
+//
+//	remember(a)
+//	if isLast(b) { // only if a is b
+//
+// A deferred call runs too late for this, and the methods of sync and sync/atomic do not keep the address of a lock or a counter.
+func showsObject(addr ssa.Value) bool {
+	return !every(*addr.Referrers(), func(ref ssa.Instruction) bool {
+		switch ref := ref.(type) {
+		case *ssa.DebugRef, *ssa.Defer:
+			return true
+		case *ssa.FieldAddr:
+			return !showsObject(ref)
+		case *ssa.IndexAddr:
+			return !showsObject(ref)
+		case *ssa.UnOp:
+			return !isParameter(addr) // a copy of the complete object can change the other one
+		case *ssa.Store:
+			return ref.Val != addr && !isParameter(addr)
+		case *ssa.BinOp:
+			return engine.IsNilConst(ref.X) || engine.IsNilConst(ref.Y)
+		case ssa.CallInstruction:
+			callee := ref.Common().StaticCallee()
+			return fromStandard(callee) && callee.Signature.Recv() != nil && slices.Index(ref.Common().Args, addr) == 0 &&
+				!slices.Contains(ref.Common().Args[1:], addr) && strings.HasPrefix(objectOf(callee).Pkg().Path(), "sync")
+		}
+		return false
+	})
 }
 
 // copiedParameter returns the struct parameter from which the code copied the value v, and the path of fields in it, or nil.
@@ -766,13 +847,21 @@ func tuplesOf(v ssa.Value) []any {
 
 // sameExpression reports whether a and b read the same state in the same way. They have the same value if no code changes the state between
 // them.
-func sameExpression(a, b ssa.Value) bool {
-	return samePart(a, b, nil)
+func sameExpression(a, b ssa.Value) bool { return new(comparer).same(a, b) }
+
+// possiblySame reports whether a and b are the same expression if each two loads of one field are from one object. A search that needs two
+// different values must ask this: two pointers can have the same object.
+func possiblySame(a, b ssa.Value) bool { return (&comparer{anyObject: true}).same(a, b) }
+
+// comparer compares two expressions, part by part.
+type comparer struct {
+	// anyObject tells that the object of a field does not count.
+	anyObject bool
+	// seen has the pairs of calls that the search already examined. Such a pair is the same: the first different pair ends the search.
+	seen map[[2]*ssa.Call]bool
 }
 
-// samePart is sameExpression for two parts of the expressions. seen has the pairs of calls that the search already examined. Such a pair is the
-// same: the first different pair ends the search.
-func samePart(a, b ssa.Value, seen map[[2]*ssa.Call]bool) bool {
+func (c *comparer) same(a, b ssa.Value) bool {
 	if a, b = captured(a), captured(b); a == b {
 		return true
 	}
@@ -786,35 +875,66 @@ func samePart(a, b ssa.Value, seen map[[2]*ssa.Call]bool) bool {
 			return false
 		}
 		if place := loadedPlace(x); place != nil {
-			return place == loadedPlace(y)
+			return place == loadedPlace(y) && (c.anyObject || c.sameObject(x.X, y.X))
 		}
-		return samePart(x.X, y.X, seen)
+		return c.same(x.X, y.X)
 	case *ssa.FieldAddr:
 		y, ok := b.(*ssa.FieldAddr)
-		return ok && x.Field == y.Field && samePart(x.X, y.X, seen)
+		return ok && x.Field == y.Field && c.same(x.X, y.X)
 	case *ssa.Extract:
 		y, ok := b.(*ssa.Extract)
-		return ok && x.Index == y.Index && samePart(x.Tuple, y.Tuple, seen)
+		return ok && x.Index == y.Index && c.same(x.Tuple, y.Tuple)
 	case *ssa.Call:
 		y, ok := b.(*ssa.Call)
 		if !ok || len(x.Call.Args) != len(y.Call.Args) || callName(x) != callName(y) && !sameBuiltin(x, y) {
 			return false
 		}
-		if seen[[2]*ssa.Call{x, y}] {
+		if c.seen[[2]*ssa.Call{x, y}] {
 			return true
 		}
-		if seen == nil {
-			seen = make(map[[2]*ssa.Call]bool)
+		if c.seen == nil {
+			c.seen = make(map[[2]*ssa.Call]bool)
 		}
-		seen[[2]*ssa.Call{x, y}] = true
+		c.seen[[2]*ssa.Call{x, y}] = true
 		for i, arg := range x.Call.Args {
-			if !samePart(arg, y.Call.Args[i], seen) {
+			if !c.same(arg, y.Call.Args[i]) {
 				return false
 			}
 		}
-		return !x.Call.IsInvoke() || samePart(x.Call.Value, y.Call.Value, seen)
+		return !x.Call.IsInvoke() || c.same(x.Call.Value, y.Call.Value)
 	}
 	return false
+}
+
+// sameObject is same for the address of a field, and for the values that lead to its object. It also knows the elements of lists and maps.
+func (c *comparer) sameObject(a, b ssa.Value) bool {
+	if a, b = captured(a), captured(b); a == b {
+		return true
+	}
+	switch x := a.(type) {
+	case *ssa.FieldAddr:
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && c.sameObject(x.X, y.X)
+	case *ssa.UnOp:
+		y, ok := b.(*ssa.UnOp)
+		return ok && x.Op == token.MUL && y.Op == token.MUL && c.sameObject(x.X, y.X)
+	case *ssa.IndexAddr:
+		y, ok := b.(*ssa.IndexAddr)
+		return ok && c.sameObject(x.X, y.X) && c.sameObject(x.Index, y.Index)
+	case *ssa.Lookup:
+		y, ok := b.(*ssa.Lookup)
+		return ok && c.sameObject(x.X, y.X) && c.sameObject(x.Index, y.Index)
+	case *ssa.Extract:
+		y, ok := b.(*ssa.Extract)
+		return ok && x.Index == y.Index && c.sameObject(x.Tuple, y.Tuple)
+	case *ssa.TypeAssert:
+		y, ok := b.(*ssa.TypeAssert)
+		return ok && types.Identical(x.AssertedType, y.AssertedType) && c.sameObject(x.X, y.X)
+	case *ssa.BinOp: // the index of an element
+		y, ok := b.(*ssa.BinOp)
+		return ok && x.Op == y.Op && c.sameObject(x.X, y.X) && c.sameObject(x.Y, y.Y)
+	}
+	return c.same(a, b)
 }
 
 // captured returns the variable of an outer function for one that a function literal captures, or v.

@@ -307,10 +307,14 @@ func (f *failures) examineGlobals() {
 			}
 		}
 	}
-	for at, values := range f.globals {
-		variable := at.base.(*ssa.Global)
-		if at.field == "" && !changed[variable] && isError(variable.Type().(*types.Pointer).Elem()) && every(values, f.isError) {
-			f.variables[variable] = true
+	// A variable can have the error of a different one, as in var errOld = errNew. Thus the search ends when it finds no other variable.
+	for found := -1; found < len(f.variables); {
+		found = len(f.variables)
+		for at, values := range f.globals {
+			variable := at.base.(*ssa.Global)
+			if at.field == "" && !changed[variable] && isError(variable.Type().(*types.Pointer).Elem()) && every(values, f.isError) {
+				f.variables[variable] = true
+			}
 		}
 	}
 }

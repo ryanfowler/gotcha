@@ -74,7 +74,7 @@ func (r *Results) blockRuns(b *ssa.BasicBlock) blockRun {
 	}
 	res := blockRun{runs: found}
 	if found {
-		if res.conflict = conflictAround(instr); res.conflict == nil {
+		if res.conflict = r.conflictAround(instr); res.conflict == nil {
 			res.conflict = r.startAround(instr)
 		}
 	} else if needed := r.otherBuild(instr); needed != nil {
@@ -250,12 +250,12 @@ func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 //		if s.level == 2 { // only if other code changes the level at this time
 //
 // There is no conflict if the code itself sets the level to 2 before the second condition.
-func conflictAround(instr ssa.Instruction) (conflict *Open) {
+func (r *Results) conflictAround(instr ssa.Instruction) (conflict *Open) {
 	var later []Open
 	engine.VisitEntryConditions(instr, func(branch *ssa.If, holds bool) bool {
 		for _, other := range later {
-			needed := premiseOf(other.Branch.Cond, other.Holds)
-			if contradict(premiseOf(branch.Cond, holds), needed) && !setsAfter(branch, needed) {
+			earlier, needed := premiseOf(branch.Cond, holds), premiseOf(other.Branch.Cond, other.Holds)
+			if contradict(earlier, needed) && !setsAfter(branch, needed) && !r.newSources().areSeparate(earlier.v, needed.v) {
 				conflict = &other
 				return false
 			}
@@ -277,13 +277,13 @@ func setsAfter(branch *ssa.If, needed premise) bool {
 	for _, b := range branch.Parent().Blocks {
 		for _, instr := range b.Instrs {
 			store, ok := instr.(*ssa.Store)
-			if !ok || !branch.Block().Dominates(b) || !sameExpression(store.Addr, load.X) {
+			if !ok || !branch.Block().Dominates(b) || !possiblySame(store.Addr, load.X) {
 				continue
 			}
 			if value, ok := store.Val.(*ssa.Const); !ok || fits(value.Value, needed.want) != Possible {
 				return false
 			}
-			isSet = isSet || engine.Dominates(store, load)
+			isSet = isSet || sameExpression(store.Addr, load.X) && engine.Dominates(store, load)
 		}
 	}
 	return isSet

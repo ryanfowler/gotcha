@@ -4,6 +4,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
+	"slices"
 	"testing"
 )
 
@@ -46,6 +48,43 @@ func TestAnyOf(t *testing.T) {
 	} {
 		if got := anyOf(types.Typ[types.Int], []test{tc.want}).can; got != tc.can {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.can)
+		}
+	}
+}
+
+// TestHasNumberFor compares the answer for each two tests with the numbers next to the limits of the type.
+func TestHasNumberFor(t *testing.T) {
+	t.Parallel()
+	ops := []token.Token{token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ}
+	for kind, all := range limitsOf {
+		var near []constant.Value // the limits of the tests
+		for _, end := range []constant.Value{all.low, constant.MakeInt64(0), constant.MakeInt64(math.MaxInt64), all.end} {
+			for delta := int64(-2); delta <= 2; delta++ {
+				near = append(near, constant.BinaryOp(end, token.ADD, constant.MakeInt64(delta)))
+			}
+		}
+		var numbers []constant.Value // two tests that some number fulfills have one of these
+		for _, n := range near {
+			for delta := int64(-2); delta <= 2; delta++ {
+				if x := constant.BinaryOp(n, token.ADD, constant.MakeInt64(delta)); fits(x, all.tests()) == Possible {
+					numbers = append(numbers, x)
+				}
+			}
+		}
+		var tests []test
+		for _, op := range ops {
+			for _, n := range near {
+				tests = append(tests, test{op: op, value: n})
+			}
+		}
+		for _, a := range tests {
+			for _, b := range tests {
+				want := []test{a, b}
+				possible := slices.ContainsFunc(numbers, func(x constant.Value) bool { return fits(x, want) == Possible })
+				if got := hasNumberFor(types.Typ[kind], want); got != possible {
+					t.Fatalf("%s: %s is %t", types.Typ[kind], testsText(want), got)
+				}
+			}
 		}
 	}
 }

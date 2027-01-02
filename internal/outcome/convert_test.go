@@ -157,3 +157,74 @@ func TestConverted(t *testing.T) {
 		t.Errorf("%d questions, want %d", asked, len(want))
 	}
 }
+
+// TestChanged asks for conditions about the sum of a parameter and a constant, and compares the answers with the sums of the numbers at the
+// limits of the type.
+func TestChanged(t *testing.T) {
+	t.Parallel()
+	want := make(map[string]bool)
+	texts := make(map[string]string)
+	var src strings.Builder
+	src.WriteString("package p\n\n")
+	for name, kind := range map[string]types.BasicKind{"int8": types.Int8, "uint8": types.Uint8, "int": types.Int, "int64": types.Int64, "uint64": types.Uint64} {
+		r := &Results{pass: &analysis.Pass{TypesSizes: types.SizesFor("gc", "amd64")}}
+		typ := r.integerOf(types.Typ[kind])
+		all := typ.limits()
+		near := func(distance int64) (numbers []constant.Value) {
+			for _, n := range []constant.Value{all.low, constant.MakeInt64(0), all.end} {
+				for delta := -distance; delta <= distance; delta++ {
+					if x := constant.BinaryOp(n, token.ADD, constant.MakeInt64(delta)); fits(x, all.tests()) == Possible {
+						numbers = append(numbers, x)
+					}
+				}
+			}
+			return numbers
+		}
+		for _, op := range []token.Token{token.ADD, token.SUB} {
+			for _, change := range []int64{1, 2, 100} {
+				for _, compare := range []token.Token{token.EQL, token.LSS, token.GTR} {
+					for _, limit := range near(1) {
+						holds := false
+						for _, n := range near(128) {
+							sum := constant.BinaryOp(n, op, constant.MakeInt64(change))
+							if constant.Compare(sum, token.GEQ, all.end) {
+								sum = constant.BinaryOp(sum, token.SUB, powerOfTwo(typ.bits))
+							} else if constant.Compare(sum, token.LSS, all.low) {
+								sum = constant.BinaryOp(sum, token.ADD, powerOfTwo(typ.bits))
+							}
+							holds = holds || constant.Compare(sum, compare, limit)
+						}
+						fn := fmt.Sprintf("F%d", len(want))
+						want[fn], texts[fn] = holds, fmt.Sprintf("%s: n%s%d %s %s", name, op, change, compare, limit.ExactString())
+						fmt.Fprintf(&src, "func %s(n %s) { if n%s%d %s %s { print() } }\n", fn, name, op, change, compare, limit.ExactString())
+					}
+				}
+			}
+		}
+	}
+	asked := 0
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src.String()})
+	analyzertest.Run(t, dir, &analysis.Analyzer{
+		Name:     "testchanged",
+		Doc:      "asks for the values of sums",
+		Requires: []*analysis.Analyzer{Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			r := pass.ResultOf[Analyzer].(*Results)
+			for _, fn := range r.prog.Funcs {
+				holds, ok := want[fn.Name()]
+				if !ok {
+					continue
+				}
+				asked++
+				can, _ := r.CanOccur(fn.Blocks[0].Instrs[len(fn.Blocks[0].Instrs)-1].(*ssa.If).Cond, true)
+				if holds && can != Possible || !holds && can != Impossible {
+					t.Errorf("%s is %t, but the answer is %d", texts[fn.Name()], holds, can)
+				}
+			}
+			return nil, nil
+		},
+	}, "p")
+	if asked != len(want) {
+		t.Errorf("%d questions, want %d", asked, len(want))
+	}
+}

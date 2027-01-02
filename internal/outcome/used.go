@@ -28,7 +28,7 @@ func isUsedBefore(v ssa.Value) bool {
 		variable = load.X
 	}
 	isSame := func(v, other ssa.Value) bool {
-		return v != nil && other != nil && types.Identical(v.Type(), other.Type()) && sameExpression(v, other)
+		return v != nil && other != nil && types.Identical(v.Type(), other.Type()) && possiblySame(v, other)
 	}
 	for _, b := range at.Parent().Blocks {
 		for _, instr := range b.Instrs {

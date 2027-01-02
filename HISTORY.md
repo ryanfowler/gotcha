@@ -4210,3 +4210,33 @@ A scan of `internal/locks` found wrong and missing findings for a function that 
   none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
   `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
   writer (`LogWriter.err` in pebble). The limit was half.
+
+## Values that one run of a way can have
+
+A search for a run compares the conditions of one way. A scan of this code found five problems. Each one had a wrong proof, a proof that was not in
+each analysis, or a real bug with a finding that was too low or missing.
+
+- Two loads of one field were the same expression, also for two different objects. After `len(a.Items) > 0`, the list of `b := &Box{}` thus had an
+  element, and a loop over it had a wrong proof. gotcha now also compares the objects. The names of the places in the index stay without an object.
+- Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
+- The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
+  the function and can set the field. The function must not compare the two pointers, or change the field before. It must also not give both of them,
+  or addresses in both, to other functions: after `remember(a)`, a call of `isLast(b)` can tell that both are one object.
+- Accepted limits: such fields without an exported name, and a function that first asks `a != b`, still have a `likely` finding.
+- The search for package variables that always have an error read its own results in the random order of a map. With `var errOld = errNew`, a finding was
+  proven in one analysis and `likely` in the next one. The search now repeats until it finds no other variable.
+- The search used the text of a type as its name. With `type Alias = Mode`, `x == Mode(1)` and `x != Alias(1)` were possible together, and
+  `x == Mode(1)` and `x == Alias(1)` were not. Identical types now have one name, also as a part of a different type, as in `[]Alias`.
+- The same text was the key of a function value. A function with the parameter `m Alias`, or only with a different name for the parameter, was thus not the
+  callee of a call through `func(m Mode)`. gotcha then assumed that unknown code calls it with each argument, and gave a wrong proof.
+- Accepted limit: gotcha does not compare two type assertions of one value, or two comparisons with a nil pointer in an interface. Such a finding is
+  `likely`, also without an alias.
+- For `n+1 > limit`, the search asked for `n > limit-1` and did not know that a sum can be too large for its type. So `n+1 > math.MaxInt64` had a wrong
+  proof. The search now examines the numbers that start again at the other end of the type separately. Thus `n+1 == 0` for a `uint8` is proven.
+- The sum of a length and a small constant is never too large, because no memory has place for such a list. So `len(list)+1 < 0` is never true. gotcha
+  uses 1<<48 as the end of the lengths on a platform with 64 bits. Accepted limit: a longer list of elements without a size, such as `struct{}`.
+- Accepted limit: `n+1 < n` compares two values from the same data. This finding stays `likely`.
+- The largest `int64` also stood for each larger number. So `n > math.MaxInt64` and `n <= math.MaxInt64` were possible together for a `uint64` in a
+  field. The search for values now calculates with the exact numbers of the type. The sets of numbers that a walk uses stay as they are, because they
+  exclude no number that is possible.
+- Accepted limit: a walk does not keep a comparison of a parameter with a number above the largest `int64`. Two such conditions have a `likely` finding.

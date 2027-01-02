@@ -776,6 +776,7 @@ func (s *sources) lengthAfter(p *relations, list ssa.Value, op token.Token, earl
 			if tests[0].op == token.EQL {
 				known = append(known, test{op: token.EQL, value: constant.MakeInt64(0)})
 			}
+		case s.areSeparate(other, list):
 		case !s.isSibling(other, list, tests):
 			return give(Unclear)
 		}

@@ -19,6 +19,7 @@ import (
 // packageUses has the uses of the places of a package.
 type packageUses struct {
 	pkg     *ssa.Package
+	types   *typeNames
 	stores  map[any][]*ssa.Store
 	users   map[any][]*ssa.Function  // that load the variable, or that select the field
 	puts    map[any][]*ssa.MapUpdate // of the map in the place
@@ -54,7 +55,7 @@ type packageUses struct {
 func (r *Results) uses() *packageUses {
 	r.usesOnce.Do(func() {
 		u := &packageUses{
-			pkg: r.prog.SSA.Pkg, stores: make(map[any][]*ssa.Store), users: make(map[any][]*ssa.Function), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
+			pkg: r.prog.SSA.Pkg, types: &r.types, stores: make(map[any][]*ssa.Store), users: make(map[any][]*ssa.Function), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
 			given: make(map[any]bool), bodies: make(map[any]bool), decoders: make(map[*ssa.Parameter]bool), decoded: make(map[*types.TypeName]bool), signatures: make(map[string]bool), methods: make(map[string]bool),
 			creators: make(map[*types.TypeName][]*ssa.Function), allocs: make(map[*types.TypeName][]*ssa.Alloc), parts: make(map[*types.TypeName]bool),
 			implementations: make(map[string][]*ssa.Function), makes: make(map[*ssa.Function]bool), early: make(map[*types.TypeName]map[*ssa.Function]bool), waits: make(map[*ssa.Function]bool),
@@ -157,7 +158,7 @@ func (u *packageUses) addCall(call ssa.CallInstruction) {
 	case common.IsInvoke():
 		u.methods[common.Method.Name()] = true
 	case callee == nil:
-		u.signatures[types.TypeString(common.Signature(), nil)] = true
+		u.signatures[u.types.of(common.Signature())] = true
 	case callee.Package() == u.pkg && len(callee.Blocks) > 0:
 		if slices.ContainsFunc(common.Args, func(arg ssa.Value) bool { return isAny(arg.Type()) }) {
 			u.boxing = append(u.boxing, call)
@@ -313,7 +314,7 @@ func (u *packageUses) makesCall(fn *ssa.Function) bool {
 	if fn.Signature.Recv() != nil {
 		return u.methods[fn.Name()]
 	}
-	return u.signatures[types.TypeString(fn.Signature, nil)]
+	return u.signatures[u.types.of(fn.Signature)]
 }
 
 // ownerOf returns the name of the struct type of the field at place, or nil for a variable.

@@ -121,7 +121,9 @@ func (s *sources) agree(a, b []premise) bool {
 			if s.isWithSuccess(a, b) || s.isWithSuccess(b, a) {
 				return true
 			}
-			if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
+			// A parameter of a called function can have the object of the caller, and its name does not show this.
+			same := sameExpression(a.v, b.v) || a.v.Parent() != b.v.Parent() && possiblySame(a.v, b.v)
+			if !same || (a.want == nil) != (b.want == nil) {
 				return !share(s.originsOf(a.v), s.originsOf(b.v))
 			}
 			if a.want == nil {
@@ -217,7 +219,7 @@ func (r *Results) MayExclude(a ssa.Value, holdsA bool, b ssa.Value, holdsB bool)
 // contradict reports whether the conditions a and b read one expression, and it is not clear that one value of it gives both
 // results. A run with both results then needs a change between the two reads.
 func contradict(a, b premise) bool {
-	if !sameExpression(a.v, b.v) || (a.want == nil) != (b.want == nil) {
+	if !possiblySame(a.v, b.v) || (a.want == nil) != (b.want == nil) {
 		return false
 	}
 	if a.want == nil {
@@ -272,7 +274,7 @@ func (s *sources) disagreement(to *ssa.BasicBlock, about func(cond ssa.Value) bo
 func (s *sources) fitOneObject(a, b premise) bool {
 	first, key, ok := s.madeField(a.v)
 	second, otherKey, ok2 := s.madeField(b.v)
-	if !ok || !ok2 || !sameExpression(first.X, second.X) {
+	if !ok || !ok2 || !possiblySame(first.X, second.X) {
 		return true
 	}
 	objects, known := s.r.uses().allocsOf(key)

@@ -11220,6 +11220,7 @@ var pathImports = []struct {
 	{"io", "io", "_ io.Reader"},
 	{"fs", "io/fs", "_ fs.FS"},
 	{"log", "log", "_ log.Logger"},
+	{"math", "math", "_ = math.Pi"},
 	{"multipart", "mime/multipart", "_ multipart.Writer"},
 	{"net", "net", "_ net.Conn"},
 	{"http", "net/http", "_ http.Client"},

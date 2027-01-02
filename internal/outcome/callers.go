@@ -186,9 +186,9 @@ func (r *Results) changedBetween(store *ssa.Store, call ssa.CallInstruction, pla
 			}
 			return x.Addr == object // the complete object
 		case *ssa.Call:
-			return possiblyRuns(&x.Call, r.changersOf(place)) || r.decodes(x, object, place)
+			return r.possiblyRuns(&x.Call, r.changersOf(place)) || r.decodes(x, object, place)
 		case *ssa.Go:
-			return possiblyRuns(&x.Call, r.changersOf(place))
+			return r.possiblyRuns(&x.Call, r.changersOf(place))
 		}
 		return false
 	}

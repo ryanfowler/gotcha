@@ -106,7 +106,7 @@ func changesAt(addr ssa.Value) func(ssa.Instruction) bool {
 			return changes(instr)
 		}
 		for part := addr; ; {
-			if possiblySame(store.Addr, part) {
+			if possiblyAlias(store.Addr, part) {
 				return true
 			}
 			field, ok := part.(*ssa.FieldAddr)
@@ -118,8 +118,8 @@ func changesAt(addr ssa.Value) func(ssa.Instruction) bool {
 	}
 }
 
-// possiblySame reports whether two addresses are possibly the same.
-func possiblySame(a, b ssa.Value) bool {
+// possiblyAlias reports whether two addresses are possibly the same.
+func possiblyAlias(a, b ssa.Value) bool {
 	if a == b || !types.Identical(a.Type(), b.Type()) {
 		return a == b
 	}
