@@ -48,7 +48,7 @@ func CheckShadowedErrors(c *inspect.Checker) {
 		if last := results.At(results.Len() - 1); last.Name() != "" && last.Name() != "_" {
 			namedErr = last
 		}
-		lost, returned := lostErrors(c, fn.Syntax(), namedErr)
+		lost, returned := lostErrors(c, c.Prog.SyntaxOf(fn), namedErr)
 		if len(lost) == 0 {
 			continue
 		}

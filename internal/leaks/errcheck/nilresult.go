@@ -481,7 +481,7 @@ func checkNilResult(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, nilRet
 	unchecked := func(from, to *ssa.BasicBlock) bool {
 		return blocked(from, to) || slices.Contains(checked, inspect.Edge{from, to})
 	}
-	if !reachesDecided(c.Outcomes(), call, instr, stopsNil(c.Outcomes(), call, a.Value), unchecked) {
+	if !reachesDecided(c.Outcomes(), call, instr, stopsNil(call, a.Value), unchecked) {
 		advice, label = "do not use the result if the check finds nil", "the code uses the value, although a check before found that it is nil"
 	}
 	evidence := []report.Evidence{{Pos: call.Pos(), Label: "the call gives the value here"}}
@@ -619,7 +619,7 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 			if use, ok := instr.(ssa.CallInstruction); ok && pos.IsValid() && !readsReceiver(use.Common()) {
 				continue
 			}
-			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(c.Outcomes(), call, v), blocked) &&
+			if pos.IsValid() && !dependsOnOther(instr, call, v) && reachesDecided(c.Outcomes(), call, instr, stopsNil(call, v), blocked) &&
 				hasNilRun(c.Outcomes(), call, instr, v, blocked) {
 				return instr, pos
 			}
@@ -628,10 +628,10 @@ func firstNilUse(c *inspect.Checker, call *ssa.Call, v ssa.Value, blocked func(f
 	return nil, token.NoPos
 }
 
-// stopsNil returns a function that reports whether an instruction gives v again, examines it, or ends the run.
-func stopsNil(outcomes *outcome.Results, call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
+// stopsNil returns a function that reports whether an instruction gives v again, or examines it.
+func stopsNil(call *ssa.Call, v ssa.Value) func(ssa.Instruction) bool {
 	return func(instr ssa.Instruction) bool {
-		return instr == call || examinesValue(instr, v) || outcomes.Ends(instr)
+		return instr == call || examinesValue(instr, v)
 	}
 }
 
@@ -650,9 +650,6 @@ func hasNilRun(outcomes *outcome.Results, call *ssa.Call, use ssa.Instruction, v
 		case use:
 			return at, outcome.Occurs
 		case call:
-			return at, outcome.Prevented
-		}
-		if outcomes.Ends(instr) {
 			return at, outcome.Prevented
 		}
 		return at, outcome.Continues

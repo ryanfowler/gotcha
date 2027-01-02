@@ -32,7 +32,6 @@ func TestCalleesConcurrent(t *testing.T) {
 			for _, b := range fn.Blocks {
 				for _, instr := range b.Instrs {
 					prog.InLoop(instr)
-					prog.AfterNoReturn(instr)
 					call, ok := instr.(ssa.CallInstruction)
 					if ok && (call.Common().StaticCallee() != nil) == static {
 						prog.Callees(call)

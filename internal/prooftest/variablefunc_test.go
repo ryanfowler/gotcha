@@ -25,13 +25,13 @@ func demo() { work(6) }
 func note() { now() }
 ` + lockAfterNote},
 	// The call of the variable ends the program, so no run gets to the second lock.
-	{name: "varexit", rule: report.RuleSelfDeadlock, code: `
+	noFinding(pathCase{name: "varexit", rule: report.RuleSelfDeadlock, code: `
 var Exit = os.Exit
 
 func demo() { work(len(os.Getenv("GOTCHA_NO_VALUE"))) }
 
 func note() { Exit(1) }
-` + lockAfterNote},
+` + lockAfterNote}),
 	{name: "varexitlater", rule: report.RuleSelfDeadlock, code: `
 var stop = func(int) {}
 

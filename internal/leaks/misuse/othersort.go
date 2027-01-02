@@ -22,7 +22,7 @@ var indexSorts = map[string]bool{"sort.Slice": true, "sort.SliceStable": true, "
 func CheckOtherSliceSorts(c *inspect.Checker) {
 	c.EachNode(func(fn *ssa.Function, n ast.Node) bool {
 		if x, ok := n.(*ast.CallExpr); ok {
-			if used := comparesOtherSlice(c, x); used != nil && !related(outermost(fn).Syntax(), x.Args[0], used.X) {
+			if used := comparesOtherSlice(c, x); used != nil && !related(c.Prog.SyntaxOf(outermost(fn)), x.Args[0], used.X) {
 				reportOtherSliceSort(c, fn, x, used)
 			}
 		}

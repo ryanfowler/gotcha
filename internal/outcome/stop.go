@@ -50,14 +50,6 @@ func (r *Results) examineStops() {
 	})
 	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
 		stop := r.stops[fn]
-		if stop == nil || stop.Always || fn.Recover != nil || r.returns(fn) {
-			return false
-		}
-		stop.Always = true
-		return true
-	})
-	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
-		stop := r.stops[fn]
 		if stop == nil || stop.Unwinds || engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit") {
 			return false
 		}
@@ -101,10 +93,10 @@ func (r *Results) exits(instr ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	funcs, isKnown := r.knownFuncs(call)
+	funcs, isKnown := r.prog.KnownFuncs(call)
 	return isKnown && !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
 		fact := r.factOf(fn)
-		return fact == nil || !fact.Always || fact.Unwinds
+		return fact == nil || fact.Unwinds || !r.prog.EndsRun(fn)
 	})
 }
 
@@ -141,20 +133,6 @@ func (r *Results) Unwinds(instr ssa.Instruction) bool {
 
 // showsPanics reports whether a panic in the package counts. The other functions of the standard library panic only for a wrong use.
 func (r *Results) showsPanics() bool { return !r.standard() || r.pass.Pkg.Path() == "log" }
-
-// returns reports whether a way through fn gets to a return statement without a call for which Ends is true.
-func (r *Results) returns(fn *ssa.Function) bool {
-	if engine.SSAFuncIs(fn, "os.Exit", "syscall.Exit", "runtime.Goexit") {
-		return false
-	}
-	var ending []*ssa.BasicBlock
-	for _, b := range fn.Blocks {
-		if slices.ContainsFunc(b.Instrs, r.Ends) {
-			ending = append(ending, b)
-		}
-	}
-	return len(fn.Blocks) == 0 || returnsWithout(fn.Blocks[0], ending...)
-}
 
 // stopsOf returns the fact about fn, or nil. It uses the facts about the functions that fn calls.
 func (r *Results) stopsOf(fn *ssa.Function) *facts.MayStop {
@@ -261,7 +239,7 @@ func (r *Results) mayStop(call ssa.CallInstruction) *facts.MayStop {
 		if stopsByName(common.Method.Name()) {
 			return &facts.MayStop{}
 		}
-	} else if endsByName(common) && (len(callees) == 0 || !r.prog.KnowsCallees(call)) {
+	} else if r.neverReturns(call) && (len(callees) == 0 || !r.prog.KnowsCallees(call)) {
 		return &facts.MayStop{}
 	} else if len(callees) == 0 && !r.standard() && r.prog.KnowsCallees(call) {
 		return &facts.MayStop{} // the package makes the function, but in a form without a name, such as a method value
@@ -272,63 +250,6 @@ func (r *Results) mayStop(call ssa.CallInstruction) *facts.MayStop {
 // stopsByName reports whether a method has the name of one that stops a test or the program, as in testing.TB and log.Logger.
 func stopsByName(name string) bool {
 	return strings.HasPrefix(name, "Fatal") || strings.HasPrefix(name, "Panic") || strings.HasPrefix(name, "Skip") || name == "FailNow" || name == "Exit"
-}
-
-// Ends reports whether instr is a call that ends the program or the goroutine, or panics, in each run. The code does not always show
-// what the call runs, as in logger.Fatal("no data") for a logger that is an interface. The name of the method then decides.
-func (r *Results) Ends(instr ssa.Instruction) bool {
-	call, ok := instr.(*ssa.Call)
-	if !ok {
-		return false
-	}
-	if r.prog.NeverReturns(call) {
-		return true
-	}
-	funcs, isKnown := r.knownFuncs(call)
-	if !isKnown {
-		return endsByName(&call.Call)
-	}
-	return !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool {
-		fact := r.factOf(fn)
-		return fact == nil || !fact.Always
-	})
-}
-
-// knownFuncs returns the functions that call can run. isKnown is false if it possibly runs others. A package variable has the functions
-// that its package gives it: other code usually changes it only for a test.
-func (r *Results) knownFuncs(call *ssa.Call) (funcs []*ssa.Function, isKnown bool) {
-	if callee := call.Call.StaticCallee(); callee != nil {
-		return []*ssa.Function{callee}, true
-	}
-	if funcs, all := r.prog.VariableFuncs(&call.Call); len(funcs) > 0 {
-		return funcs, all
-	}
-	funcs = r.prog.Callees(call)
-	return funcs, len(funcs) > 0 && r.prog.KnowsCallees(call)
-}
-
-// endings has the names of the functions of log, klog, logrus, zap, and testing that end the program or the goroutine, or panic.
-var endings = strings.Fields("Fatal Fatalf Fatalln Fatalw FatalContext FatalDepth Panic Panicf Panicln Panicw Exit Exitf Exitln ExitFunc FailNow")
-
-// endsByName reports whether call runs a method of an interface, or a function in a field, with one of the names endings. Such a function
-// has no result.
-func endsByName(call *ssa.CallCommon) bool {
-	if call.Signature().Results().Len() > 0 {
-		return false
-	}
-	if call.IsInvoke() {
-		return slices.Contains(endings, call.Method.Name())
-	}
-	load, ok := call.Value.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
-		return false
-	}
-	addr, ok := load.X.(*ssa.FieldAddr)
-	if !ok {
-		return false
-	}
-	field, ok := engine.FieldVar(addr)
-	return ok && slices.Contains(endings, field.Name())
 }
 
 // factOf returns the fact about fn, or nil.
