@@ -384,6 +384,7 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		analyzers = []*analysis.Analyzer{reach.Analyzer} // the findings and the facts of the first analysis stay
 	}
 	if !isAgain && r.cache != nil {
+		defer func() { n.content.factsData = nil }() // only storeTypes uses it
 		var full bool
 		if cached, full = r.cache.load(n, r.fset, &r.exportMu); full {
 			return true, nil

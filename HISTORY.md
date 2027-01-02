@@ -4472,7 +4472,9 @@ different object, path, or package.
   memory, since importers in the same run use `n.tpkg` directly and later runs either hit `rootCacheKey` or rebuild types via `typesOnly`) removes
   another 29.0 % to 44.9 % of instructions on `kubernetes ./...` after an edit to `pkg/apis/core/types.go` (`edit1`: 286.7 B to 203.5 B, 34.5 s to
   23.2 s; `edit2`: 313.9 B to 173.0 B, 29.0 s to 15.4 s; subsequent edit to `pkg/scheduler/scheduler.go`: 259.7 B to 251.6 B, 25.8 s to 19.4 s),
-  5.6 % on `pebble`, and 4.7 % to 5.6 % on `syncthing`.
+  5.6 % on `pebble`, and 4.7 % to 5.6 % on `syncthing`. The second analysis (`decide`) also needs the `.types` of the direct dependencies. Without more
+  work it would analyze all dependencies again (consul: 1.83 s to 2.53 s). Thus `loadOrCheckTypes` loads the nearest `.types` below, and type-checks
+  only the missing packages. Cost: a scan after a later edit in a different package can need up to 9 % more instructions (consul, `agent/agent.go`).
 - Rejected earlier form with positions in the key (`typesPosHash` for direct dependencies): it gave no gain for edits that move lines on `pebble`
   (+0.2 %), and could miss a line move in an indirect dependency `Y` whose type appeared in a direct dependency `X`. Calling `gcexportdata.Write` a
   second time without a `FileSet` was also rejected because it added 22.6 % cold overhead on `kubernetes ./...` (re-exporting transitive API types in

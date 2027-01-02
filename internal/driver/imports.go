@@ -158,8 +158,8 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 				return nil, false, nil
 			}
 		}
-	} else if !r.loadOrCheckTypes(roots, ordered, rawTypes, fset, pkgs) {
-		return nil, false, nil
+	} else if !r.loadOrCheckTypes(ctx, roots, ordered, rawTypes, fset, pkgs) {
+		return nil, false, context.Cause(ctx)
 	}
 
 	targets := make([]*pkgNode, 0, len(depByPath))
@@ -202,8 +202,9 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 // have no .types file on disk (for example after a content-key cache hit). It
 // stops expanding at the first layer whose .types exist on disk, then loads or
 // type-checks (typesOnly) only the needed packages in topological order so every
-// package keeps a single identity in pkgs.
-func (r *run) loadOrCheckTypes(roots, ordered []*pkgNode, rawTypes [][]byte, fset *token.FileSet, pkgs map[string]*types.Package) bool {
+// package keeps a single identity in pkgs. It returns false if this is not
+// possible, or if ctx is done.
+func (r *run) loadOrCheckTypes(ctx context.Context, roots, ordered []*pkgNode, rawTypes [][]byte, fset *token.FileSet, pkgs map[string]*types.Package) bool {
 	rawByNode := make(map[*pkgNode][]byte, len(ordered))
 	needCheck := make(map[*pkgNode]bool)
 	for i, dep := range ordered {
@@ -265,6 +266,9 @@ func (r *run) loadOrCheckTypes(roots, ordered []*pkgNode, rawTypes [][]byte, fse
 		loaded:  &loadedImports{fset: fset, pkgs: pkgs},
 	}
 	for _, d := range plan {
+		if ctx.Err() != nil {
+			return false
+		}
 		if data := rawByNode[d]; data != nil {
 			rawByNode[d] = nil
 			tpkg, err := gcexportdata.Read(bytes.NewReader(data), fset, pkgs, d.pkg.PkgPath)
