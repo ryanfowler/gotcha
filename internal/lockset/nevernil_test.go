@@ -102,8 +102,8 @@ func (s *S) MaybeNil(ok bool) error {
 }
 
 // BenchmarkNeverNil measures lockset analysis on packages with N sentinel
-// error variables and N functions that return them on failure. Before caching
-// neverNil in a single pass, this grew as the square of N.
+// error variables and N functions that return them on failure.
+// The time must grow as N, and not as its square.
 func BenchmarkNeverNil(b *testing.B) {
 	for _, n := range []int{30, 60, 120} {
 		var sb strings.Builder

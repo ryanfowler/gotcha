@@ -456,8 +456,7 @@ type pkgAnalysis struct {
 
 	// Memoized imported LockSummary facts for foreign functions (nil caches a miss).
 	foreignSummary map[*types.Func]*facts.LockSummary
-	// neverNilGlobals caches the package variables that init sets to a non-nil
-	// value and no other code changes; nil until the first query.
+	// neverNilGlobals has the answers of neverNil, or is nil before the first question.
 	neverNilGlobals map[*ssa.Global]bool
 }
 
