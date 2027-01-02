@@ -211,6 +211,11 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 	r.roots, r.all = newGraph(roots)
 	if cache != nil {
 		cache.lookUp(r.all)
+		eachParallel(len(r.roots), r.workers, func(i int) {
+			if s := r.roots[i].Reach; s != nil {
+				s.Compact()
+			}
+		})
 	}
 	work := selectWork(r.all, cache)
 	o.Progress.Packages(len(r.all), len(r.all) > len(roots))
@@ -528,6 +533,7 @@ func (r *run) collect(results []any, ignores *report.IgnoreSet, known []claim.Fi
 	out.Findings = slices.DeleteFunc(out.Findings, func(f claim.Finding) bool { return ignores.Matches(f.File, f.Line, f.Rule) })
 	if out.Reach != nil {
 		r.suite.Examine(out.Findings, out.Reach, r.asked)
+		out.Reach.Compact()
 	}
 	return out
 }
