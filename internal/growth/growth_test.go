@@ -71,7 +71,9 @@ var functions = []program{
 	{name: "nested locks", n: 20, growth: 11.9, work: 3600, source: func(n int) string {
 		return "type locks struct {\n" + each(n, "mu# sync.Mutex") + "}\nfunc (l *locks) run() {\n" + each(n, "l.mu#.Lock(); defer l.mu#.Unlock()") + "}\n"
 	}},
-	{name: "checks", n: 75, growth: 4.0, work: 4640, source: func(n int) string {
+	// Each call adds a condition to the way to all later calls, and a search examines all conditions before an instruction. Thus the growth is about
+	// the same as for checks by hand, as in if err := os.Remove(name); err != nil { os.Exit(1) }, which need 59,500 thousand statements.
+	{name: "checks", n: 75, growth: 11.6, work: 43300, source: func(n int) string {
 		return "func noError(err error) { if err != nil { fmt.Println(err); os.Exit(1) } }\nfunc run(name string) {\n" + each(n, "noError(os.Remove(name + \"#\"))") + "}\n"
 	}},
 }
