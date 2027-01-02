@@ -368,8 +368,8 @@ func (r *run) eval(expr ast.Expr) known {
 func (r *run) equal(x, y ast.Expr) known {
 	a, b := r.eval(x), r.eval(y)
 	switch {
-	case a == notKnown || b == notKnown || a == notNil && b == notNil:
-		return notKnown
+	case a == notKnown || b == notKnown || a == notNil && b != isNil || b == notNil && a != isNil:
+		return notKnown // an interface that is not nil can have each value, also a bool
 	case (a == isNil || b == isNil) && !types.Identical(r.c.pass.TypesInfo.TypeOf(x), r.c.pass.TypesInfo.TypeOf(y)) && !r.isNilWord(x) && !r.isNilWord(y):
 		return notKnown // one of them becomes an interface, which is then not nil
 	}

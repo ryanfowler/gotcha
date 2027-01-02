@@ -24,6 +24,8 @@ func TestChecks(t *testing.T) {
 		{"switch", `func check(ok bool) { switch { case ok: return }; stop() }`, isTrueOnly},
 		{"switch with a tag", `func check(ok bool) { switch ok { case false: stop() } }`, isTrueOnly},
 		{"switch over the error", `func check(err error) { switch err { case nil: default: stop() } }`, good},
+		{"comparison of any with bool", `func check(v any) { if v != true { stop() } }`, nil},
+		{"switch over any", `func check(v any) { switch v { case true: return }; stop() }`, nil},
 		{"helper", `func check(err error) { fail(err != nil) }; func fail(bad bool) { if bad { stop() } }`, good},
 		{"result", `func check(err error) { if isGood(err) { return }; stop() }
 func isGood(err error) bool { if err != nil { return bad() }; return true }
