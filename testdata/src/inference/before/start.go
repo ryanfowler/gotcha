@@ -151,3 +151,80 @@ func (w *Handler) run() {
 	w.n++
 	w.mu.Unlock()
 }
+
+// Context and Router are like those of a web framework.
+type Context struct{}
+
+type Router interface {
+	GET(path string, handle func(*Context))
+}
+
+// The package gives the method to a router, which can run it many times.
+type Given struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (w *Given) Register(r Router) { r.GET("/", w.Handle) }
+
+func (w *Given) Handle(c *Context) {
+	if w.n == 0 { // want `field Given.n is read before the function locks Given.mu`
+		return
+	}
+	go w.run()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	println(w.n)
+}
+
+func (w *Given) run() {
+	w.mu.Lock()
+	w.n++
+	w.mu.Unlock()
+}
+
+// A function literal for the router calls the method.
+type GivenLiteral struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (w *GivenLiteral) Register(r Router) { r.GET("/", func(c *Context) { w.Handle(c) }) }
+
+func (w *GivenLiteral) Handle(c *Context) {
+	if w.n == 0 { // want `field GivenLiteral.n is read before the function locks GivenLiteral.mu`
+		return
+	}
+	go w.run()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	println(w.n)
+}
+
+func (w *GivenLiteral) run() {
+	w.mu.Lock()
+	w.n++
+	w.mu.Unlock()
+}
+
+// The package does not give the method to other code.
+type Exported struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (w *Exported) Handle(c *Context) {
+	if w.n == 0 {
+		return
+	}
+	go w.run()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	println(w.n)
+}
+
+func (w *Exported) run() {
+	w.mu.Lock()
+	w.n++
+	w.mu.Unlock()
+}

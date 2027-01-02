@@ -201,3 +201,108 @@ func (d *JoinedLiteral) Restart() {
 		d.l.Serve()
 	}()
 }
+
+// The starter releases the lock after the wait. A second call can then replace the data first.
+type JoinedReleased struct {
+	mu   sync.Mutex
+	done chan struct{}
+	l    *Listener
+}
+
+func (d *JoinedReleased) Restart() {
+	d.mu.Lock()
+	if old := d.l; old != nil {
+		old.Close()
+		<-d.done
+		d.mu.Unlock()
+		d.mu.Lock()
+	}
+	d.done = make(chan struct{})
+	d.l = &Listener{}
+	go d.serve()
+	d.mu.Unlock()
+}
+
+func (d *JoinedReleased) serve() {
+	defer close(d.done)
+	d.l.Serve() // want `this goroutine reads callers.JoinedReleased.l, but Restart replaces it`
+}
+
+// The starter waits without the lock.
+type JoinedUnlocked struct {
+	mu   sync.Mutex
+	done chan struct{}
+	l    *Listener
+}
+
+func (d *JoinedUnlocked) Restart() {
+	d.mu.Lock()
+	if old := d.l; old != nil {
+		old.Close()
+		d.mu.Unlock()
+		<-d.done
+		d.mu.Lock()
+	}
+	d.done = make(chan struct{})
+	d.l = &Listener{}
+	go d.serve()
+	d.mu.Unlock()
+}
+
+func (d *JoinedUnlocked) serve() {
+	defer close(d.done)
+	d.l.Serve() // want `this goroutine reads callers.JoinedUnlocked.l, but Restart replaces it`
+}
+
+// The starter reads the old value before it takes the lock.
+type JoinedStale struct {
+	mu   sync.Mutex
+	done chan struct{}
+	l    *Listener
+}
+
+func (d *JoinedStale) Restart() {
+	old := d.l
+	d.mu.Lock()
+	if old != nil {
+		old.Close()
+		<-d.done
+	}
+	d.done = make(chan struct{})
+	d.l = &Listener{}
+	go d.serve()
+	d.mu.Unlock()
+}
+
+func (d *JoinedStale) serve() {
+	defer close(d.done)
+	d.l.Serve() // want `this goroutine reads callers.JoinedStale.l, but Restart replaces it`
+}
+
+// Only a way that does not replace the data releases the lock.
+type JoinedFailure struct {
+	mu   sync.Mutex
+	done chan struct{}
+	l    *Listener
+}
+
+func (d *JoinedFailure) Restart() {
+	d.mu.Lock()
+	if old := d.l; old != nil {
+		old.Close()
+		<-d.done
+		if old.n > 0 {
+			d.mu.Unlock()
+			return
+		}
+	}
+	d.done = make(chan struct{})
+	d.l = &Listener{}
+	go d.serve()
+	d.mu.Unlock()
+}
+
+func (d *JoinedFailure) serve() {
+	defer close(d.done)
+	d.l.Serve()
+}

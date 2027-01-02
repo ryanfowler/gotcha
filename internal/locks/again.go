@@ -180,15 +180,14 @@ func (r *runner) usedAgain(s *structStats, f *fieldStats, a *access, g guardID) 
 // for a pointer that the function does not compare: the pointer can have its
 // value from before the object became shared, for a lock of a different object, and
 // for a function that starts with the lock. A write in a goroutine that starts only
-// after the read does not count; see startsLater. But many requests can run a handler
-// at the same time.
+// after the read does not count; see startsLater. But other code can run a handler
+// many times.
 func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID) (locked, write *access) {
 	if _, array := f.v.Type().Underlying().(*types.Array); array || a.touch.Kind == accessWrite || f.v.Exported() ||
 		!a.touch.BaseOK || a.touch.Pointee || !mayChange(f, a) || writesOther(s, f, a) || r.gatedByOther(s, f, a) ||
 		r.ofOtherObject(a, g) || r.callerHolds(a, g) {
 		return nil, nil
 	}
-	handler := slices.ContainsFunc(r.sched.roots(a.touch.At(), anyRoot), func(run root) bool { return takesRequest(run.fn) })
 	for _, o := range f.accesses {
 		h, holds := o.guards[g]
 		switch {
@@ -203,7 +202,7 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 			}
 		case engine.Frame(o.touch.Fn) == engine.Frame(a.touch.Fn) || r.sameCaller(o.touch.Fn, a.touch.Fn):
 		case write == nil && o.touch.Kind == accessWrite && h.mode == facts.LockExclusive && !o.touch.Element && !conditional(s, o) &&
-			(handler || !r.sched.startsLater(o.touch.At(), a.touch.At())):
+			(!r.sched.startsLater(o.touch.At(), a.touch.At()) || r.sched.runsForOthers(a.touch.Fn)):
 			write = o
 		}
 	}
@@ -211,6 +210,16 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 		return nil, nil
 	}
 	return locked, write
+}
+
+// runsForOthers reports whether other code can run fn many times: fn or one of its callers
+// is a handler of package net/http, or a function that the package gives to other code, as in
+//
+//	router.GET("/", w.Handle)
+func (s *schedule) runsForOthers(fn *ssa.Function) bool {
+	found := false
+	s.aboveFuncs(fn, func(caller *ssa.Function) { found = found || takesRequest(caller) || s.isGiven(caller) })
+	return found
 }
 
 // takesRequest reports whether fn is a handler of package net/http.
