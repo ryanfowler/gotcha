@@ -35,7 +35,7 @@ import (
 const (
 	factsFileMagic  = "GTFA"
 	typesFileMagic  = "GTT2"
-	resultFileMagic = "GTRE"
+	resultFileMagic = "GTR2"
 )
 
 const (
@@ -1353,14 +1353,82 @@ func (c *diskCache) entryPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".json")
 }
 
+// resultGobHeader holds the gob type descriptors for pkgResult, encoded once so
+// cached .json entries omit repeated type definitions and pooled decoders skip
+// re-parsing them on every file.
+var (
+	resultGobOnce   sync.Once
+	resultGobHeader []byte
+	resultEncPool   sync.Pool // *pooledResultEncoder
+	resultDecPool   sync.Pool // *pooledResultDecoder
+)
+
+// pooledResultEncoder holds a gob.Encoder already primed with pkgResult's type
+// descriptors and its reusable output buffer.
+type pooledResultEncoder struct {
+	w   bytes.Buffer
+	enc *gob.Encoder
+}
+
+// pooledResultDecoder holds a gob.Decoder already primed with pkgResult's type
+// descriptors and its reusable input reader.
+type pooledResultDecoder struct {
+	r   bytes.Reader
+	dec *gob.Decoder
+}
+
+func initResultGob() {
+	resultGobOnce.Do(func() {
+		var buf bytes.Buffer
+		if err := gob.NewEncoder(&buf).Encode(pkgResult{}); err != nil {
+			panic(fmt.Sprintf("initResultGob: %v", err))
+		}
+		resultGobHeader = buf.Bytes()
+	})
+}
+
+func getResultEncoder() *pooledResultEncoder {
+	if v := resultEncPool.Get(); v != nil {
+		return v.(*pooledResultEncoder)
+	}
+	e := &pooledResultEncoder{}
+	e.enc = gob.NewEncoder(&e.w)
+	if err := e.enc.Encode(pkgResult{}); err != nil {
+		panic(fmt.Sprintf("getResultEncoder: %v", err))
+	}
+	e.w.Reset()
+	return e
+}
+
+func getResultDecoder() *pooledResultDecoder {
+	if v := resultDecPool.Get(); v != nil {
+		return v.(*pooledResultDecoder)
+	}
+	initResultGob()
+	d := &pooledResultDecoder{}
+	d.r.Reset(resultGobHeader)
+	d.dec = gob.NewDecoder(&d.r)
+	var discard pkgResult
+	if err := d.dec.Decode(&discard); err != nil {
+		panic(fmt.Sprintf("getResultDecoder: %v", err))
+	}
+	return d
+}
+
 // get reads the results of a root package.
 func (c *diskCache) get(key string) (res pkgResult, ok bool) {
 	data, ok := c.getFramed(c.entryPath(key), resultFileMagic)
 	if !ok {
 		return pkgResult{}, false
 	}
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&res); err != nil {
+	d := getResultDecoder()
+	d.r.Reset(data)
+	if err := d.dec.Decode(&res); err != nil {
 		return pkgResult{}, false
+	}
+	if d.r.Len() == 0 {
+		d.r.Reset(nil)
+		resultDecPool.Put(d)
 	}
 	return res, true
 }
@@ -1385,11 +1453,16 @@ func cacheableResult(res pkgResult) pkgResult {
 }
 
 func (c *diskCache) put(key string, res pkgResult) {
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(cacheableResult(res)); err != nil {
+	e := getResultEncoder()
+	e.w.Reset()
+	if err := e.enc.Encode(cacheableResult(res)); err != nil {
 		return
 	}
-	c.putFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
+	c.putFramed(c.entryPath(key), resultFileMagic, e.w.Bytes())
+	if e.w.Cap() <= 1<<20 {
+		e.w.Reset()
+		resultEncPool.Put(e)
+	}
 }
 
 func writeAtomicFile(path string, data []byte) {

@@ -587,6 +587,17 @@ func TestCachePkgResultGob(t *testing.T) {
 	if len(got.Reach.Values) != 0 || len(got.Reach.Serving) != 0 || len(got.Reach.Ifaces) != 0 || len(got.Reach.Widened) != 0 {
 		t.Errorf("empty/nil slices or maps changed: %+v", got.Reach)
 	}
+
+	// A corrupted payload with valid framing must return a miss without
+	// poisoning the pooled decoder for subsequent reads.
+	badKey := strings.Repeat("cd", sha256.Size)
+	c.putFramed(c.entryPath(badKey), resultFileMagic, []byte{0xff, 0x00, 0x01})
+	if _, ok := c.get(badKey); ok {
+		t.Fatal("c.get(badKey) succeeded on corrupted gob payload")
+	}
+	if _, ok := c.get(key); !ok {
+		t.Fatal("c.get(key) failed after decoding a corrupted payload")
+	}
 }
 
 func checkSourcePkg(t *testing.T, path, src string) (*token.FileSet, *types.Package) {
