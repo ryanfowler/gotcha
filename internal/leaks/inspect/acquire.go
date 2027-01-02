@@ -577,25 +577,6 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return nil, "unknown: path-state budget exceeded", token.NoPos
 	}
 
-	// If startBlock unconditionally releases or transfers the resource before
-	// any return, no path starting here can reach a return, so skip outcome.Walk.
-	if a.command == nil {
-		for _, instr := range startBlock.Instrs[startAt:] {
-			if _, ok := instr.(*ssa.Return); ok {
-				break
-			}
-			if call, ok := instr.(*ssa.Call); ok && a.requiresError(call) {
-				return nil, "", token.NoPos
-			}
-			if uses := discharges[instr]; len(uses) > 0 {
-				if slices.ContainsFunc(uses, func(u discharge) bool { return u.always && !u.unknown }) {
-					return nil, "", token.NoPos
-				}
-				break
-			}
-		}
-	}
-
 	// ownership is what the search knows about the resource.
 	type ownership struct {
 		mask uint8 // the scopes whose phi holds the resource
@@ -631,6 +612,19 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 			return own, outcome.Occurs
 		}
 		return own, outcome.Continues
+	}
+	// Usually the first block releases the resource. The preparation of a walk is then not necessary. After a step from startPred, only the
+	// state of a command can be different from the one at the call.
+	if startPred == nil || a.command == nil {
+		own, verdict := ownership{command: a.commandAtCall}, outcome.Continues
+		for _, instr := range startBlock.Instrs[startAt:] {
+			if own, verdict = visit(instr, own); verdict != outcome.Continues {
+				break
+			}
+		}
+		if verdict == outcome.Prevented && !unknownUse.IsValid() {
+			return nil, "", token.NoPos
+		}
 	}
 	step := func(from, to *ssa.BasicBlock, own ownership) (next ownership, possible bool) {
 		if UnreachableBlock(to) || !own.again && blocked(from, to) || slices.Contains(a.Endless, Edge{from, to}) || asksIfTest(from, to) {

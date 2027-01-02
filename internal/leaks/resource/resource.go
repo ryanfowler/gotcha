@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -23,8 +24,7 @@ func CheckResources(c *inspect.Checker) {
 		if fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil {
 			continue
 		}
-		var endless []inspect.Edge
-		hasEndless := false
+		endless := sync.OnceValue(func() []inspect.Edge { return endlessEdges(c, fn) })
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
@@ -32,11 +32,7 @@ func CheckResources(c *inspect.Checker) {
 					continue
 				}
 				if r := c.ResourceFrom(&call.Call); r != nil {
-					if !hasEndless {
-						endless = endlessEdges(c, fn)
-						hasEndless = true
-					}
-					checkResource(c, fn, call, r, endless)
+					checkResource(c, fn, call, r, endless())
 				}
 			}
 		}
