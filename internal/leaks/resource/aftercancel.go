@@ -302,10 +302,13 @@ func useAfterCancel(c *inspect.Checker, fn *ssa.Function, v bound, a inspect.Acq
 }
 
 // expectsCancel reports whether the code compares the error of read with the one of a
-// canceled context. The author then knows that read fails:
+// canceled context, or ends the run if there is no error. The author then knows that read fails:
 //
 //	cancel()
 //	if _, err := stream.Recv(); status.Code(err) != codes.Canceled {
+//
+//	_, err := stream.Recv()
+//	require.Error(t, err)
 func expectsCancel(read ssa.Instruction) bool {
 	isCanceled := func(v ssa.Value) bool {
 		switch x := v.(type) {
@@ -319,6 +322,17 @@ func expectsCancel(read ssa.Instruction) bool {
 	}
 	return engine.AnyInstr(read.Parent(), func(instr ssa.Instruction) bool {
 		switch x := instr.(type) {
+		case *ssa.If:
+			err, isNil, ok := engine.NilTest(x.Cond, true)
+			if !ok || !inspect.IsErrorOf(err, read) {
+				return false
+			}
+			success := x.Block().Succs[0]
+			if !isNil {
+				success = x.Block().Succs[1]
+			}
+			_, ends := success.Instrs[len(success.Instrs)-1].(*ssa.Panic) // the SSA form also has it after t.Fatal
+			return ends
 		case *ssa.BinOp:
 			return isCanceled(x.Y) && inspect.IsErrorOf(x.X, read) || isCanceled(x.X) && inspect.IsErrorOf(x.Y, read)
 		case *ssa.Call:
