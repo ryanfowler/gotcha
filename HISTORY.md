@@ -4503,6 +4503,11 @@ different object, path, or package.
   `moby ./daemon/...` raised peak RSS by +40.3 % (1204 MB to 1689 MB) for -2.28 % instructions, and on `consul ./agent/...` raised peak RSS by
   +7.1 % (2863 MB to 3066 MB) for -3.44 % instructions, because `outcome.Results.pass` retains `facts.imported` and `ssa.Program` stubs across phases.
 
+- The cache had a limit of 512 MB, and a run removed the files above this limit before it settled the findings. A part of kubernetes
+  (`./pkg/...`) already needs 511 MB. In a larger project, a run thus removed the types and the facts that it just stored, and then analyzed the
+  dependencies again to settle the findings. With a limit that is too small for it (64 MB, and 224 MB of files), the first run of consul needed 98 s
+  and not 55 s, with the same findings. The limit is now 10 GB, and the run removes files only after it settled the findings.
+
 ## A test for the growth of the work
 
 - `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of
