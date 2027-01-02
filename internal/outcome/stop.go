@@ -346,11 +346,11 @@ func parameterOf(fn *ssa.Function, v ssa.Value) int {
 	return slices.Index(fn.Params, p)
 }
 
-// numberOf returns the value of an integer constant, or of a bool constant as 0 or 1.
+// numberOf returns the value of an integer constant, of a bool constant as 0 or 1, or of nil as 0.
 func numberOf(v ssa.Value) (int64, bool) {
 	k, ok := v.(*ssa.Const)
 	if !ok || k.Value == nil {
-		return 0, false
+		return 0, ok && k.IsNil()
 	}
 	switch k.Value.Kind() {
 	case constant.Bool:
@@ -398,12 +398,15 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 		}
 		stop := r.mayStop(call)
 		if stop == nil {
-			return false
+			return r.judgesFailure(call, nil)
 		}
 		for i, arg := range call.Common().Args {
 			if isError(arg.Type()) && isExamined(arg) && !r.prog.ChecksArg(call, i) { // the way has the condition of a check
 				return true
 			}
+		}
+		if r.judgesFailure(call, stop) {
+			return true
 		}
 		b := instr.Block()
 		if end != nil && b.Dominates(end) && !r.neverReturns(call) {
@@ -419,6 +422,78 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 		}
 		return !runs
 	}
+}
+
+// judgesFailure reports whether the function that call runs possibly stops because of an argument that tells about a failure: an error, or a
+// condition about one, as in is.True(err == nil). stop is the fact about the function, or nil.
+func (r *Results) judgesFailure(call ssa.CallInstruction, stop *facts.MayStop) bool {
+	common := call.Common()
+	if stop != nil {
+		return slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool {
+			return c.Param < len(common.Args) && tellsFailure(common.Args[c.Param]) && !r.prog.ChecksArg(call, c.Param)
+		})
+	}
+	return common.IsInvoke() && common.Signature().Results().Len() == 0 && slices.ContainsFunc(common.Args, tellsFailure) && r.hasStoppingMethod(common)
+}
+
+// tellsFailure reports whether v is an error, or a bool that the code calculates from one.
+func tellsFailure(v ssa.Value) bool {
+	if _, ok := v.(*ssa.Const); ok {
+		return false
+	}
+	if isError(v.Type()) {
+		return true
+	}
+	switch x := v.(type) {
+	case *ssa.BinOp:
+		return (x.Op == token.EQL || x.Op == token.NEQ) && (isError(x.X.Type()) || isError(x.Y.Type()))
+	case *ssa.UnOp:
+		return x.Op == token.NOT && tellsFailure(x.X)
+	case *ssa.Phi: // a || b
+		return slices.ContainsFunc(x.Edges, func(edge ssa.Value) bool {
+			_, isTest := edge.(*ssa.BinOp)
+			return isTest && tellsFailure(edge)
+		})
+	}
+	return false
+}
+
+// hasStoppingMethod reports whether a type of this package, or of a package that it imports, has the method of the interface that call runs,
+// and the method possibly does not return. Without such a type, nothing shows that the method returns.
+func (r *Results) hasStoppingMethod(call *ssa.CallCommon) bool {
+	if known, ok := r.stoppingMethods.Load(call.Method); ok {
+		return known.(bool)
+	}
+	found, stops := false, false
+	iface := call.Value.Type().Underlying().(*types.Interface)
+	for _, pkg := range append([]*types.Package{r.pass.Pkg}, r.pass.Pkg.Imports()...) {
+		for _, name := range pkg.Scope().Names() {
+			named, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+			if !ok || named.IsAlias() || types.IsInterface(named.Type()) {
+				continue
+			}
+			pointer := types.NewPointer(named.Type())
+			if !types.Implements(pointer, iface) {
+				continue
+			}
+			obj, _, _ := types.LookupFieldOrMethod(pointer, false, call.Method.Pkg(), call.Method.Name())
+			if method, ok := obj.(*types.Func); ok {
+				found = true
+				stops = stops || r.methodMayStop(method)
+			}
+		}
+	}
+	known, _ := r.stoppingMethods.LoadOrStore(call.Method, stops || !found)
+	return known.(bool)
+}
+
+// methodMayStop reports whether the code of the method possibly does not return.
+func (r *Results) methodMayStop(method *types.Func) bool {
+	if method.Pkg() == r.pass.Pkg {
+		fn := r.prog.SSA.Pkg.Prog.FuncValue(method.Origin())
+		return fn != nil && r.stops[fn] != nil
+	}
+	return r.pass.ImportObjectFact(method.Origin(), new(facts.MayStop))
 }
 
 // givesComparedError reports whether the code compares the error that the call gives. A different use is not sufficient: a statement such

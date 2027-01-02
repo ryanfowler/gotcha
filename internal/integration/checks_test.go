@@ -209,6 +209,115 @@ func find(name string) (*user, error) {
 	}
 }
 
+// TestPossibleCheck tests that a finding has no proof if its way has a call that possibly examines the failure and ends the run: the code does
+// not show which function the call runs.
+func TestPossibleCheck(t *testing.T) {
+	t.Parallel()
+	const isLibrary = `package is
+
+type T interface {
+	Fail()
+	FailNow()
+	Log(...any)
+}
+
+type I struct {
+	t    T
+	fail func()
+}
+
+func New(t T) *I        { return &I{t, t.FailNow} }
+func NewRelaxed(t T) *I { return &I{t, t.Fail} }
+
+func (is *I) logf(text string) {
+	is.t.Log(text)
+	is.fail()
+}
+
+func (is *I) NoErr(err error) {
+	if err != nil {
+		is.logf(err.Error())
+	}
+}
+
+func (is *I) True(ok bool) {
+	if !ok {
+		is.logf("not true")
+	}
+}
+`
+	const stops, returns = "if err != nil { t.T.Fatal(err) }", "if err != nil { fmt.Println(err) }"
+	for _, tc := range []struct {
+		name, declarations, call, condition string
+		isProven                            bool
+	}{
+		{"function in a field", "", "is.New(t).NoErr(err)", "is.New(t).True(err != nil)", false},
+		{"unknown method", "", "a.NoError(err)", "a.IsTrue(err != nil)", false},
+		{"method that ends the test", "type impl struct{ *testing.T }\n\nfunc (t impl) NoError(err error) { " + stops + " }\nfunc (t impl) IsTrue(ok bool) { if !ok { t.T.FailNow() } }",
+			"a.NoError(err)", "a.IsTrue(err != nil)", false},
+		{"method that returns", "type impl struct{ *testing.T }\n\nfunc (t impl) NoError(err error) { " + returns + " }\nfunc (t impl) IsTrue(ok bool) { fmt.Println(ok) }",
+			"a.NoError(err)", "a.IsTrue(err != nil)", true},
+		{"no failure as argument", "", "a.IsTrue(name == x)", "a.IsTrue(name == x)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rep := clitest.JSONReportIn(t, clitest.WriteModule(t, map[string]string{
+				"go.mod":   "module example.com/demo\n\ngo 1.24\n",
+				"is/is.go": isLibrary,
+				"p/p.go": `package p
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"example.com/demo/is"
+)
+
+var _ = is.New
+
+type asserter interface {
+	NoError(err error)
+	IsTrue(ok bool)
+}
+
+` + tc.declarations + `
+
+func Leak(t *testing.T, a asserter, name, x string) {
+	r, err := http.Get(name)
+	` + tc.condition + `
+	_, _ = r, err
+}
+
+func Race(ctx context.Context, t *testing.T, a asserter, name, x string) {
+	n := 0
+	ch := make(chan error, 1)
+	go func() { n++; ch <- nil }()
+	var err error
+	select {
+	case err = <-ch:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	` + tc.call + `
+	_ = err
+	fmt.Println(n)
+}
+`}), "--enable=all", "--confidence=unsupported", "--include-tests", "./...")
+			got := make(map[string]bool)
+			for _, f := range rep.Findings {
+				got[f.Rule] = f.Confidence == report.ConfidenceProven
+			}
+			for _, rule := range []string{report.RuleHTTPBodyLeak, report.RuleGoroutineRace} {
+				if isProven, ok := got[rule]; !ok || isProven != tc.isProven {
+					t.Errorf("%s: finding %t, proven %t, want %t", rule, ok, isProven, tc.isProven)
+				}
+			}
+		})
+	}
+}
+
 // replaceCalls replaces each call name(x) in code with form, in which X is the argument.
 func replaceCalls(code, name, form string) string {
 	for {
