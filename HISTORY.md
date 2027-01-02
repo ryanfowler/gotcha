@@ -1416,6 +1416,8 @@ One hundred and nine more rules now also run by default:
   of the earlier first runs, and 3 in the local corpus. All 77 are real defects. 2 more findings were in correct code:
   the interoperability tests of grpc-go cancel a stream and then expect the error. The rule no
   longer reports code that compares the error with the one of a canceled context.
+  It also reported a test of Kubernetes that cancels a stream and then has `require.Error(t, err)`. Now the rule
+  also knows that the code wants the failure if the run ends without an error, by hand or in a helper.
 - `request-use-after-return`: a handler starts a goroutine and does not wait for it, and the
   goroutine uses the context, the body, or the response of the request. The server ends the
   request when the handler returns. On the same projects, the rule has 50 findings in 32
