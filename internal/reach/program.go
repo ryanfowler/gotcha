@@ -352,6 +352,10 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			}
 		}
 		for _, e := range s.LockOrders {
+			if e.GateSet > 0 && e.GateSet <= len(s.LockGates) {
+				e.Gates = s.LockGates[e.GateSet-1]
+				e.GateSet = 0
+			}
 			p.lockEdges = append(p.lockEdges, packageLockEdge{lockEdge: e, pkg: s.Package})
 			if s.Package != "" {
 				p.funcPkg[e.Func] = s.Package

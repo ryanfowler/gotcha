@@ -95,6 +95,24 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 		}
 	})
 
+	t.Run("shared gate via GateSet suppresses inversion", func(t *testing.T) {
+		p := Join([]*Summary{
+			{
+				Package:    "a",
+				LockGates:  [][]lockGate{{{ID: "G", Excl: true}}},
+				LockOrders: []lockEdge{{From: "L1", To: "L2", FromExcl: true, ToExcl: true, Func: "a.AB", GateSet: 1}},
+			},
+			{
+				Package:    "b",
+				LockGates:  [][]lockGate{{{ID: "G", Excl: false}}},
+				LockOrders: []lockEdge{{From: "L2", To: "L1", FromExcl: true, ToExcl: true, Func: "b.BA", GateSet: 1}},
+			},
+		})
+		if got := p.LockOrderInversions(rules); len(got) != 0 {
+			t.Fatalf("expected 0 findings with shared GateSet, got %d", len(got))
+		}
+	})
+
 	t.Run("RLock-only both sides skipped", func(t *testing.T) {
 		p := Join([]*Summary{
 			{Package: "a", LockOrders: []lockEdge{{From: "L1", To: "L2", FromExcl: false, ToExcl: false, Func: "a.AB"}}},

@@ -134,10 +134,15 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 		slices.SortFunc(ownKeys, func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
 
+		var gateSet int
 		for _, k := range ownKeys {
 			fromID, fromName, ok := engine.OwnerLockID(fn, k)
 			if !ok || fromID == toID {
 				continue
+			}
+			if gateSet == 0 && len(acqGates) > 0 {
+				s.LockGates = append(s.LockGates, acqGates)
+				gateSet = len(s.LockGates)
 			}
 			from := claim.ObjectAt(k)
 			s.LockOrders = append(s.LockOrders, lockEdge{
@@ -152,7 +157,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				File:     pos.Filename,
 				Line:     pos.Line,
 				Column:   pos.Column,
-				Gates:    acqGates,
+				GateSet:  gateSet,
 				Held:     &from,
 				Taken:    &taken,
 				After:    after,

@@ -112,6 +112,9 @@ type Summary struct {
 	// LockOrders holds direct lock acquisition order edges (From held while
 	// acquiring To) observed in non-test, non-generated functions of this package.
 	LockOrders []lockEdge `json:"lock_orders,omitempty"`
+	// LockGates holds the shared gate lists referenced by lockEdge.GateSet
+	// (1-based) so that serialization writes each acquisition's gates once.
+	LockGates [][]lockGate `json:"lock_gates,omitempty"`
 	// LockAcqs holds canonical locks acquired in non-test, non-generated
 	// functions of this package, used to compose transitive cross-package
 	// lock-order edges.
@@ -153,7 +156,9 @@ type lockEdge struct {
 	Line     int    `json:"l"`
 	Column   int    `json:"c"`
 	// Gates are the other locks that the function holds at the site. They can contain From, but not To: the edges of one site share them.
-	Gates []lockGate `json:"g,omitempty"`
+	// In a Summary, GateSet (1-based index into Summary.LockGates) may store them instead so caching writes each site's gates once.
+	Gates   []lockGate `json:"g,omitempty"`
+	GateSet int        `json:"gs,omitempty"`
 	// Held and Taken are the locks From and To in the frame of Func, or nil.
 	Held  *claim.Object     `json:"h,omitempty"`
 	Taken *claim.Object     `json:"t,omitempty"`
