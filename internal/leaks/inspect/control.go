@@ -462,9 +462,12 @@ func ReturnsFailure(ret *ssa.Return) bool {
 // IsAfterFailure reports whether an error is not nil each time that block b runs.
 func IsAfterFailure(b *ssa.BasicBlock) bool {
 	failed := false
-	engine.Conditions(b.Instrs[0], func(branch *ssa.If, holds bool) {
-		f, ok := FactOf(branch.Cond, holds)
-		failed = failed || ok && f.IsNilCheck() && !f.Holds && IsError(f.X.Type())
+	engine.VisitConditions(b.Instrs[0], func(branch *ssa.If, holds bool) bool {
+		if f, ok := FactOf(branch.Cond, holds); ok && f.IsNilCheck() && !f.Holds && IsError(f.X.Type()) {
+			failed = true
+			return false
+		}
+		return true
 	})
 	return failed
 }

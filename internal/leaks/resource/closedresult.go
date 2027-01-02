@@ -23,13 +23,40 @@ import (
 //		return bufio.NewReader(f), nil
 //	}
 func CheckClosedResults(c *inspect.Checker) {
+	var in *ssa.Function
+	var returns []goodReturn // of the function in
 	c.EachInstr(func(fn *ssa.Function, instr ssa.Instruction) {
 		if d, ok := instr.(*ssa.Defer); ok && !inspect.UnreachableBlock(instr.Block()) {
 			if object := closedAtEnd(d); object != nil {
-				checkClosedResult(c, fn, d, object)
+				if fn != in {
+					in, returns = fn, goodReturns(fn)
+				}
+				checkClosedResult(c, fn, d, object, returns)
 			}
 		}
 	})
+}
+
+// goodReturn is a return statement that runs also without a failure.
+type goodReturn struct {
+	ret     *ssa.Return
+	results []ssa.Value
+}
+
+// goodReturns returns the return statements of fn that do not run only after a failure.
+func goodReturns(fn *ssa.Function) (returns []goodReturn) {
+	for _, b := range fn.Blocks {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok || b == fn.Recover || inspect.ReturnsFailure(ret) {
+			continue
+		}
+		results := make([]ssa.Value, len(ret.Results))
+		for i := range results {
+			results[i] = engine.ReturnedValue(ret, i)
+		}
+		returns = append(returns, goodReturn{ret, results})
+	}
+	return returns
 }
 
 // closedTypes are the types whose objects give only errors after Close.
@@ -100,24 +127,22 @@ func closedBy(call *ssa.CallCommon) ssa.Value {
 // valueOf returns the value that v copies.
 func valueOf(v ssa.Value) ssa.Value { return engine.Origin(engine.LastValue(v)) }
 
-func checkClosedResult(c *inspect.Checker, fn *ssa.Function, d *ssa.Defer, object ssa.Value) {
-	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok || b == fn.Recover || !engine.Dominates(d, ret) || inspect.ReturnsFailure(ret) {
+func checkClosedResult(c *inspect.Checker, fn *ssa.Function, d *ssa.Defer, object ssa.Value, returns []goodReturn) {
+	for _, r := range returns {
+		if !engine.Dominates(d, r.ret) {
 			continue
 		}
-		for i := range ret.Results {
-			result := engine.ReturnedValue(ret, i)
+		for i, result := range r.results {
 			if !readsFrom(result, object) || !needsOpen(c, fn, i, createsFile(object)) {
 				continue
 			}
 			c.Emit(fn, report.RuleClosedResult, d.Pos(), engine.Frame(fn).RelString(c.Pass.Pkg),
 				"the function returns an object that it closes",
-				"this deferred call closes the object that the function returns at "+c.At(ret.Pos())+
+				"this deferred call closes the object that the function returns at "+c.At(r.ret.Pos())+
 					", so the caller can only get errors from it; let the caller close the object",
 				[]report.Evidence{
 					{Pos: d.Pos(), Label: "this call runs when the function returns", Kind: report.StepConflict},
-					{Pos: ret.Pos(), Label: "the caller gets the closed object"},
+					{Pos: r.ret.Pos(), Label: "the caller gets the closed object"},
 				})
 			return
 		}
