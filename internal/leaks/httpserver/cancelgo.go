@@ -39,15 +39,29 @@ func CheckCanceledGoroutines(c *inspect.Checker) {
 				}
 			}
 		}
+		if len(starts) == 0 || len(made) == 0 || len(defers) == 0 {
+			continue
+		}
+		var cancels [][]*ssa.Defer
 		for _, start := range starts {
-			if len(made) == 0 || len(defers) == 0 || endsAfter(start) == nil || !returnsAtOnce(start) {
+			if endsAfter(start) == nil || !returnsAtOnce(start) {
 				continue
 			}
-			for _, m := range made {
-				if i := slices.IndexFunc(defers, func(d *ssa.Defer) bool {
-					return inspect.Cancels(d, m) && (engine.Dominates(d, start) || engine.MayPrecede(start, d, nil))
-				}); i >= 0 {
-					checkCanceledGoroutine(c, fn, start, m, defers[i])
+			if cancels == nil {
+				cancels = make([][]*ssa.Defer, len(made))
+				for i, m := range made {
+					for _, d := range defers {
+						if inspect.Cancels(d, m) {
+							cancels[i] = append(cancels[i], d)
+						}
+					}
+				}
+			}
+			for i, m := range made {
+				if j := slices.IndexFunc(cancels[i], func(d *ssa.Defer) bool {
+					return engine.Dominates(d, start) || engine.MayPrecede(start, d, nil)
+				}); j >= 0 {
+					checkCanceledGoroutine(c, fn, start, m, cancels[i][j])
 				}
 			}
 		}

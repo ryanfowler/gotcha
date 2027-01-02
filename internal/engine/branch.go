@@ -59,11 +59,35 @@ func Dominates(a, b ssa.Instruction) bool {
 	return a.Block().Dominates(b.Block())
 }
 
+// minIndexedBlock is the number of instructions in a block above which isEarlier
+// caches each instruction's index in the block for the lifetime of the package.
+const minIndexedBlock = 64
+
 // isEarlier reports whether a comes before b in the block of both.
 func isEarlier(a, b ssa.Instruction) bool {
-	for _, instr := range a.Block().Instrs {
+	if a == b {
+		return false
+	}
+	blk := a.Block()
+	if len(blk.Instrs) >= minIndexedBlock {
+		if m := meterOf(blk.Parent()); m != nil {
+			v, ok := m.instrOrder.Load(blk)
+			if !ok {
+				idx := make(map[ssa.Instruction]int, len(blk.Instrs))
+				for i, instr := range blk.Instrs {
+					idx[instr] = i
+				}
+				v, _ = m.instrOrder.LoadOrStore(blk, idx)
+			}
+			idx := v.(map[ssa.Instruction]int)
+			ia, oka := idx[a]
+			ib, okb := idx[b]
+			return oka && okb && ia < ib
+		}
+	}
+	for _, instr := range blk.Instrs {
 		if instr == a || instr == b {
-			return instr == a && a != b
+			return instr == a
 		}
 	}
 	return false

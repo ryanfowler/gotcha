@@ -56,10 +56,10 @@ var functions = []program{
 	{name: "channel", n: 50, growth: 13.4, work: 40000, source: func(n int) string {
 		return "func run() {\nc := make(chan int)\n" + each(n, "go func() { c <- # }()") + each(n, "<-c") + "}\n"
 	}},
-	{name: "channels", n: 50, growth: 13.7, work: 34300, source: func(n int) string {
+	{name: "channels", n: 50, growth: 10.5, work: 24900, source: func(n int) string {
 		return "func run() {\n" + each(n, "c# := make(chan int); go func() { c# <- 1 }(); <-c#") + "}\n"
 	}},
-	{name: "contexts", n: 50, growth: 36.3, work: 270200, source: func(n int) string {
+	{name: "contexts", n: 50, growth: 12.1, work: 50600, source: func(n int) string {
 		return "func run(ctx context.Context) {\n" + each(n, "c#, cancel# := context.WithCancel(ctx); defer cancel#(); go func() { <-c#.Done() }()") + "}\n"
 	}},
 	{name: "deferred calls", n: 50, growth: 29.6, work: 182600, source: func(n int) string {
