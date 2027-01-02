@@ -12,6 +12,18 @@ import (
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
+// orders returns an acquisition for each of the edges.
+func orders(edges []lockEdge) (out []lockOrder) {
+	for _, e := range edges {
+		out = append(out, lockOrder{
+			Acq: lockAcq{Lock: e.To, Name: e.ToName, Excl: e.ToExcl, Func: e.Func, Symbol: e.Symbol, File: e.File, Line: e.Line, Column: e.Column,
+				Gates: e.Gates, At: e.Taken, After: e.After, Tests: e.Tests},
+			Held: []lockGate{{ID: e.From, Name: e.FromName, Excl: e.FromExcl, At: e.Held}},
+		})
+	}
+	return out
+}
+
 func TestCrossPackageLockOrderInversions(t *testing.T) {
 	rules := map[string]bool{report.RuleLockOrder: true}
 
@@ -19,23 +31,23 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 		p := Join([]*Summary{
 			{
 				Package: "example.com/a",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "example.com/locks.A", To: "example.com/locks.B",
 					FromName: "A", ToName: "B",
 					FromExcl: true, ToExcl: true,
 					Func: "example.com/a.AB", Symbol: "AB",
 					File: "a.go", Line: 10, Column: 2,
-				}},
+				}}),
 			},
 			{
 				Package: "example.com/b",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "example.com/locks.B", To: "example.com/locks.A",
 					FromName: "B", ToName: "A",
 					FromExcl: true, ToExcl: true,
 					Func: "example.com/b.BA", Symbol: "BA",
 					File: "b.go", Line: 20, Column: 2,
-				}},
+				}}),
 			},
 		})
 		got := p.LockOrderInversions(rules)
@@ -52,8 +64,8 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 
 	t.Run("disabled rule returns nil", func(t *testing.T) {
 		p := Join([]*Summary{
-			{Package: "a", LockOrders: []lockEdge{{From: "L1", To: "L2", FromExcl: true, ToExcl: true}}},
-			{Package: "b", LockOrders: []lockEdge{{From: "L2", To: "L1", FromExcl: true, ToExcl: true}}},
+			{Package: "a", LockOrders: orders([]lockEdge{{From: "L1", To: "L2", FromExcl: true, ToExcl: true}})},
+			{Package: "b", LockOrders: orders([]lockEdge{{From: "L2", To: "L1", FromExcl: true, ToExcl: true}})},
 		})
 		if got := p.LockOrderInversions(map[string]bool{}); len(got) != 0 {
 			t.Fatalf("expected 0 findings when rule disabled, got %d", len(got))
@@ -63,10 +75,10 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 	t.Run("same-package pair skipped by reach", func(t *testing.T) {
 		p := Join([]*Summary{{
 			Package: "example.com/a",
-			LockOrders: []lockEdge{
+			LockOrders: orders([]lockEdge{
 				{From: "L1", To: "L2", FromExcl: true, ToExcl: true, Func: "a.AB"},
 				{From: "L2", To: "L1", FromExcl: true, ToExcl: true, Func: "a.BA"},
-			},
+			}),
 		}})
 		if got := p.LockOrderInversions(rules); len(got) != 0 {
 			t.Fatalf("expected 0 cross-package findings for same-package pair, got %d", len(got))
@@ -77,17 +89,17 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 		p := Join([]*Summary{
 			{
 				Package: "a",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L1", To: "L2", FromExcl: true, ToExcl: true, Func: "a.AB",
 					Gates: []lockGate{{ID: "G", Excl: true}},
-				}},
+				}}),
 			},
 			{
 				Package: "b",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L2", To: "L1", FromExcl: true, ToExcl: true, Func: "b.BA",
 					Gates: []lockGate{{ID: "G", Excl: false}},
-				}},
+				}}),
 			},
 		})
 		if got := p.LockOrderInversions(rules); len(got) != 0 {
@@ -97,8 +109,8 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 
 	t.Run("RLock-only both sides skipped", func(t *testing.T) {
 		p := Join([]*Summary{
-			{Package: "a", LockOrders: []lockEdge{{From: "L1", To: "L2", FromExcl: false, ToExcl: false, Func: "a.AB"}}},
-			{Package: "b", LockOrders: []lockEdge{{From: "L2", To: "L1", FromExcl: false, ToExcl: false, Func: "b.BA"}}},
+			{Package: "a", LockOrders: orders([]lockEdge{{From: "L1", To: "L2", FromExcl: false, ToExcl: false, Func: "a.AB"}})},
+			{Package: "b", LockOrders: orders([]lockEdge{{From: "L2", To: "L1", FromExcl: false, ToExcl: false, Func: "b.BA"}})},
 		})
 		if got := p.LockOrderInversions(rules); len(got) != 0 {
 			t.Fatalf("expected 0 findings for shared-only locks, got %d", len(got))
@@ -110,15 +122,15 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 			{
 				Package: "a",
 				Calls:   []call{{Caller: "main.main", Callee: "a.AB"}, {Caller: "main.main", Callee: "b.BA"}},
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L1", To: "L2", FromExcl: true, ToExcl: true, Func: "a.AB",
-				}},
+				}}),
 			},
 			{
 				Package: "b",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L2", To: "L1", FromExcl: true, ToExcl: true, Func: "b.BA",
-				}},
+				}}),
 			},
 		})
 		if got := p.LockOrderInversions(rules); len(got) != 0 {
@@ -136,19 +148,19 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 					{Caller: "main.main", Callee: "a.worker", Async: true},
 					{Caller: "a.worker", Callee: "a.AB"},
 				},
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L1", To: "L2", FromName: "L1", ToName: "L2",
 					FromExcl: true, ToExcl: true, Func: "a.AB", Symbol: "AB",
 					File: "a.go", Line: 10, Column: 2,
-				}},
+				}}),
 			},
 			{
 				Package: "b",
-				LockOrders: []lockEdge{{
+				LockOrders: orders([]lockEdge{{
 					From: "L2", To: "L1", FromName: "L2", ToName: "L1",
 					FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA",
 					File: "b.go", Line: 20, Column: 2,
-				}},
+				}}),
 			},
 		})
 		if got := p.LockOrderInversions(rules); len(got) != 1 {
@@ -159,17 +171,17 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 	t.Run("Summary.Ignore suppresses edge", func(t *testing.T) {
 		sA := &Summary{
 			Package: "a",
-			LockOrders: []lockEdge{{
+			LockOrders: orders([]lockEdge{{
 				From: "L1", To: "L2", FromExcl: true, ToExcl: true, Func: "a.AB",
 				File: "a.go", Line: 10,
-			}},
+			}}),
 		}
 		sB := &Summary{
 			Package: "b",
-			LockOrders: []lockEdge{{
+			LockOrders: orders([]lockEdge{{
 				From: "L2", To: "L1", FromExcl: true, ToExcl: true, Func: "b.BA",
 				File: "b.go", Line: 20,
-			}},
+			}}),
 		}
 		sB.Ignore(func(file string, line int, rule string) bool {
 			return file == "b.go" && line == 20 && rule == report.RuleLockOrder
@@ -182,27 +194,27 @@ func TestCrossPackageLockOrderInversions(t *testing.T) {
 	t.Run("deterministic across summary order", func(t *testing.T) {
 		sA1 := &Summary{
 			Package: "a1",
-			LockOrders: []lockEdge{{
+			LockOrders: orders([]lockEdge{{
 				From: "L1", To: "L2", FromName: "L1", ToName: "L2",
 				FromExcl: true, ToExcl: true, Func: "a1.AB", Symbol: "AB",
 				File: "a1.go", Line: 10, Column: 2,
-			}},
+			}}),
 		}
 		sA2 := &Summary{
 			Package: "a2",
-			LockOrders: []lockEdge{{
+			LockOrders: orders([]lockEdge{{
 				From: "L1", To: "L2", FromName: "L1", ToName: "L2",
 				FromExcl: true, ToExcl: true, Func: "a2.AB", Symbol: "AB",
 				File: "a2.go", Line: 30, Column: 2,
-			}},
+			}}),
 		}
 		sB := &Summary{
 			Package: "b",
-			LockOrders: []lockEdge{{
+			LockOrders: orders([]lockEdge{{
 				From: "L2", To: "L1", FromName: "L2", ToName: "L1",
 				FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA",
 				File: "b.go", Line: 20, Column: 2,
-			}},
+			}}),
 		}
 		g1 := Join([]*Summary{sA1, sA2, sB}).LockOrderInversions(rules)
 		g2 := Join([]*Summary{sB, sA2, sA1}).LockOrderInversions(rules)
@@ -399,17 +411,17 @@ func TestAsyncCallerDoesNotPropagateGate(t *testing.T) {
 	rules := map[string]bool{report.RuleLockOrder: true}
 	sA := &Summary{
 		Package: "example.com/a",
-		LockOrders: []lockEdge{{
+		LockOrders: orders([]lockEdge{{
 			From: "L1", To: "L2", FromName: "L1", ToName: "L2",
 			FromExcl: true, ToExcl: true, Func: "a.AB", Symbol: "AB", File: "a.go", Line: 10,
-		}},
+		}}),
 	}
 	sB := &Summary{
 		Package: "example.com/b",
-		LockOrders: []lockEdge{{
+		LockOrders: orders([]lockEdge{{
 			From: "L2", To: "L1", FromName: "L2", ToName: "L1",
 			FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA", File: "b.go", Line: 20,
-		}},
+		}}),
 	}
 	sMain := &Summary{
 		Package: "example.com/main",
@@ -523,17 +535,17 @@ func TestCyclicCallsAndSharedGateIntersection(t *testing.T) {
 	// serialized and the inversion MUST still be reported.
 	s1 := &Summary{
 		Package: "example.com/p1",
-		LockOrders: []lockEdge{{
+		LockOrders: orders([]lockEdge{{
 			From: "L1", To: "L2", FromName: "L1", ToName: "L2",
 			FromExcl: true, ToExcl: true, Func: "p1.AB", Symbol: "AB", File: "p1.go", Line: 10,
-		}},
+		}}),
 	}
 	s2 := &Summary{
 		Package: "example.com/p2",
-		LockOrders: []lockEdge{{
+		LockOrders: orders([]lockEdge{{
 			From: "L2", To: "L1", FromName: "L2", ToName: "L1",
 			FromExcl: true, ToExcl: true, Func: "p2.BA", Symbol: "BA", File: "p2.go", Line: 20,
-		}},
+		}}),
 	}
 	sApp := &Summary{
 		Package: "example.com/app",
@@ -584,9 +596,9 @@ func TestCostOfLockOrders(t *testing.T) {
 		want  int
 	}{{"no common lock", nil, 1}, {"a lock of a far caller", gate, 0}} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := Join([]*Summary{a, c, {Package: "example.com/b", LockOrders: []lockEdge{{
+			p := Join([]*Summary{a, c, {Package: "example.com/b", LockOrders: orders([]lockEdge{{
 				From: "L2", To: "L1", FromName: "L2", ToName: "L1", FromExcl: true, ToExcl: true, Func: "b.BA", Symbol: "BA", File: "b.go", Line: 20, Gates: tt.gates,
-			}}}})
+			}})}})
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			got := p.LockOrderInversions(map[string]bool{report.RuleLockOrder: true})

@@ -94,23 +94,24 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				acqGates = append(acqGates, lockGate{ID: gID, Excl: allHeld[gID]})
 			}
 		}
+		site := lockAcq{
+			Lock:   toID,
+			Name:   toName,
+			Excl:   toExcl,
+			Func:   id,
+			Symbol: symbol,
+			File:   pos.Filename,
+			Line:   pos.Line,
+			Column: pos.Column,
+			Gates:  acqGates,
+			At:     &taken,
+			After:  after,
+			Tests:  tests,
+		}
 		key := acqKey{toID, taken, toExcl}
 		if idx, exists := seenAcq[key]; !exists {
 			seenAcq[key] = len(s.LockAcqs)
-			s.LockAcqs = append(s.LockAcqs, lockAcq{
-				Lock:   toID,
-				Name:   toName,
-				Excl:   toExcl,
-				Func:   id,
-				Symbol: symbol,
-				File:   pos.Filename,
-				Line:   pos.Line,
-				Column: pos.Column,
-				Gates:  acqGates,
-				At:     &taken,
-				After:  after,
-				Tests:  tests,
-			})
+			s.LockAcqs = append(s.LockAcqs, site)
 		} else {
 			// Intersect gates across all acquisition sites of one key so
 			// a gated site cannot mask an ungated acquisition of the same lock.
@@ -134,30 +135,17 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 		}
 		slices.SortFunc(ownKeys, func(a, b engine.LockKey) int { return strings.Compare(a.String(), b.String()) })
 
+		order := lockOrder{Acq: site}
 		for _, k := range ownKeys {
 			fromID, fromName, ok := engine.OwnerLockID(fn, k)
 			if !ok || fromID == toID {
 				continue
 			}
 			from := claim.ObjectAt(k)
-			s.LockOrders = append(s.LockOrders, lockEdge{
-				From:     fromID,
-				To:       toID,
-				FromName: fromName,
-				ToName:   toName,
-				FromExcl: acq.Locks[k] == facts.LockExclusive,
-				ToExcl:   toExcl,
-				Func:     id,
-				Symbol:   symbol,
-				File:     pos.Filename,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Gates:    acqGates,
-				Held:     &from,
-				Taken:    &taken,
-				After:    after,
-				Tests:    tests,
-			})
+			order.Held = append(order.Held, lockGate{ID: fromID, Name: fromName, Excl: acq.Locks[k] == facts.LockExclusive, At: &from})
+		}
+		if len(order.Held) > 0 {
+			s.LockOrders = append(s.LockOrders, order)
 		}
 	}
 }
