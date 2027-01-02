@@ -4123,37 +4123,6 @@ a goroutine from the `go` statement, and this copy did not have the conditions a
 - If each of two function values starts one of the two runs, the program possibly selects one of them, as it selects a command. The finding is then
   `likely` too. This does not apply to two methods of interfaces, because a program usually starts all its services.
 
-## Uses of a field near its lock
-
-A scan of `internal/locks` found wrong and missing findings for a function that uses a field with the lock and also without it.
-
-- `unlocked-field-access` reported a read before the lock, although only a goroutine that starts after the read writes the field. The rule now ignores
-  such a write. It uses the same test as the proof of a finding (`startsLater`). The finding stays if a different function also writes the field, if
-  the package can run the function two times, or if the function is an HTTP handler. It also stays if the package gives the function to other code as a
-  value, as in `router.GET("/", w.Handle)`. So the rule needs no names of frameworks.
-- Accepted limit: code outside of the package can call an exported function such as `Start` many times. The rule assumes one run, as it does elsewhere.
-- After a release, the same rule accepts a read that runs only if the field has a value, and no code removes this value. It also accepted the other
-  side, as in `if b.n == 0 { b.mu.Unlock(); return b.n }`, and missed a real race. Now only the side with a value counts. One function (`zeroTest`)
-  knows all the forms of such a test, which were in three places before. A finding of this form can now be proven.
-- On the side without a value, the field keeps its value only if each write needs a value, as in `if b.n != 0 { b.n = 0 }`. This gives no proof.
-- `protected-data` reported a write before the lock, although each caller of the function holds the lock of the object that contains the data. Two calls
-  then cannot run at the same time. The check now uses the search for a second lock (`ordered`), and not only the locks that the function takes.
-  One caller with some lock is not sufficient: each read and each write of the data must hold this lock. So the finding stays if a method reads the
-  data with only its own lock, if one caller has no lock, if the callers hold a read lock, or if two containers can have the same object.
-- `ordered` now also compares a write with each read, for all the checks of this rule. Before, it compared it only with the other writes.
-- Accepted limit: a container that gets the object from a parameter of its constructor keeps the finding, because two containers can have it.
-- `protected-data` reported a goroutine that reads a field which its starter replaces, although the starter waits for the end of the old goroutine
-  first, as in `if s.old != nil { s.old.Close(); <-s.done }`. The rule now accepts this if the goroutine closes the channel or calls `Done` after the
-  read, the starter keeps one lock from the wait to the replacement, and each way without a wait has no old value. No other code may change the field:
-  a method that stores nil can otherwise hide an old goroutine.
-- Accepted limit: a goroutine that gets its channel as a parameter, as in `go func(done chan struct{}) { defer close(done) ... }(s.done)`, keeps the
-  finding.
-- Rejected: a finding for an unlocked write after the release of the lock, as in `b.mu.Unlock(); b.x = 2`. The check that each write holds the lock also
-  counts this write itself, so there is no finding. A trial did not count it. It gave 3 new findings in 16 projects, all of `unlocked-access-outlier`, and
-  none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
-  `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
-  writer (`LogWriter.err` in pebble). The limit was half.
-
 ## Five wrong answers about the success of a call
 
 A review of `internal/outcome` found programs with the wrong level. Real leaks were only `likely`, or a level was `proven` without a run that shows it.
@@ -4201,3 +4170,34 @@ method `String` of `p`, which can read the field. A library function that gets a
 interface has methods, or if the object has a method that libraries call for each value, such as `String` or `MarshalJSON`.
 
 - Not changed: a load between the two stores in the same function. No example showed a wrong level because of it.
+
+## Uses of a field near its lock
+
+A scan of `internal/locks` found wrong and missing findings for a function that uses a field with the lock and also without it.
+
+- `unlocked-field-access` reported a read before the lock, although only a goroutine that starts after the read writes the field. The rule now ignores
+  such a write. It uses the same test as the proof of a finding (`startsLater`). The finding stays if a different function also writes the field, if
+  the package can run the function two times, or if the function is an HTTP handler. It also stays if the package gives the function to other code as a
+  value, as in `router.GET("/", w.Handle)`. So the rule needs no names of frameworks.
+- Accepted limit: code outside of the package can call an exported function such as `Start` many times. The rule assumes one run, as it does elsewhere.
+- After a release, the same rule accepts a read that runs only if the field has a value, and no code removes this value. It also accepted the other
+  side, as in `if b.n == 0 { b.mu.Unlock(); return b.n }`, and missed a real race. Now only the side with a value counts. One function (`zeroTest`)
+  knows all the forms of such a test, which were in three places before. A finding of this form can now be proven.
+- On the side without a value, the field keeps its value only if each write needs a value, as in `if b.n != 0 { b.n = 0 }`. This gives no proof.
+- `protected-data` reported a write before the lock, although each caller of the function holds the lock of the object that contains the data. Two calls
+  then cannot run at the same time. The check now uses the search for a second lock (`ordered`), and not only the locks that the function takes.
+  One caller with some lock is not sufficient: each read and each write of the data must hold this lock. So the finding stays if a method reads the
+  data with only its own lock, if one caller has no lock, if the callers hold a read lock, or if two containers can have the same object.
+- `ordered` now also compares a write with each read, for all the checks of this rule. Before, it compared it only with the other writes.
+- Accepted limit: a container that gets the object from a parameter of its constructor keeps the finding, because two containers can have it.
+- `protected-data` reported a goroutine that reads a field which its starter replaces, although the starter waits for the end of the old goroutine
+  first, as in `if s.old != nil { s.old.Close(); <-s.done }`. The rule now accepts this if the goroutine closes the channel or calls `Done` after the
+  read, the starter keeps one lock from the wait to the replacement, and each way without a wait has no old value. No other code may change the field:
+  a method that stores nil can otherwise hide an old goroutine.
+- Accepted limit: a goroutine that gets its channel as a parameter, as in `go func(done chan struct{}) { defer close(done) ... }(s.done)`, keeps the
+  finding.
+- Rejected: a finding for an unlocked write after the release of the lock, as in `b.mu.Unlock(); b.x = 2`. The check that each write holds the lock also
+  counts this write itself, so there is no finding. A trial did not count it. It gave 3 new findings in 16 projects, all of `unlocked-access-outlier`, and
+  none of `unlocked-field-access`. Only 1 of 3 is a real bug: `CAManager.Stop` in consul does not wait for the goroutine that also writes
+  `primaryRoots`. The other two are correct: a flag stops all the other writers (`GatedWriter.Flush` in consul), and the callers permit only one
+  writer (`LogWriter.err` in pebble). The limit was half.

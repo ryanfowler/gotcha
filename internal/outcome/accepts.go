@@ -248,7 +248,7 @@ var (
 	floatSamples    = []string{"", "0", "a", "nf", "in", "n", "0x", "p0", "0p0", "0x0p0"}
 	jsonSamples     = []string{"", "0", "{", "[", "}", "]", "}}", "}]", "]}", "0}", "0]", "0}}", `"`, `""`, `"}`, `"]`, `"}}`, `{"`, `{"a":`, `{"a":"`, `["`, `"a":0`}
 	urlSamples      = []string{"", "0", "a", "127.0.0.1", "00", "/", "://a", "http://a", "::1", "::1]"}
-	wholeSamples    = []string{"", "0", "1", "10"} // for a number with a known base from 2 to 36
+	wholeSamples    = []string{"", "0", "1", "10", "-"} // for a number with a known base from 2 to 36. Only -9223372036854775808 needs the sign
 )
 
 // formOf returns the form of the text that fn, one of the readers or of the functions that need a name, accepts with the other arguments in

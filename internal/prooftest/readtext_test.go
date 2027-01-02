@@ -20,6 +20,21 @@ func read(text string) error {
 	return nil
 }
 `},
+	{name: "readtextsign", rule: report.RuleResourceLeak, shows: "file", code: `
+func demo() { read("-") }
+
+func read(sign string) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	if _, err := strconv.ParseInt(sign+"9223372036854775808", 10, 64); err != nil {
+		f.Close()
+		return err
+	}
+	return nil
+}
+`},
 	{name: "readtextduration", rule: report.RuleResourceLeak, shows: "file", code: `
 func demo() { read("7") }
 
