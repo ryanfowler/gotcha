@@ -139,7 +139,8 @@ func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *d
 //		}
 //	}
 //
-// A call with a different function can have a list with elements.
+// A call with a different function can have a list with elements. Such a call does not count, but gotcha must know both functions. If it does
+// not know which function a call gives, the call can give this one.
 func (c *checker) neverGiven(step *accessStep, around []ssa.Instruction) bool {
 	if step.at == nil || len(around) == 0 {
 		return false
@@ -153,17 +154,31 @@ func (c *checker) neverGiven(step *accessStep, around []ssa.Instruction) bool {
 		return false
 	}
 	calls, known := c.prog.CallsOf(param.Parent())
-	return known && !slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+	if !known {
+		return false
+	}
+	fn, isGiven := engine.DeclaredMethod(step.at.Parent()), false
+	for _, call := range calls {
 		if !callsStatic(call, param.Parent()) {
-			return true // possibly
-		}
-		given := engine.FuncValue(engine.Origin(call.Common().Args[slices.Index(param.Parent().Params, param)]))
-		if given != nil && given != step.at.Parent() {
 			return false
 		}
-		_, possible := c.outcomes.WayThrough(call, start)
-		return possible
-	})
+		value := engine.FuncValue(engine.Origin(call.Common().Args[slices.Index(param.Parent().Params, param)]))
+		if value == nil {
+			return false
+		}
+		given := engine.DeclaredMethod(value)
+		if given.Synthetic != "" {
+			return false // such as the value of a method of an interface
+		}
+		if given != fn {
+			continue
+		}
+		if _, possible := c.outcomes.WayThrough(call, start); possible {
+			return false
+		}
+		isGiven = true
+	}
+	return isGiven // if not, a step between the start and this one is missing
 }
 
 // argumentFrom follows v, if it is a parameter, through the calls in around to the argument for it. first is the index of the call that gives
