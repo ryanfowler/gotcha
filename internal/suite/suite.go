@@ -359,6 +359,7 @@ func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 // the package, and asked has the doubts to decide in all cases. See reach.Summary.Examine.
 func (s *Suite) Examine(findings []claim.Finding, summary *reach.Summary, asked map[string]bool) {
 	if !s.usesRuns() {
+		summary.ForgetCode()
 		return
 	}
 	summary.Examine(findings, asked, func(p *reach.Program) { s.finish(findings, p) })

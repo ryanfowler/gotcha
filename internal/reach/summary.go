@@ -468,7 +468,7 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 // the complete program shows the runs that go through several packages: Undecided then tells which doubts matter for its findings.
 //
 // A summary without a call of Examine has no doubts, and is thus only for rules that do not use them. The summary keeps the code of the
-// package until Examine returns.
+// package until Examine or ForgetCode returns.
 func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finish func(p *Program)) {
 	doubts := s.doubts
 	if s.doubts = nil; doubts == nil {
@@ -488,6 +488,9 @@ func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finis
 		}
 	}
 }
+
+// ForgetCode frees the code of the package, if the summary does not need a call of Examine.
+func (s *Summary) ForgetCode() { s.doubts = nil }
 
 // askedAccess identifies the function and doubt of an access that Program.ask needs.
 type askedAccess struct {

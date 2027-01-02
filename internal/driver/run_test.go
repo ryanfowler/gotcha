@@ -10,10 +10,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -395,6 +397,48 @@ func TestRunReleasesFiles(t *testing.T) {
 	}
 	if broken == nil || !strings.Contains(broken.Error(), "broken.go:5:13: ") {
 		t.Errorf("the error has no position: %v", broken)
+	}
+}
+
+// TestRunReleasesPackages checks that the run frees the code and the types of each package after the analysis, although it keeps the results. A
+// large program does not fit in memory otherwise.
+func TestRunReleasesPackages(t *testing.T) {
+	testModule(t, map[string]string{
+		"dep/dep.go": racyDep,
+		"app/app.go": depUser,
+		// gotcha needs a first SSA form to find that stop ends the run.
+		"stop/stop.go": "package stop\n\nimport \"os\"\n\nvar exit = os.Exit\n\nfunc stop() { exit(1) }\n\n" +
+			"func Get(m map[int]int) int {\n\tif m == nil {\n\t\tstop()\n\t}\n\treturn m[0]\n}\n",
+	})
+	for _, selected := range []string{suite.AllRules, report.ModuleLeaks} {
+		s := testSuite(t, selected)
+		var analyzed, alive atomic.Int32
+		watch := &analysis.Analyzer{Name: "watch", Doc: "counts the packages in memory", Run: func(pass *analysis.Pass) (any, error) {
+			analyzed.Add(1)
+			alive.Add(1)
+			runtime.AddCleanup(pass.Pkg, func(int) { alive.Add(-1) }, 0)
+			return nil, nil
+		}}
+		s.Analyzers = append(s.Analyzers, watch)
+		l, err := load(t.Context(), "", []string{"./..."}, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &run{suite: s, workers: 4, filters: factFilters(s.Analyzers, s.DepAnalyzers), fset: token.NewFileSet()}
+		roots, all := newGraph(l.good)
+		if err := r.processAll(t.Context(), selectWork(all, nil), noProgress{}); err != nil {
+			t.Fatal(err)
+		}
+		for range 100 {
+			if runtime.GC(); alive.Load() == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond) // the cleanups run at the same time as the test
+		}
+		if analyzed.Load() != 3 || alive.Load() != 0 {
+			t.Errorf("%s: %d of %d packages are still in memory, want 0 of 3", selected, alive.Load(), analyzed.Load())
+		}
+		runtime.KeepAlive(roots)
 	}
 }
 
