@@ -135,10 +135,8 @@ func (p *Program) ask(a askedAccess) {
 			continue
 		}
 		p.questions.leading[fn] = true
-		for _, e := range p.entries {
-			if e.Func == fn {
-				p.questions.asked[e.Doubt] = true
-			}
+		for _, e := range p.runners().entries[fn] {
+			p.questions.asked[e.Doubt] = true
 		}
 		for _, c := range p.callsTo(fn) {
 			if len(p.sharedBy(c.Caller)) > 0 {

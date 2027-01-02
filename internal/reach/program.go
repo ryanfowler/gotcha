@@ -636,11 +636,11 @@ func (p *Program) findRequests() {
 // findServing finds the functions that work on one request. A function that has a
 // parameter for a request does, and also a function that only such functions call.
 func (p *Program) findServing(summaries []*Summary) {
-	callers := make(map[string][]string)
-	for fn, calls := range p.calls {
+	others := make(map[string]int) // the number of calls of each function for which work did not show that they serve a request
+	for _, calls := range p.calls {
 		for _, c := range calls {
 			callee, _ := p.target(c)
-			callers[callee] = append(callers[callee], fn)
+			others[callee]++
 		}
 	}
 	var work []string
@@ -662,8 +662,9 @@ func (p *Program) findServing(summaries []*Summary) {
 		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
+			others[callee]--
 			// Code that is not known can call a function that is also a value.
-			if !p.values[callee] && !slices.ContainsFunc(callers[callee], func(fn string) bool { return !p.serving[fn] }) {
+			if others[callee] == 0 && !p.values[callee] {
 				visit(callee)
 			}
 		}

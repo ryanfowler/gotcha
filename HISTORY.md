@@ -4372,3 +4372,7 @@ different object, path, or package.
   questions of each round are identical for it, and for `consul`, `moby` and `syncthing`.
 - Two arrivals at a place cannot be equal in all properties of `object`, because the bindings of a function are different. Thus the code that selected
   one of two such arrivals had no effect.
+- Some searches read all the callers of a function for each caller, or all the entries of the program for each function: `findServing`, `waysTo` and
+  `ask`. Their time was quadratic for a helper method that thousands of handlers call. Now they use counters and an index. For such a program with
+  2000 handlers, one pass needed 1.5 s and needs 0.14 s. With 8000 handlers it needs 0.9 s. The searches for support, for locks around the start of a
+  goroutine (`unlocked`) and for the change of a goroutine in `meet` stayed below 1 s in programs with thousands of runs, so they did not change.

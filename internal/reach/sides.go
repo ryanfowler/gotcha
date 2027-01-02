@@ -247,8 +247,8 @@ func (p *Program) waysTo(start startKey) waysOfStart {
 		return known
 	}
 	var entries []entry
-	for _, e := range p.entries {
-		if e.Func == p.syms.str(start.handler) && e.Loop == (start.loop != loop{}) && (!e.Loop || e.In == p.syms.str(start.loop.in)) {
+	for _, e := range p.runners().entries[p.syms.str(start.handler)] {
+		if e.Loop == (start.loop != loop{}) && (!e.Loop || e.In == p.syms.str(start.loop.in)) {
 			entries = append(entries, e)
 		}
 	}
