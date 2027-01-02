@@ -314,10 +314,18 @@ func (s *Suite) HideUnproven(findings []report.Finding) {
 	}
 }
 
-// Undecided returns the doubts that can change one of the findings settled, the result of Finish for the other arguments, and that no code
-// decided yet. Examine decides them in a new analysis of the packages for which reach.Summary.IsAsked is true.
-func (s *Suite) Undecided(settled []report.Finding, findings []claim.Finding, summaries []*reach.Summary, complete bool) map[string]bool {
-	return reach.Undecided(summaries, settled, s.joins(complete), func(p *reach.Program) { s.finish(findings, p) })
+// FinishAndAsk returns the findings of the whole program and, when ask is true,
+// the open doubts that can change one of them; see reach.Program.Undecided.
+func (s *Suite) FinishAndAsk(findings []claim.Finding, summaries []*reach.Summary, complete, ask bool) ([]report.Finding, map[string]bool) {
+	p := s.joins(complete)(summaries)
+	if ask {
+		p.RecordDoubts()
+	}
+	settled := s.finish(findings, p)
+	if !ask {
+		return settled, nil
+	}
+	return settled, p.Undecided(summaries, settled)
 }
 
 func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {

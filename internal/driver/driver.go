@@ -165,10 +165,7 @@ func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled 
 		complete := hasAll && res.packages == len(r.roots)
 		var asked map[string]bool
 		err := guard(func() error {
-			settled = s.Finish(res.findings, res.summaries, complete)
-			if round < maxRounds {
-				asked = s.Undecided(settled, res.findings, res.summaries, complete)
-			}
+			settled, asked = s.FinishAndAsk(res.findings, res.summaries, complete, round < maxRounds)
 			return nil
 		})
 		if err != nil {

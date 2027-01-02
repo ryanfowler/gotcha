@@ -117,9 +117,8 @@ func (p *Program) doubts(m meeting, use, change claim.Access) []string {
 			out = append(out, text)
 		}
 	}
-	if q := p.questions; q != nil && (q.about == nil || slices.ContainsFunc(out, func(text string) bool { return q.about[text] })) {
-		p.ask(use)
-		p.ask(change)
+	if p.questions != nil {
+		p.questions.record(out, use, change)
 	}
 	return out
 }
@@ -138,9 +137,9 @@ func (p *Program) testsOf(from origin, access claim.Access) engine.FieldTests {
 
 // ask notes the assumption about the access, and those about all the calls that lead to its function; see questions. The program keeps
 // only one run for each object of a function, but a different run possibly needs no assumption.
-func (p *Program) ask(access claim.Access) {
-	p.questions.asked[access.Doubt] = true
-	work := []string{access.Func}
+func (p *Program) ask(a askedAccess) {
+	p.questions.asked[a.doubt] = true
+	work := []string{a.fn}
 	for i := 0; i < len(work); i++ {
 		fn := work[i]
 		if p.questions.leading[fn] {
