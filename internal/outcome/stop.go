@@ -428,12 +428,80 @@ func (r *Results) StopsAfter(start, end *ssa.BasicBlock) func(ssa.Instruction) b
 // bool that the code calculates from one, as in is.True(err == nil). stop is the fact about the function, or nil.
 func (r *Results) judgesFailure(call ssa.CallInstruction, stop *facts.MayStop) bool {
 	common := call.Common()
-	if stop != nil {
-		return slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool {
-			return c.Param < len(common.Args) && tellsFailure(common.Args[c.Param]) && !r.prog.ChecksArg(call, c.Param)
-		})
+	if common.IsInvoke() && isError(common.Value.Type()) {
+		return !isExamined(common.Value) // err.Error() panics if there is no failure
 	}
-	return common.IsInvoke() && slices.ContainsFunc(common.Args, tellsFailure) && r.methodJudges(common)
+	for i, arg := range common.Args {
+		if tellsFailure(arg) && r.judgesArg(call, stop, i) && !r.prog.ChecksArg(call, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// judgesArg reports whether the function that call runs possibly stops because of its argument i.
+func (r *Results) judgesArg(call ssa.CallInstruction, stop *facts.MayStop, i int) bool {
+	common := call.Common()
+	switch callee := common.StaticCallee(); {
+	case stop != nil:
+		return len(stop.Only) == 0 || slices.ContainsFunc(stop.Only, func(c facts.StopCondition) bool { return c.Param == i })
+	case common.IsInvoke():
+		return r.methodJudges(common)
+	case callee != nil:
+		return slices.Contains(r.judgedBy(callee), i)
+	}
+	return false
+}
+
+// examineJudges finds the functions that give a parameter to a method of an interface that possibly stops because of it:
+//
+//	func checkErr(a asserter, err error) { a.NoErr(err) }
+func (r *Results) examineJudges() {
+	r.judged = make(map[*ssa.Function][]int)
+	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
+		old := len(r.judged[fn])
+		for i, p := range fn.Params {
+			if canTellFailure(p.Type()) && !slices.Contains(r.judged[fn], i) && engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+				call, ok := instr.(*ssa.Call)
+				return ok && r.mayStop(call) == nil && r.judgesValue(call, p)
+			}) {
+				r.judged[fn] = append(r.judged[fn], i)
+			}
+		}
+		return len(r.judged[fn]) > old
+	})
+}
+
+// judgesValue reports whether the function that call runs possibly stops because of an argument that the code calculates from p.
+func (r *Results) judgesValue(call *ssa.Call, p *ssa.Parameter) bool {
+	for i, arg := range call.Call.Args {
+		if canTellFailure(arg.Type()) && comesFrom(arg, func(v ssa.Value) bool { return v == p }) && r.judgesArg(call, nil, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// judgedBy returns the parameters of fn that examineJudges found.
+func (r *Results) judgedBy(fn *ssa.Function) []int {
+	fn = engine.Declared(fn)
+	obj, ok := fn.Object().(*types.Func)
+	if !ok || obj.Pkg() == r.pass.Pkg {
+		return r.judged[fn]
+	}
+	var fact facts.JudgesParams
+	r.pass.ImportObjectFact(obj.Origin(), &fact)
+	return fact.List
+}
+
+// canTellFailure reports whether a value of type t can be an error, or tell if there is one.
+func canTellFailure(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	if ok {
+		return basic.Info()&types.IsBoolean != 0
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	return isError(t) || ok && iface.Empty()
 }
 
 // tellsFailure reports whether the argument v is an error, or a bool that the code calculates from one. The parameter can have the type any.
@@ -444,28 +512,33 @@ func tellsFailure(v ssa.Value) bool {
 	case *ssa.MakeInterface:
 		v = x.X
 	}
-	if basic, ok := v.Type().Underlying().(*types.Basic); !isError(v.Type()) && !(ok && basic.Info()&types.IsBoolean != 0) {
+	if !canTellFailure(v.Type()) {
 		return false // such as a text for a message
 	}
+	return comesFrom(v, func(v ssa.Value) bool { return isError(v.Type()) })
+}
+
+// comesFrom reports whether the code calculates v from a value for which isSource is true.
+func comesFrom(v ssa.Value, isSource func(ssa.Value) bool) bool {
 	seen := make(map[ssa.Value]bool)
-	var usesError func(v ssa.Value) bool
-	usesError = func(v ssa.Value) bool {
+	var uses func(v ssa.Value) bool
+	uses = func(v ssa.Value) bool {
 		if _, ok := v.(*ssa.Const); ok || seen[v] {
 			return false
 		}
 		seen[v] = true
-		if isError(v.Type()) {
+		if isSource(v) {
 			return true
 		}
 		switch x := v.(type) {
 		case *ssa.Phi:
-			return slices.ContainsFunc(x.Edges, usesError) || slices.ContainsFunc(selectors(x), usesError)
+			return slices.ContainsFunc(x.Edges, uses) || slices.ContainsFunc(selectors(x), uses)
 		case *ssa.BinOp, *ssa.UnOp, *ssa.Call, *ssa.Extract, *ssa.TypeAssert, *ssa.ChangeInterface, *ssa.MakeInterface:
-			return slices.ContainsFunc(x.(ssa.Instruction).Operands(nil), func(op *ssa.Value) bool { return usesError(*op) })
+			return slices.ContainsFunc(x.(ssa.Instruction).Operands(nil), func(op *ssa.Value) bool { return uses(*op) })
 		}
 		return false
 	}
-	return usesError(v)
+	return uses(v)
 }
 
 // selectors returns the conditions between the block that dominates x and the block of x. They select the edge of x, as in a && b.

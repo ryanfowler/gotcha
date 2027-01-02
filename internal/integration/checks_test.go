@@ -240,6 +240,14 @@ func TestPossibleCheck(t *testing.T) {
 	t.Parallel()
 	const isLibrary = `package is
 
+import "reflect"
+
+func Equal(t T, want, got any) {
+	if !reflect.DeepEqual(want, got) {
+		t.FailNow()
+	}
+}
+
 type T interface {
 	Fail()
 	FailNow()
@@ -278,6 +286,8 @@ func (is *I) True(ok bool) {
 		extended  = "type extended interface {\n\tasserter\n\tExtra()\n}\n\nfunc (safe) Extra() {}\n"
 		withCheck = "func check(t *testing.T, err error) { if err != nil { t.Fatal(err) } }\n"
 	)
+	const helper = "func checkErr(a asserter, err error) { a.NoError(err) }\n"
+	const otherImport = "\n\t\"example.com/demo/other\""
 	const isNil = "func isNil(v any) bool { return v == nil }\n"
 	leakIn := func(name, check string) string {
 		return "func " + name + "(t *testing.T, a asserter, e extended, name string) {\n\tr, err := http.Get(name)\n\t" + check + "\n\t_, _ = r, err\n}\n"
@@ -296,7 +306,7 @@ func (is *I) True(ok bool) {
 		{"method that returns", safe, "a.IsTrue(err != nil)", "a.NoError(err)", true, ""},
 		{"no failure as argument", "", "a.IsTrue(name == x)", "a.IsTrue(name == x)", true, ""},
 		{"no error", "", "a.NoError(nil)", "a.NoError(nil)", true, ""},
-		{"message about the error", "", "j.Log(err.Error())", "j.Log(err.Error())", true, ""},
+		{"message about the error", "func text(err error) string { return fmt.Sprint(err) }\n", "j.Log(text(err))", "j.Log(text(err))", true, ""},
 		{"checked argument", withCheck, "check(t, err)", "", true, ""},
 
 		{"not", "", "a.IsTrue(!(err != nil))", "", false, ""},
@@ -317,13 +327,26 @@ func (is *I) True(ok bool) {
 		{"method with a result that ends the test", "type checker struct {\n\tjudge\n\tt *testing.T\n}\n\nfunc (c checker) Check(err error) bool { if err != nil { c.t.FailNow() }; return true }\n",
 			"j.Check(err)", "j.Check(err)", false, ""},
 		{"method of an embedded interface", "type wrapper struct{ asserter }\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, ""},
-		{"type with a different name", safe + "var _ other.Alias\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, "\n\t\"example.com/demo/other\""},
+		{"comparison with an error", "", "is.Equal(t, io.EOF, err)", "is.Equal(t, nil, err)", false, ""},
+		{"comparison without an error", "", "is.Equal(t, name, x)", "", true, ""},
+		{"text of the error", "", "is.Equal(t, name, err.Error())", "", false, ""},
+		{"text of an examined error", "", "if err != nil { fmt.Println(err.Error()) }", "if err != nil { fmt.Println(err.Error()) }", true, ""},
+
+		{"helper that calls a method", helper, "checkErr(a, err)", "checkErr(a, err)", false, ""},
+		{"helper that gives a condition", "func check(a asserter, err error) { a.IsTrue(err != nil) }\n", "check(a, err)", "check(a, err)", false, ""},
+		{"helper of a helper", "func fails(a asserter, err error) { check(a, err != nil) }\nfunc check(a asserter, ok bool) { a.IsTrue(ok) }\n", "fails(a, err)", "fails(a, err)", false, ""},
+		{"helper with a parameter of type any", "func check(j judge, v any) { j.IsNil(v) }\n", "check(j, err)", "check(j, err)", false, ""},
+		{"helper with a different condition", "func check(t *testing.T, err error, ends bool) { if ends { t.FailNow() }; fmt.Println(err) }\n", "check(t, err, ok)", "", true, ""},
+		{"helper of a different package", "", "other.Check(a, err)", "other.Check(a, err)", false, otherImport},
+		{"helper with a method that returns", safe + helper, "checkErr(a, err)", "checkErr(a, err)", true, ""},
+		{"helper that does not give the error", "func note(a asserter, err error) { fmt.Println(err); a.IsTrue(true) }\n", "note(a, err)", "note(a, err)", true, ""},
+		{"type with a different name", safe + "var _ other.Alias\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, otherImport},
 	}
 	files := map[string]string{
 		"go.mod":         "module example.com/demo\n\ngo 1.24\n",
 		"is/is.go":       isLibrary,
 		"fatal/fatal.go": "package fatal\n\nimport \"testing\"\n\n" + strings.ReplaceAll(fatal, "fatal", "Fatal"),
-		"other/other.go": "package other\n\nimport \"example.com/demo/fatal\"\n\ntype Alias = fatal.Fatal\n",
+		"other/other.go": "package other\n\nimport \"example.com/demo/fatal\"\n\ntype Alias = fatal.Fatal\n\nfunc Check(a interface{ NoError(error) }, err error) { a.NoError(err) }\n",
 	}
 	// The same method of two interfaces, in both orders: only the types that have the larger interface always return.
 	for name, functions := range map[string]string{

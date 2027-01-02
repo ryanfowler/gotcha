@@ -3521,10 +3521,16 @@ For a method, this needs a visible type whose method possibly stops. A type is v
 visible type, only a method without a result loses the proof: a method with a result usually returns. This lowers also some real findings, such as a second lock after
 `a.NoErr(err)`. But it lowers none of the 61 proven findings of eight projects with their tests, and there no search met an interface method like this.
 
+An error counts in each form in which a function can get it. Before, two forms had a wrong proof after `_, err := http.Get(url)`: `require.Equal(t, want, err)`,
+where the parameter has the type `any`, and `require.Equal(t, "text", err.Error())`. The second one panics if there is no error, so the code after it does not run.
+An error that the function compares does not count here, because the way then has the condition.
+
+A helper can also give the error to a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`. The fact `facts.JudgesParams`
+tells this for each such parameter, also through several helpers and packages.
+
 Known gaps:
 
 - a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
-- a helper that only calls a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`; this needs a new fact about each function
 - a helper in a variable that the code changes, or in a field
 - a type that ends the run, in a package that the package does not import directly
 

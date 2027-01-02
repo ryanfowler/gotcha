@@ -452,6 +452,12 @@ type MayStop struct {
 
 func (*MayStop) AFact() {}
 
+// JudgesParams is the fact that a function gives parameters to a method of an interface that possibly does not return because of them. The
+// code does not show which function this is.
+type JudgesParams struct{ List []int }
+
+func (*JudgesParams) AFact() {}
+
 // StopCondition compares a parameter of a function with a constant: a number, or a bool with the value 0 or 1.
 type StopCondition struct {
 	Param int // the receiver is the first one

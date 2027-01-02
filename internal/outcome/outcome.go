@@ -25,7 +25,7 @@ var Analyzer = &analysis.Analyzer{
 	Requires: []*analysis.Analyzer{engine.Analyzer},
 	FactTypes: []analysis.Fact{
 		new(facts.CanFail), new(facts.AlwaysFails), new(facts.SeldomSucceeds), new(facts.HoldsObject),
-		new(facts.ForwardsResponse), new(facts.MayStop), new(facts.NeverFails), new(facts.GivesNeverFailing),
+		new(facts.ForwardsResponse), new(facts.MayStop), new(facts.JudgesParams), new(facts.NeverFails), new(facts.GivesNeverFailing),
 	},
 	ResultType: reflect.TypeFor[*Results](),
 	Run: func(pass *analysis.Pass) (any, error) {
@@ -33,9 +33,15 @@ var Analyzer = &analysis.Analyzer{
 		r.never.examine(pass, r.prog.Funcs)
 		r.failures.examine(r)
 		r.examineStops()
+		r.examineJudges()
 		for fn, stop := range r.stops {
 			if obj, ok := fn.Object().(*types.Func); ok && fn.Synthetic == "" && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(obj, stop)
+			}
+		}
+		for fn, params := range r.judged {
+			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+				pass.ExportObjectFact(obj, &facts.JudgesParams{List: params})
 			}
 		}
 		r.failures.export(pass)
@@ -54,6 +60,7 @@ type Results struct {
 	failures    failures // complete after the run of the analyzer
 	never       neverFailing
 	stops       map[*ssa.Function]*facts.MayStop
+	judged      map[*ssa.Function][]int // see examineJudges
 
 	shapes   sync.Map                         // *ssa.Function to *shape
 	branches sync.Map                         // *ssa.If to *branchInfo
