@@ -448,29 +448,85 @@ func (s *Summary) Examine(findings []claim.Finding, asked map[string]bool, finis
 	}
 	for range maxRounds {
 		p := JoinPartial([]*Summary{s})
-		p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
-		if finish(p); !doubts.decideDoubts(p.questions.asked) {
+		p.questions = &questions{all: make(map[askedAccess]bool)}
+		finish(p)
+		if !doubts.decideDoubts(p.askRecorded(nil)) {
 			return
 		}
 	}
 }
 
-// questions collects the doubts on the runs of possible findings; see Program.ask.
-type questions struct {
-	about   map[string]bool // only the runs with one of these doubts count, or nil for all runs
-	asked   map[string]bool
-	leading map[string]bool // the functions whose runs asked has
+// askedAccess identifies the function and doubt of an access that Program.ask needs.
+type askedAccess struct {
+	fn, doubt string
 }
 
-// Undecided returns the doubts that no code decided yet, and that can change one of the findings of the program that join makes from the
-// summaries. finish must look for these findings again. The packages of the doubts then need a new analysis with them; see Examine.
-func Undecided(summaries []*Summary, findings []report.Finding, join func([]*Summary) *Program, finish func(p *Program)) map[string]bool {
+// questions collects the doubts on the runs of possible findings; see Program.ask.
+type questions struct {
+	asked   map[string]bool
+	leading map[string]bool // the functions whose runs asked has
+	// One of all (for Examine) or byDoubt (for Undecided) is non-nil while
+	// recording calls to Program.doubts; each distinct (access, doubt) is kept once.
+	all     map[askedAccess]bool
+	byDoubt map[string]map[askedAccess]bool
+}
+
+func (q *questions) record(out []string, use, change claim.Access) {
+	u, ch := askedAccess{use.Func, use.Doubt}, askedAccess{change.Func, change.Doubt}
+	if q.all != nil {
+		q.all[u] = true
+		q.all[ch] = true
+		return
+	}
+	for _, text := range out {
+		set := q.byDoubt[text]
+		if set == nil {
+			set = make(map[askedAccess]bool)
+			q.byDoubt[text] = set
+		}
+		set[u] = true
+		set[ch] = true
+	}
+}
+
+// RecordDoubts records the doubts seen during Finish so Undecided can reuse this Program.
+func (p *Program) RecordDoubts() {
+	p.questions = &questions{byDoubt: make(map[string]map[askedAccess]bool)}
+}
+
+// askRecorded calls p.ask for each recorded access matching about (or all
+// recorded accesses when about is nil) and returns the collected doubts.
+func (p *Program) askRecorded(about map[string]bool) map[string]bool {
+	q := p.questions
+	p.questions = &questions{asked: make(map[string]bool), leading: make(map[string]bool)}
+	if about == nil {
+		for a := range q.all {
+			p.ask(a)
+		}
+		return p.questions.asked
+	}
+	for text := range about {
+		for a := range q.byDoubt[text] {
+			p.ask(a)
+		}
+	}
+	return p.questions.asked
+}
+
+// Undecided returns the doubts that no code decided yet, and that can change one of the
+// findings of this Program. RecordDoubts must have been called before the finish pass.
+func (p *Program) Undecided(summaries []*Summary, findings []report.Finding) map[string]bool {
 	all, open := make(map[string]bool), make(map[string]bool)
 	for _, s := range summaries {
 		s.eachDoubt(func(doubt string, isOpen bool) {
 			all[doubt] = true
-			open[doubt] = open[doubt] || isOpen
+			if isOpen {
+				open[doubt] = true
+			}
 		})
+	}
+	if len(open) == 0 || p.questions == nil {
+		return nil
 	}
 	about := make(map[string]bool)
 	for _, f := range findings {
@@ -485,11 +541,9 @@ func Undecided(summaries []*Summary, findings []report.Finding, join func([]*Sum
 	if len(about) == 0 {
 		return nil
 	}
-	p := join(summaries)
-	p.questions = &questions{about: about, asked: make(map[string]bool), leading: make(map[string]bool)}
-	finish(p)
-	maps.DeleteFunc(p.questions.asked, func(doubt string, _ bool) bool { return !open[doubt] })
-	return p.questions.asked
+	asked := p.askRecorded(about)
+	maps.DeleteFunc(asked, func(doubt string, _ bool) bool { return !open[doubt] })
+	return asked
 }
 
 // IsAsked reports whether the summary has one of the doubts in asked, and no code decided it yet.
