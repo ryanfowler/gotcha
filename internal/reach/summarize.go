@@ -161,9 +161,12 @@ type summarizer struct {
 	leaves   map[*ssa.Function]bool             // the functions with a call for which call.Leaves is true
 	noted    []noted                            // see note
 	branches map[*ssa.Function]map[*ssa.If]bool // the if statements that sidesOf names
-	signals  *engine.Signals
-	names    names
-	inTurn   bool // see engine.Serving
+	signals      *engine.Signals
+	orderedFn    *ssa.Function
+	orderedLocks []*ssa.Call
+	orderedSigs  []instrSignals
+	names        names
+	inTurn       bool // see engine.Serving
 }
 
 // note returns the number of instr for call.at and entry.at.

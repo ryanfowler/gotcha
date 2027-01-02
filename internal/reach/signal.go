@@ -18,6 +18,33 @@ import (
 // The names of two channels can be equal although the channels are different, and a goroutine can use data after its signal. So the answer
 // is never that there surely is an order.
 
+type instrSignals struct {
+	instr ssa.Instruction
+	sigs  []engine.Signal
+}
+
+func (s *summarizer) scanOrdered(fn *ssa.Function) {
+	if s.orderedFn == fn {
+		return
+	}
+	s.orderedFn = fn
+	s.orderedLocks = s.orderedLocks[:0]
+	s.orderedSigs = s.orderedSigs[:0]
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && s.signals.LocksElse(call) {
+				s.orderedLocks = append(s.orderedLocks, call)
+			}
+			if _, starts := instr.(*ssa.Go); starts {
+				continue // the waits of another goroutine
+			}
+			if sigs := s.signals.At(instr); len(sigs) > 0 {
+				s.orderedSigs = append(s.orderedSigs, instrSignals{instr, sigs})
+			}
+		}
+	}
+}
+
 // ordered reports whether two runs of fn possibly start their goroutines with the instruction at so that they never run at the same time.
 // held has the locks of fn at this instruction. There are three forms:
 //
@@ -29,31 +56,31 @@ func (s *summarizer) ordered(fn *ssa.Function, at ssa.CallInstruction, held lock
 	if len(gives) == 0 {
 		return false
 	}
+	s.scanOrdered(fn)
 	mayHold := held.MayHold()
-	frees := func(instr ssa.Instruction) bool { return freesAll(instr, held) }
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && s.signals.LocksElse(call) && engine.MayPrecede(call, at, nil) {
+	if !mayHold {
+		for _, call := range s.orderedLocks {
+			if engine.MayPrecede(call, at, nil) {
 				mayHold = true
+				break
 			}
 		}
 	}
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if _, starts := instr.(*ssa.Go); starts || instr == at {
-				continue // the waits of another goroutine
+	frees := func(instr ssa.Instruction) bool { return freesAll(instr, held) }
+	for _, e := range s.orderedSigs {
+		if e.instr == at {
+			continue
+		}
+		_, deferred := e.instr.(*ssa.Defer)
+		for _, w := range e.sigs {
+			if !w.WaitsFor(gives) {
+				continue
 			}
-			_, deferred := instr.(*ssa.Defer)
-			for _, w := range s.signals.At(instr) {
-				if !w.WaitsFor(gives) {
-					continue
-				}
-				if !w.Made() && !deferred && engine.MayPrecede(instr, at, nil) && (!w.TakesLock() || handsOver(instr, at)) {
-					return true
-				}
-				if mayHold && (deferred || engine.Reaches(at, instr, frees, nil)) {
-					return true
-				}
+			if !w.Made() && !deferred && engine.MayPrecede(e.instr, at, nil) && (!w.TakesLock() || handsOver(e.instr, at)) {
+				return true
+			}
+			if mayHold && (deferred || engine.Reaches(at, e.instr, frees, nil)) {
+				return true
 			}
 		}
 	}
