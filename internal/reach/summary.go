@@ -109,12 +109,9 @@ type Summary struct {
 	// Tested holds the functions that only the code for tests uses as values or calls,
 	// as far as Values does not have them.
 	Tested []string `json:"tested,omitempty"`
-	// LockOrders holds direct lock acquisition order edges (From held while
-	// acquiring To) observed in non-test, non-generated functions of this package.
-	LockOrders []lockEdge `json:"lock_orders,omitempty"`
-	// LockGates holds the shared gate lists referenced by lockEdge.GateSet
-	// (1-based) so that serialization writes each acquisition's gates once.
-	LockGates [][]lockGate `json:"lock_gates,omitempty"`
+	// LockOrders holds the acquisitions in non-test, non-generated functions of
+	// this package that hold other locks.
+	LockOrders []lockOrder `json:"lock_orders,omitempty"`
 	// LockAcqs holds canonical locks acquired in non-test, non-generated
 	// functions of this package, used to compose transitive cross-package
 	// lock-order edges.
@@ -142,28 +139,49 @@ type lockAcq struct {
 	Tests engine.FieldTests `json:"ts,omitempty"` // the acquisition needs these results
 }
 
-// lockEdge records one site where a function acquires To while holding From.
+// lockOrder is an acquisition of a function that holds other locks. It gives one lockEdge for each lock of Held. A function with many
+// nested locks has very many edges, so the summary has only the acquisitions.
+type lockOrder struct {
+	Acq  lockAcq    `json:"a"`
+	Held []lockGate `json:"h"` // the locks that the function itself took; Acq.Gates can have more
+}
+
+// lockEdge is one site where a function acquires To while it holds From.
 type lockEdge struct {
-	From     string `json:"from"`
-	To       string `json:"to"`
-	FromName string `json:"fn_from"`
-	ToName   string `json:"fn_to"`
-	FromExcl bool   `json:"fx,omitempty"`
-	ToExcl   bool   `json:"tx,omitempty"`
-	Func     string `json:"f"`
-	Symbol   string `json:"s"`
-	File     string `json:"file"`
-	Line     int    `json:"l"`
-	Column   int    `json:"c"`
+	From, To         string
+	FromName, ToName string
+	FromExcl, ToExcl bool
+	Func, Symbol     string
+	File             string
+	Line, Column     int
 	// Gates are the other locks that the function holds at the site. They can contain From, but not To: the edges of one site share them.
-	// In a Summary, GateSet (1-based index into Summary.LockGates) may store them instead so caching writes each site's gates once.
-	Gates   []lockGate `json:"g,omitempty"`
-	GateSet int        `json:"gs,omitempty"`
+	Gates []lockGate
 	// Held and Taken are the locks From and To in the frame of Func, or nil.
-	Held  *claim.Object     `json:"h,omitempty"`
-	Taken *claim.Object     `json:"t,omitempty"`
-	After engine.Wait       `json:"r,omitempty"`  // see claim.Access
-	Tests engine.FieldTests `json:"ts,omitempty"` // see lockAcq
+	Held, Taken *claim.Object
+	After       engine.Wait       // see claim.Access
+	Tests       engine.FieldTests // see lockAcq
+}
+
+// edge returns the edge from held, a lock that the function holds at the acquisition a.
+func (a lockAcq) edge(held lockGate) lockEdge {
+	return lockEdge{
+		From:     held.ID,
+		To:       a.Lock,
+		FromName: held.Name,
+		ToName:   a.Name,
+		FromExcl: held.Excl,
+		ToExcl:   a.Excl,
+		Func:     a.Func,
+		Symbol:   a.Symbol,
+		File:     a.File,
+		Line:     a.Line,
+		Column:   a.Column,
+		Gates:    a.Gates,
+		Held:     held.At,
+		Taken:    a.At,
+		After:    a.After,
+		Tests:    a.Tests,
+	}
 }
 
 // lockGate is an additional lock held at a lock acquisition or call site.
@@ -434,8 +452,8 @@ func (s *Summary) Ignore(covered func(file string, line int, rule string) bool) 
 			}
 		}
 	}
-	s.LockOrders = slices.DeleteFunc(s.LockOrders, func(e lockEdge) bool {
-		return covered(e.File, e.Line, report.RuleLockOrder)
+	s.LockOrders = slices.DeleteFunc(s.LockOrders, func(o lockOrder) bool {
+		return covered(o.Acq.File, o.Acq.Line, report.RuleLockOrder)
 	})
 	s.LockAcqs = slices.DeleteFunc(s.LockAcqs, func(a lockAcq) bool {
 		return covered(a.File, a.Line, report.RuleLockOrder)
@@ -610,8 +628,8 @@ func (s *Summary) relevant(findings []claim.Finding) map[string]bool {
 			}
 		}
 	}
-	for _, e := range s.LockOrders {
-		add(e.Func)
+	for _, o := range s.LockOrders {
+		add(o.Acq.Func)
 	}
 	for _, a := range s.LockAcqs {
 		add(a.Func)

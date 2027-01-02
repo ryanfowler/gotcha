@@ -109,26 +109,10 @@ func (p *Program) transitiveLockEdges() []packageLockEdge {
 					if h.ID == acq.Lock {
 						continue
 					}
-					gates := mergeGates(acq.Gates, c.Held, h.ID, acq.Lock)
+					edge := acq.edge(h)
+					edge.Func, edge.Gates = caller, mergeGates(acq.Gates, c.Held, h.ID, acq.Lock)
 					out = append(out, packageLockEdge{
-						lockEdge: lockEdge{
-							From:     h.ID,
-							To:       acq.Lock,
-							FromName: h.Name,
-							ToName:   acq.Name,
-							FromExcl: h.Excl,
-							ToExcl:   acq.Excl,
-							Func:     caller,
-							Symbol:   acq.Symbol,
-							File:     acq.File,
-							Line:     acq.Line,
-							Column:   acq.Column,
-							Gates:    gates,
-							Held:     h.At,
-							Taken:    acq.At,
-							After:    acq.After,
-							Tests:    acq.Tests,
-						},
+						lockEdge: edge,
 						pkg:      acq.pkg,
 						crossPkg: true,
 						assumed:  acq.assumed || p.assumes(c),

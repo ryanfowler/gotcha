@@ -351,14 +351,12 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 				merged.Consequence = report.Worse(merged.Consequence, d.Consequence)
 			}
 		}
-		for _, e := range s.LockOrders {
-			if e.GateSet > 0 && e.GateSet <= len(s.LockGates) {
-				e.Gates = s.LockGates[e.GateSet-1]
-				e.GateSet = 0
+		for _, o := range s.LockOrders {
+			for _, held := range o.Held {
+				p.lockEdges = append(p.lockEdges, packageLockEdge{lockEdge: o.Acq.edge(held), pkg: s.Package})
 			}
-			p.lockEdges = append(p.lockEdges, packageLockEdge{lockEdge: e, pkg: s.Package})
 			if s.Package != "" {
-				p.funcPkg[e.Func] = s.Package
+				p.funcPkg[o.Acq.Func] = s.Package
 			}
 		}
 		for _, a := range s.LockAcqs {
