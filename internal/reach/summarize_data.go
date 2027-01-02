@@ -613,13 +613,18 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			returns = append(returns, b)
 		}
 	}
-	for _, b := range fn.Blocks {
-		if slices.ContainsFunc(returns, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
-			continue // a call of fn can return without b
-		}
+	always := firstBlocks(fn) // without a return, as in a loop that ends only with the process
+	if len(returns) > 0 {
+		always = slices.DeleteFunc(slices.Clone(fn.Blocks), func(b *ssa.BasicBlock) bool {
+			return slices.ContainsFunc(returns, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) })
+		})
+	}
+	for _, b := range always {
 		for _, instr := range b.Instrs {
 			call, ok := instr.(ssa.CallInstruction)
-			if _, async := instr.(*ssa.Go); !ok || async {
+			_, async := instr.(*ssa.Go)
+			_, deferred := instr.(*ssa.Defer)
+			if !ok || async || deferred && len(returns) == 0 {
 				continue
 			}
 			common := call.Common()
@@ -643,6 +648,18 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 		}
 	}
 	return closed
+}
+
+// firstBlocks returns the blocks that each call of fn runs before the first branch.
+func firstBlocks(fn *ssa.Function) []*ssa.BasicBlock {
+	var first []*ssa.BasicBlock
+	for next := fn.Blocks; len(next) > 0 && !slices.Contains(first, next[0]); {
+		first = append(first, next[0])
+		if next = next[0].Succs; len(next) > 1 {
+			break
+		}
+	}
+	return first
 }
 
 // variable adds an access to a package variable.

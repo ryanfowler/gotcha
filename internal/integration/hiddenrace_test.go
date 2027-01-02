@@ -168,3 +168,56 @@ func (s *server) start() {
 		}
 	}
 }
+
+// TestCloseBeforeExit tests a write in a function that closes a channel of the same object. Only one call is possible if each call closes it.
+func TestCloseBeforeExit(t *testing.T) {
+	t.Parallel()
+	const code = `package main
+
+import (
+	"net/http"
+	"os"
+)
+
+type server struct {
+	count int
+	done  chan bool
+}
+
+func (s *server) stop() {
+	close(s.done)
+	os.Exit(1)
+}
+
+func (s *server) hit(w http.ResponseWriter, r *http.Request) {
+	BODY
+}
+
+var _ = os.Exit
+
+func main() {
+	s, mux := &server{done: make(chan bool)}, http.NewServeMux()
+	mux.HandleFunc("/", s.hit)
+	http.ListenAndServe(":8080", mux)
+}
+`
+	for name, tc := range map[string]struct{ body, want string }{
+		"exit":          {`for { s.count++; if r.Method == "POST" { close(s.done); os.Exit(1) } }`, report.ConfidenceProven},
+		"panic":         {`for { s.count++; if r.Method == "POST" { close(s.done); panic("end") } }`, report.ConfidenceProven},
+		"helper":        {`for { s.count++; if r.Method == "POST" { s.stop() } }`, report.ConfidenceProven},
+		"deferred":      {`defer close(s.done); for { s.count++; if r.Method == "POST" { os.Exit(1) } }`, report.ConfidenceProven},
+		"returnWithout": {`s.count++; if r.Method == "POST" { close(s.done); return }`, report.ConfidenceProven},
+		"first":         {`close(s.done); for { s.count++; if r.Method == "POST" { os.Exit(1) } }`, ""},
+		"firstReturn":   {`s.count++; close(s.done)`, ""},
+		"deferReturn":   {`defer close(s.done); s.count++`, ""},
+		"eachReturn":    {`for { s.count++; if r.Method == "POST" { close(s.done); return } }`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := confidenceOf(t, report.RuleRequestRace, map[string]string{"main.go": strings.Replace(code, "BODY", tc.body, 1)})
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
