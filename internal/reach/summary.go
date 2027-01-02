@@ -152,7 +152,8 @@ type lockEdge struct {
 	File     string     `json:"file"`
 	Line     int        `json:"l"`
 	Column   int        `json:"c"`
-	Gates    []lockGate `json:"g,omitempty"`
+	// Gates are the other locks that the function holds at the site. They can contain From, but not To: the edges of one site share them.
+	Gates []lockGate `json:"g,omitempty"`
 	// Held and Taken are the locks From and To in the frame of Func, or nil.
 	Held  *claim.Object     `json:"h,omitempty"`
 	Taken *claim.Object     `json:"t,omitempty"`

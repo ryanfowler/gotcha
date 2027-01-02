@@ -463,11 +463,8 @@ func compareLockEdges(a, b packageLockEdge) int {
 // lock appearing as a gate of the other.
 func sharesLockGate(a, b lockEdge) bool {
 	hasGate := func(e lockEdge, id string, otherExcl bool) bool {
-		if id == e.From || id == e.To {
-			return false
-		}
 		for _, g := range e.Gates {
-			if g.ID == id && (g.Excl || otherExcl) {
+			if g.ID == id && id != e.From && (g.Excl || otherExcl) {
 				return true
 			}
 		}
@@ -477,7 +474,7 @@ func sharesLockGate(a, b lockEdge) bool {
 		return true
 	}
 	for _, ga := range a.Gates {
-		if ga.ID != a.From && ga.ID != a.To && hasGate(b, ga.ID, ga.Excl) {
+		if ga.ID != a.From && hasGate(b, ga.ID, ga.Excl) {
 			return true
 		}
 	}
