@@ -577,6 +577,25 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		return nil, "unknown: path-state budget exceeded", token.NoPos
 	}
 
+	// If startBlock unconditionally releases or transfers the resource before
+	// any return, no path starting here can reach a return, so skip outcome.Walk.
+	if a.command == nil {
+		for _, instr := range startBlock.Instrs[startAt:] {
+			if _, ok := instr.(*ssa.Return); ok {
+				break
+			}
+			if call, ok := instr.(*ssa.Call); ok && a.requiresError(call) {
+				return nil, "", token.NoPos
+			}
+			if uses := discharges[instr]; len(uses) > 0 {
+				if slices.ContainsFunc(uses, func(u discharge) bool { return u.always && !u.unknown }) {
+					return nil, "", token.NoPos
+				}
+				break
+			}
+		}
+	}
+
 	// ownership is what the search knows about the resource.
 	type ownership struct {
 		mask uint8 // the scopes whose phi holds the resource

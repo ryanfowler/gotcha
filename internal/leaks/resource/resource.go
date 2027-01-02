@@ -23,6 +23,8 @@ func CheckResources(c *inspect.Checker) {
 		if fn.Name() == "main" && fn.Parent() == nil && fn.Signature.Recv() == nil {
 			continue
 		}
+		var endless []inspect.Edge
+		hasEndless := false
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				call, ok := instr.(*ssa.Call)
@@ -30,14 +32,18 @@ func CheckResources(c *inspect.Checker) {
 					continue
 				}
 				if r := c.ResourceFrom(&call.Call); r != nil {
-					checkResource(c, fn, call, r)
+					if !hasEndless {
+						endless = endlessEdges(c, fn)
+						hasEndless = true
+					}
+					checkResource(c, fn, call, r, endless)
 				}
 			}
 		}
 	}
 }
 
-func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *inspect.Resource) {
+func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *inspect.Resource, endless []inspect.Edge) {
 	source := engine.CalleeOf(&call.Call).Name()
 	a := inspect.Acquired(call)
 	if a.Unused && r == inspect.OpenReader {
@@ -49,7 +55,7 @@ func checkResource(c *inspect.Checker, fn *ssa.Function, call *ssa.Call, r *insp
 		return
 	}
 	a.Nothing = append(a.Nothing, c.NotFoundEdges(call)...)
-	a.Endless = endlessEdges(c, fn)
+	a.Endless = endless
 	c.InspectResource(fn, &a, r)
 	c.InspectContext(&a, r)
 	if r == inspect.OpenReader {
