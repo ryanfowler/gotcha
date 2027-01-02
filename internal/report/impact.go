@@ -22,7 +22,8 @@ const (
 	// finding tell which one.
 	ConfidenceLikely = "likely"
 	// ConfidenceUnsupported: the finding needs evidence from the whole program, and
-	// the program does not give it. The code is often correct.
+	// the program does not give it. The code is often correct. Or the finding is in
+	// a test, where its defect usually has no effect; see RuleInfo.HarmlessInTests.
 	ConfidenceUnsupported = "unsupported"
 )
 

@@ -117,6 +117,9 @@ func explain(args []string, stdout, stderr io.Writer) int {
 		paragraph(fmt.Sprintf("Runs by default with the %s module.", rule.Module))
 		fmt.Fprintf(stdout, "  Turn it off:  gotcha --disable=%s ./...\n", rule.ID)
 	}
+	if rule.HarmlessInTests {
+		paragraph("The findings in _test.go files are hidden also with --include-tests, because they usually have no practical effect there. Naming the rule explicitly, or --confidence=unsupported, shows them.")
+	}
 	fmt.Fprintf(stdout, "\n%s\n", paint.Paint(tty.Bold, "How to ignore one finding:"))
 	paragraph("Add this comment on the reported line or directly above it:")
 	fmt.Fprintf(stdout, "  //gotcha:ignore %s <reason>\n", rule.ID)

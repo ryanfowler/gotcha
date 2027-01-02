@@ -237,6 +237,10 @@ type RuleInfo struct {
 	Severity   string
 	Selection  Selection
 	NeedsReach bool // requires whole-program reach.Analyzer summaries (e.g. Repeats or Settings)
+	// HarmlessInTests is true if a finding in a _test.go file is usually correct, but has no practical effect there, such as a file
+	// that stays open until the test program ends. A run shows such a finding only if the user names the rule. HISTORY.md has the
+	// findings that were read for this decision.
+	HarmlessInTests bool
 	// Summary is the title of the defect. It starts with a capital letter or a digit, and has
 	// no period at the end.
 	Summary string
@@ -331,6 +335,9 @@ const (
 
 // Assumes32Bit is the assumption of a defect that occurs only on a 32-bit platform.
 const Assumes32Bit = "The program runs on a 32-bit platform."
+
+// AssumesEffectInTest is the assumption of a finding that gotcha hides only because of RuleInfo.HarmlessInTests.
+const AssumesEffectInTest = "The defect has a practical effect in this test. Usually, it has none in a test."
 
 // Rules lists every rule that gotcha can report.
 var Rules = slices.Concat(locksRules, racesRules, unsafeRules, leaksRules, securityRules)
