@@ -989,11 +989,12 @@ func (p *Program) Settle(findings []claim.Finding) []report.Finding {
 		return f.Unless != "" && p.settings[f.Unless] || f.OnlyWith != "" && !p.settings[f.OnlyWith] || f.Claim != nil && f.Claim.Private != nil && p.private(f.Claim.Private.Func, f.Claim.Private.Object.Param)
 	})
 	findings = slices.DeleteFunc(findings, func(f claim.Finding) bool { return f.Claim != nil && p.disjoint(f.Claim) })
+	withoutCall := p.methodsWithoutCall(findings)
 	for i := range findings {
 		f := &findings[i]
 		if p.uncalled(f.Func) || len(f.Starters) > 0 && !slices.ContainsFunc(f.Starters, func(fn string) bool { return !p.uncalled(fn) }) {
 			f.LacksSupport("Code calls the function, although gotcha finds no call.")
-		} else if p.lacksCall(f) {
+		} else if f.OwnMethod && withoutCall[declared(f.Func)] {
 			if p.reflectionFinds(f.Func) {
 				f.Assume("Some code calls this method; gotcha found no call.")
 			} else {

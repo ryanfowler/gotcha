@@ -3,6 +3,7 @@ package reach
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -252,19 +253,31 @@ func (p *Program) needsUnread(pkg string) bool {
 	return p.unreadNeeds[pkg]
 }
 
-// lacksCall reports whether the function of f counts as called only because its type becomes an interface value: the function is a method,
-// no code uses a method with its name, and no library declares an interface for it. A call then needs reflection.
-func (p *Program) lacksCall(f *claim.Finding) bool {
-	fn := declared(f.Func) // the code of a function literal needs a call of the method
-	if !f.OwnMethod || !p.complete && p.Unread == nil || p.refs[outside+fn] == nil || p.uncalled(fn) || p.public[fn] {
-		return false
-	}
-	for from, refs := range p.refs {
-		if slices.Contains(refs, anyMethod+fn[strings.LastIndex(fn, ".")+1:]) || from != outside+fn && slices.Contains(refs, fn) {
-			return false
+// methodsWithoutCall returns the declared functions of the findings that count as called only because their type becomes an interface value:
+// the function is a method, no code uses a method with its name, and no library declares an interface for it. A call then needs reflection.
+// A large program has very many names in refs, so one pass over them answers the question for all findings.
+func (p *Program) methodsWithoutCall(findings []claim.Finding) map[string]bool {
+	methods := make(map[string]bool)
+	used := make(map[string]bool) // for each method, and for its name without the type: whether code names it
+	method := func(fn string) string { return anyMethod + fn[strings.LastIndex(fn, ".")+1:] }
+	for _, f := range findings {
+		fn := declared(f.Func) // the code of a function literal needs a call of the method
+		if f.OwnMethod && (p.complete || p.Unread != nil) && p.refs[outside+fn] != nil && !p.uncalled(fn) && !p.public[fn] {
+			methods[fn], used[fn], used[method(fn)] = true, false, false
 		}
 	}
-	return !p.Unread.names(fn)
+	if len(methods) == 0 {
+		return nil
+	}
+	for from, refs := range p.refs {
+		for _, name := range refs {
+			if known, ok := used[name]; ok && !known && from != outside+name {
+				used[name] = true
+			}
+		}
+	}
+	maps.DeleteFunc(methods, func(fn string, _ bool) bool { return used[fn] || used[method(fn)] || p.Unread.names(fn) })
+	return methods
 }
 
 // reflectionFinds reports whether code can find the method fn with reflection. Such code needs a value in an interface without methods, or in
