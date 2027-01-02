@@ -4192,3 +4192,6 @@ different object, path, or package.
   build uses the package, and hid its proven findings. The name of a function or a type has no dot, so the last dot is the correct one.
 - A function that closes a channel of its object can run only one time for this object. But a function without a return had no end that the close must
   come before, so a close in a branch before `os.Exit` was sufficient. For such a function, only a close before the first branch counts now.
+- `lazy-init-race`: a store in one branch counted as a store before each use, if the only use was a call such as `s.start()`. Now each way to a call
+  after the construction needs a store. Two branches that both have a store are sufficient. Accepted limit: a call on a way that never has a store
+  does not count, because it is often `s.Close()` after an error.

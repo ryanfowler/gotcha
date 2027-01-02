@@ -221,3 +221,63 @@ func main() {
 		})
 	}
 }
+
+// TestFieldSetBeforeUse tests which stores give a field a value before the first request.
+func TestFieldSetBeforeUse(t *testing.T) {
+	t.Parallel()
+	const code = `package main
+
+import (
+	"net/http"
+	"os"
+)
+
+type server struct{ cache map[string]string }
+
+func (s *server) hit(w http.ResponseWriter, r *http.Request) {
+	if s.cache == nil {
+		s.cache = make(map[string]string)
+	}
+}
+
+func (s *server) start() {
+	http.HandleFunc("/", s.hit)
+	http.ListenAndServe(":8080", nil)
+}
+
+func (s *server) read() error { return os.Chdir("/") }
+
+func (s *server) close() {}
+
+var preload = os.Getenv("PRELOAD") != ""
+
+func open() *server {
+	BODY
+}
+
+func main() {
+	if s := open(); s != nil {
+		s.start()
+	}
+}
+`
+	const likely = report.ConfidenceLikely
+	for name, tc := range map[string]struct{ body, want string }{
+		"never":     {`s := &server{}; s.start(); return nil`, likely},
+		"condition": {`s := &server{}; if preload { s.cache = make(map[string]string) }; s.start(); return nil`, likely},
+		"returned":  {`s := &server{}; if preload { s.cache = make(map[string]string) }; return s`, likely},
+		"always":    {`s := &server{}; s.cache = make(map[string]string); s.start(); return nil`, ""},
+		"branches":  {`s := &server{}; if preload { s.cache = make(map[string]string) } else { s.cache = map[string]string{"a": "b"} }; s.start(); return nil`, ""},
+		"read":      {`s := &server{}; if err := s.read(); err != nil { return nil }; s.cache = make(map[string]string); return s`, ""},
+		"closed":    {`s := &server{}; if err := s.read(); err != nil { s.close(); return nil }; s.cache = make(map[string]string); return s`, ""},
+		"between":   {`s := &server{}; if preload { s.cache = map[string]string{"a": "b"} }; s.read(); s.cache = make(map[string]string); return s`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := confidenceOf(t, report.RuleLazyInitRace, map[string]string{"main.go": strings.Replace(code, "BODY", tc.body, 1)})
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
