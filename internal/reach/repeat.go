@@ -1,18 +1,20 @@
 package reach
 
+import "slices"
+
 // runsAgain reports whether the program shows that it runs the function fn many times: a call in
 // a loop without a small constant number of iterations, or a server that runs a function for each request, leads to fn.
 //
 // The program is the set of analyzed packages. A call through an interface or a function value
 // shows nothing, because the code that makes it can stand for other functions.
 func (p *Program) runsAgain(fn string) bool {
-	if p.callers == nil {
-		p.callers = p.findCallers()
-	}
 	seen := map[string]bool{fn: true}
 	work := []string{fn}
 	for i := 0; i < len(work); i++ {
-		for _, c := range p.callers[work[i]] {
+		if slices.ContainsFunc(p.runners().entries[work[i]], func(e entry) bool { return !e.Loop }) {
+			return true
+		}
+		for _, c := range p.callersOf(work[i]) {
 			if c.Many {
 				return true
 			}
@@ -25,20 +27,21 @@ func (p *Program) runsAgain(fn string) bool {
 	return false
 }
 
-// findCallers returns the known calls of each function. A server that runs a function for each
-// request gives a call that repeats.
-func (p *Program) findCallers() map[string][]call {
-	callers := make(map[string][]call)
+// callersOf returns the static calls of the function fn, in no fixed order.
+func (p *Program) callersOf(fn string) []*call {
+	if p.callers == nil {
+		p.callers = p.findCallers()
+	}
+	return p.callers[fn]
+}
+
+func (p *Program) findCallers() map[string][]*call {
+	callers := make(map[string][]*call)
 	for _, calls := range p.calls {
 		for _, c := range calls {
-			if c.Iface == "" {
+			if c.Callee != "" {
 				callers[c.Callee] = append(callers[c.Callee], c)
 			}
-		}
-	}
-	for _, e := range p.entries {
-		if !e.Loop {
-			callers[e.Func] = append(callers[e.Func], call{Many: true})
 		}
 	}
 	return callers

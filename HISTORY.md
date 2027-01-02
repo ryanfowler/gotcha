@@ -4528,6 +4528,44 @@ different object, path, or package.
 - Rejected: a list of numbers for each field, and not a map of structures, in the file of the hashes. It reads 70,000 hashes in 65 ms and not in 114 ms, for
   20 more lines.
 
+## Time and memory after the analysis of a very large program
+
+The findings of a program are settled after the analysis of its packages. In a program with 10,000 packages, this step took minutes and many gigabytes.
+A generated program has 10,040 packages and 3,000 findings. It ran with an empty cache and 4 processors:
+
+| | Before | After |
+| --- | --- | --- |
+| Time to settle the findings | 88.3 s | 4.3 s |
+| Bytes allocated in this step | 21.7 GB | 0.66 GB |
+| Memory in use after the analysis | 551 MB | 411 MB |
+| Largest memory of the process | 4,952 MB | 3,690 MB |
+| Complete run | 144.5 s | 53.3 s |
+
+- Most of the time (80 s) came from one question: does the program have a call of this method? The code read all calls again for each finding, and made a
+  new string for each call. Now it reads the calls once for all findings.
+- The tables of the program had their own copies of the calls, and a call has 376 bytes. Now they have pointers, and one index of the callers. On
+  `kubernetes ./...`, this step allocates 234 MB and not 637 MB.
+- Code that needs a set of names does not sort them (234 MB to 205 MB).
+- A first run kept all code of 857 packages of `kubernetes ./...`, because a global table still had their first program (350 MB to 252 MB in use).
+  A run without the race rules kept the code of each package, because nothing asked for it and thus nothing freed it. On `moby ./daemon/...` with only
+  the leak rules, the largest memory goes from 1,388 MB to 784 MB.
+- The summaries of `kubernetes ./...` have 96 MB of text, but only 15 MB of it is different. Each summary now keeps one copy of equal texts
+  (251 MB to 180 MB in use with a full cache). A run with a full cache needs about 6 % more instructions, on all processors.
+- The check for 32-bit platforms looks at the imports of each command once, and not once for each package with a finding.
+- During an analysis with an empty cache, the program of the table keeps 640 MB at most, and `kubernetes ./...` 437 MB. The parts are the summaries (49 % and
+  35 %), the facts for the importers (about 33 %), and the types (13 % and 19 %). The largest memory of the process is 5 to 7 times larger: the rest is the work on the
+  current packages, and memory that the collector did not free yet. With `GOGC`, the work of the collector depends on the allocated bytes, and only a little on the
+  memory in use.
+- Writing the types of the packages to the cache makes 34 % of all allocated bytes of a run of `kubernetes ./...` with an empty cache, and 18 % of the generated
+  program. This is the largest single part that is known now.
+- Rejected: the join of the summaries uses the lists of names of a summary without a copy. It saves 6 of 205 MB, and no clear time.
+- Rejected: one table of texts for all summaries. It needs a lock, and it saves only 17 MB more.
+- Rejected: a list of the fields with text, in place of a walk through the types of a summary. It needs twice the code, a new field is easy to forget, and
+  it saved less.
+- Rejected: one copy of equal tests of fields (180 MB to 170 MB).
+- Rejected: the second round uses parts of the first program again. Each table depends on the names and calls of all packages. A complete round now needs about
+  3.5 s for 10,000 packages, and at most 1.5 s of it is for the parts that could stay.
+
 ## A test for the growth of the work
 
 - `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of

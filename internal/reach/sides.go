@@ -230,7 +230,7 @@ func (p *Program) fit(a, b way) (can bool, doubt string) {
 
 // isOption reports whether the program possibly selects the function value from others, such as the function of a command. The program usually
 // calls a method of an interface for each of its objects.
-func (p *Program) isOption(value string) bool { return value != "" && !p.privacy.hidden[value] }
+func (p *Program) isOption(value string) bool { return value != "" && !p.isHidden(value) }
 
 // around reports whether literal is the function fn, or a function literal in it.
 func around(fn, literal string) bool { return fn == literal || strings.HasPrefix(literal, fn+"$") }
@@ -282,7 +282,7 @@ func (p *Program) valueBehind(fn string) (value string, ok bool) {
 		seen[fn] = true
 		calls := p.callsOf(fn)
 		isKept := len(calls) == 1 && calls[0].Kept
-		isValue := p.passed[fn] || p.privacy.hidden[fn] || isKept
+		isValue := p.passed[fn] || p.isHidden(fn) || isKept
 		if isValue && value == "" {
 			value = fn
 		}

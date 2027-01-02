@@ -112,7 +112,7 @@ func declared(fn string) string {
 // goroutine fn. It is false if all is empty.
 func (s *schedule) startedBy(fn string, all []string) bool {
 	return len(all) > 0 && !slices.ContainsFunc(all, func(f string) bool {
-		return !slices.ContainsFunc(s.starters[fn], func(c call) bool { return declared(c.Caller) == declared(f) })
+		return !slices.ContainsFunc(s.starters[fn], func(c *call) bool { return declared(c.Caller) == declared(f) })
 	})
 }
 

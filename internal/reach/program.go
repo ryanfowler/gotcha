@@ -20,9 +20,9 @@ const maxObjects = 64
 
 // Program is the union of the summaries of some packages.
 type Program struct {
-	questions *questions        // nil if no code asks for the doubts of the runs
-	callsBy   map[string][]call // the calls by callee; see callsTo
-	tests     []string          // the files with code for tests
+	questions *questions         // nil if no code asks for the doubts of the runs
+	callsBy   map[string][]*call // the calls by callee; see callsTo
+	tests     []string           // the files with code for tests
 	// complete is false if packages of the program have no summary; see JoinPartial.
 	complete bool
 	// Unread has the names in the code that has no summary. It can be nil.
@@ -37,7 +37,7 @@ type Program struct {
 	settings map[claim.Setting]bool // the settings that a package of the program makes
 
 	entries []entry
-	calls   map[string][]call
+	calls   map[string][]*call // by caller. All tables share the calls of the summaries, and no code of Program changes them
 	ifaces  map[string][]string
 	// boxed holds the methods of each type that the program converts to an
 	// interface, in the order of the type names.
@@ -123,8 +123,8 @@ type Program struct {
 	sets  map[string][]string // see Summary.Sets
 	// before keeps the results of setBefore.
 	before map[string]map[string]bool
-	// callers holds the calls of each function; see repeat.go.
-	callers map[string][]call
+	// callers holds the static calls of each function; see callersOf.
+	callers map[string][]*call
 }
 
 type packageDatum struct {
@@ -223,7 +223,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		complete:   complete,
 		syms:       newInterner(),
 		settings:   make(map[claim.Setting]bool),
-		calls:      make(map[string][]call),
+		calls:      make(map[string][]*call),
 		ifaces:     make(map[string][]string),
 		having:     make(map[string][]map[string]method),
 		behind:     make(map[string][]map[string]method),
@@ -322,7 +322,8 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		for to, from := range s.Widened {
 			p.widened[to] = append(p.widened[to], from...)
 		}
-		for _, c := range s.Calls {
+		for i := range s.Calls {
+			c := &s.Calls[i]
 			p.calls[c.Caller] = append(p.calls[c.Caller], c)
 			if s.Package != "" {
 				p.funcPkg[c.Caller] = s.Package
@@ -503,7 +504,6 @@ func (p *Program) findTurns(summaries []*Summary) {
 	if len(waits) == 0 {
 		return
 	}
-	callers := make(map[string][]string)
 	var work []string
 	add := func(fn string) {
 		if !p.turns[fn] {
@@ -513,15 +513,8 @@ func (p *Program) findTurns(summaries []*Summary) {
 	}
 	for fn, calls := range p.calls {
 		for _, c := range calls {
-			if c.Async {
-				continue
-			}
-			if c.Iface == "" {
-				callers[c.Callee] = append(callers[c.Callee], fn)
-				continue
-			}
 			// An interface of a library, such as io.Reader, is for data and not for a turn.
-			if c.Unknown && p.pkgs[packageOf(c.Iface)] && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
+			if !c.Async && c.Iface != "" && c.Unknown && p.pkgs[packageOf(c.Iface)] && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
 				return waits[methods[c.Method].Func]
 			}) {
 				add(fn)
@@ -531,8 +524,10 @@ func (p *Program) findTurns(summaries []*Summary) {
 	for len(work) > 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, caller := range callers[fn] {
-			add(caller)
+		for _, c := range p.callersOf(fn) {
+			if !c.Async {
+				add(c.Caller)
+			}
 		}
 	}
 }
@@ -604,7 +599,7 @@ func packageOf(typ string) string {
 
 // target returns the function that c calls, and the path from the first
 // argument to the receiver.
-func (p *Program) target(c call) (fn, path string) {
+func (p *Program) target(c *call) (fn, path string) {
 	if c.Iface == "" {
 		return c.Callee, ""
 	}
@@ -614,7 +609,7 @@ func (p *Program) target(c call) (fn, path string) {
 
 // assumes reports whether target can be wrong for the call c, because code that has no summary
 // can have another type behind the interface.
-func (p *Program) assumes(c call) bool { return c.Iface != "" && !p.whole }
+func (p *Program) assumes(c *call) bool { return c.Iface != "" && !p.whole }
 
 // findRequests finds the functions that a request can run.
 func (p *Program) findRequests() {
@@ -935,7 +930,7 @@ func (p *Program) Prepare() {
 	together(
 		func() { p.schedule = p.newSchedule() },
 		func() { p.privacy = p.newPrivacy() },
-		func() { p.callers = p.findCallers() },
+		func() { p.callersOf("") },
 		func() { p.running = p.findRunning() },
 		func() { p.public = p.findPublic() },
 		func() { p.calledUnread = p.findCalledUnread() },

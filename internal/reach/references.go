@@ -155,6 +155,18 @@ func (r *references) typeOf(from string, t types.Type) {
 	}
 }
 
+// naming returns the names in refs for which keep is true, in no fixed order: to sort all names of a large program is expensive, and a search
+// that only collects a set does not need an order.
+func (p *Program) naming(keep func(name string) bool) []string {
+	var out []string
+	for name := range p.refs {
+		if keep(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // named returns the functions that the functions in roots name, also through other functions, and the roots.
 func (p *Program) named(roots []string) map[string]bool {
 	seen := make(map[string]bool)
@@ -186,21 +198,21 @@ func (p *Program) uncalled(fn string) bool {
 
 func (p *Program) findPublic() map[string]bool {
 	// If gotcha examines the standard library, the code does not show who names its functions; see use.
-	return p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+	return p.named(p.naming(func(name string) bool {
 		name, ok := strings.CutPrefix(name, outside)
 		pkg := name // the name of a package, or of a function
 		if !p.pkgs[name] {
 			pkg = packageOfFunc(name)
 		}
-		return !ok || !p.importable(name) && !engine.IsStdlibPkg(pkg)
+		return ok && (p.importable(name) || engine.IsStdlibPkg(pkg))
 	}))
 }
 
 func (p *Program) findCalledUnread() map[string]bool {
 	// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
-	return p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+	return p.named(p.naming(func(name string) bool {
 		id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
-		return id == name || !p.Unread.uses(p, id)
+		return id != name && p.Unread.uses(p, id)
 	}))
 }
 
@@ -287,9 +299,9 @@ func (p *Program) reflectionFinds(fn string) bool {
 	if p.reflected == nil {
 		ofLibrary := func(iface string) bool { return !p.pkgs[packageOf(iface)] }
 		p.reflected = make(map[string]bool)
-		work := slices.DeleteFunc(sorted(p.refs), func(name string) bool {
+		work := p.naming(func(name string) bool {
 			typ, isType := strings.CutPrefix(name, ofType) // Exposed has a generic type only with its arguments
-			return !(isType && (strings.Contains(typ, "[") || p.exposedTo(typ, false, ofLibrary)) || p.exposedUnread(name))
+			return isType && (strings.Contains(typ, "[") || p.exposedTo(typ, false, ofLibrary)) || p.exposedUnread(name)
 		})
 		for len(work) > 0 {
 			name := work[len(work)-1]

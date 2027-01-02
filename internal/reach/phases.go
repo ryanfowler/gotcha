@@ -111,19 +111,16 @@ func (p *Program) findRunning() map[string]bool {
 	return p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 }
 
-// functions returns the functions that name other functions and for which keep is true, in a fixed order.
+// functions returns the functions that name other functions and for which keep is true, in no fixed order.
 func (p *Program) functions(keep func(fn string) bool) []string {
-	return slices.DeleteFunc(sorted(p.refs), func(fn string) bool {
-		return strings.HasPrefix(fn, ofType) || strings.HasPrefix(fn, outside) || !keep(fn)
+	return p.naming(func(name string) bool {
+		return !strings.HasPrefix(name, ofType) && !strings.HasPrefix(name, outside) && keep(name)
 	})
 }
 
 // addThreads adds the goroutines that can come to a place with an object that other goroutines possibly know. It returns false if
 // the program does not show all of them.
 func (p *Program) addThreads(at claim.Place, out threads) bool {
-	if p.privacy == nil {
-		p.privacy = p.newPrivacy()
-	}
 	s := p.runners()
 	seen := map[claim.Place]bool{at: true}
 	work := []claim.Place{at}
@@ -132,7 +129,7 @@ func (p *Program) addThreads(at claim.Place, out threads) bool {
 		if len(work) > maxCallers {
 			return false
 		}
-		if p.values[at.Func] || p.privacy.hidden[at.Func] {
+		if p.values[at.Func] || p.isHidden(at.Func) {
 			return false // code that is not known can call it
 		}
 		switch {
@@ -184,7 +181,7 @@ func (p *Program) findSharing() map[privateKey]bool {
 	sharing := make(map[privateKey]bool)
 	var work []privateKey
 	// give adds the parameters of the caller that c passes as parameter param.
-	give := func(c call, param int) {
+	give := func(c *call, param int) {
 		var given []int
 		switch {
 		case c.Same:
@@ -204,24 +201,25 @@ func (p *Program) findSharing() map[privateKey]bool {
 		}
 	}
 	for at := range p.given {
-		give(call{Caller: at.fn, Same: true}, at.param)
+		give(&call{Caller: at.fn, Same: true}, at.param)
 	}
 	for fn := range p.dynamic { // a function value can start a goroutine
-		give(call{Caller: fn, Same: true}, allParams)
+		give(&call{Caller: fn, Same: true}, allParams)
 	}
-	callers := make(map[string][]call)
+	// The function behind an interface can also start a goroutine.
+	startsAny := func(c *call) bool { return c.Async || c.Kept || c.Iface != "" }
 	for _, calls := range p.calls {
 		for _, c := range calls {
-			if c.Async || c.Kept || c.Iface != "" { // the function behind an interface can start a goroutine
+			if startsAny(c) {
 				give(c, allParams)
-			} else {
-				callers[c.Callee] = append(callers[c.Callee], c)
 			}
 		}
 	}
 	for i := 0; i < len(work); i++ {
-		for _, c := range callers[work[i].fn] {
-			give(c, work[i].param)
+		for _, c := range p.callersOf(work[i].fn) {
+			if !startsAny(c) {
+				give(c, work[i].param)
+			}
 		}
 	}
 	return sharing
@@ -238,7 +236,7 @@ func (p *Program) passesNew(c incoming, callee string, param int) bool {
 	}
 	if slices.Contains(c.New, param) {
 		// The summary does not tell which new object another call gets, and which call is the first one.
-		return !slices.ContainsFunc(p.calls[c.Caller], func(other call) bool {
+		return !slices.ContainsFunc(p.calls[c.Caller], func(other *call) bool {
 			return slices.ContainsFunc(other.New, func(i int) bool { return other.Iface != "" || p.shares(privateKey{other.Callee, i}) })
 		})
 	}
