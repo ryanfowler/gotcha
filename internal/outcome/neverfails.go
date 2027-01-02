@@ -76,7 +76,7 @@ func (f *neverFailing) examine(pass *analysis.Pass, funcs []*ssa.Function) {
 	f.pass, f.never, f.gives = pass, make(map[*ssa.Function]*facts.NeverFails), make(map[*ssa.Function]bool)
 	for _, fn := range funcs {
 		never, gives := f.neverFails(fn), f.givesNeverFailing(fn)
-		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+		if obj, ok := fn.Object().(*types.Func); ok && fn.Synthetic == "" && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 			if never != nil {
 				pass.ExportObjectFact(obj, never)
 			}

@@ -73,18 +73,18 @@ func (f *failures) isComplete() bool { return f.asked != nil }
 
 func (f *failures) export(pass *analysis.Pass) {
 	for fn, ways := range f.ways {
-		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg && len(ways) > 0 {
+		if obj, ok := fn.Object().(*types.Func); ok && fn.Synthetic == "" && obj.Origin() == obj && obj.Pkg() == pass.Pkg && len(ways) > 0 {
 			pass.ExportObjectFact(obj, &facts.CanFail{Ways: ways, OnlyNamed: !obj.Exported() || f.givesOnlyNamed(fn)})
 		}
 	}
 	for fn, always := range f.always {
-		if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+		if obj, ok := fn.Object().(*types.Func); ok && fn.Synthetic == "" && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 			pass.ExportObjectFact(obj, always)
 		}
 	}
 	for fn := range f.ways {
 		obj, ok := fn.Object().(*types.Func)
-		if !ok || obj.Origin() != obj || obj.Pkg() != pass.Pkg || !givesError(fn.Signature) || f.usuallySucceeds() {
+		if !ok || fn.Synthetic != "" || obj.Origin() != obj || obj.Pkg() != pass.Pkg || !givesError(fn.Signature) || f.usuallySucceeds() {
 			continue
 		}
 		if known := f.successOf(fn); !known.possible || len(known.needs) > 0 {

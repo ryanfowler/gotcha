@@ -63,7 +63,7 @@ func (f *failures) forwardsResponse(fn *ssa.Function, index, depth int) bool {
 func (f *failures) exportResponses() {
 	for fn := range f.ways {
 		obj, ok := fn.Object().(*types.Func)
-		if !ok || obj.Origin() != obj || obj.Pkg() != f.r.pass.Pkg || f.r.standard() {
+		if !ok || fn.Synthetic != "" || obj.Origin() != obj || obj.Pkg() != f.r.pass.Pkg || f.r.standard() {
 			continue
 		}
 		for i := range fn.Signature.Results().Len() {
