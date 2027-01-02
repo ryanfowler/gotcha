@@ -3,11 +3,14 @@ package locks
 import (
 	"fmt"
 	"go/token"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
 	"github.com/ryanfowler/gotcha/internal/engine"
+	"github.com/ryanfowler/gotcha/internal/facts"
+	"github.com/ryanfowler/gotcha/internal/lockset"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -32,7 +35,7 @@ func (p *protection) checkReplaced(d datum) {
 		}
 		for _, start := range p.sched.starts[r.fi.Fn] {
 			w := p.replaces(d, start.Instr)
-			if w == nil || seen[w.fi.Fn] || w.fi.Fn == r.fi.Fn || commonLock(w, r) || p.joins(start.Instr) {
+			if w == nil || seen[w.fi.Fn] || w.fi.Fn == r.fi.Fn || commonLock(w, r) || p.joins(start.Instr) || p.joinsOld(r, w) {
 				continue
 			}
 			seen[w.fi.Fn] = true
@@ -122,6 +125,44 @@ func isVariable(v ssa.Value) bool {
 func (p *protection) joins(start ssa.Instruction) bool {
 	return engine.AnyInstr(start.Parent(), func(instr ssa.Instruction) bool {
 		return waits(instr) && engine.MayPrecede(start, instr, nil)
+	})
+}
+
+// joinsOld reports whether the starter waits for the goroutine of its previous run, which
+// makes the read r, before the write w replaces the data. The starter keeps a lock from the
+// wait to w, so two runs cannot do this at the same time. A way on which the field has no old
+// value needs no wait, if no other code changes the field.
+func (p *protection) joinsOld(r, w *dataAccess) bool {
+	field, ok := w.base.(*ssa.FieldAddr)
+	ends := p.endSignals(r.fi.Fn, r.instr, variable(r.base))
+	if !ok || len(ends) == 0 || slices.ContainsFunc(p.data[w.data], func(o *dataAccess) bool { return o.write && !o.private && o != w }) {
+		return false
+	}
+	joins := func(instr ssa.Instruction) bool { return waitsFor(instr, field, ends) && keepsLock(instr, w) }
+	noOld := func(from, to *ssa.BasicBlock) bool {
+		branch, ok := from.Instrs[len(from.Instrs)-1].(*ssa.If)
+		if !ok {
+			return false
+		}
+		v, zero, _ := zeroTest(branch.Cond, to == from.Succs[0])
+		old := fieldLoadedBy(v)
+		return zero && old != nil && variable(old) == variable(field) && fieldVarOf(old) == fieldVarOf(field) &&
+			keepsLock(v.(*ssa.UnOp), w)
+	}
+	return !engine.Reaches(w.fi.Fn.Blocks[0].Instrs[0], w.instr, joins, noOld)
+}
+
+// keepsLock reports whether the starter takes a lock exclusively before the instruction at,
+// and does not release it before the write w.
+func keepsLock(at ssa.Instruction, w *dataAccess) bool {
+	return slices.ContainsFunc(w.fi.Acquires, func(acq *lockset.LockAcquire) bool {
+		if acq.Mode != facts.LockExclusive || !engine.Dominates(acq.Instr, at) || !w.point.Held.MustLocal(acq.Key) {
+			return false
+		}
+		released := releases(w.fi, acq.Key)
+		return !engine.AnyInstr(w.fi.Fn, func(instr ssa.Instruction) bool {
+			return released(instr) && engine.MayPrecede(acq.Instr, instr, nil) && engine.MayPrecede(instr, w.instr, nil)
+		})
 	})
 }
 

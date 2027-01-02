@@ -57,6 +57,9 @@ func (p *protection) checkEarly(fi *lockset.FuncInfo) {
 			if !w.a.write || p.handled(w.at.Pos()) || p.handled(w.a.pos) {
 				continue
 			}
+			if _, ok := p.ordered(w.a, c); ok {
+				continue // the callers hold another lock
+			}
 			sameData := func(r reached) bool { return r.a.data == w.a.data }
 			if slices.ContainsFunc(after, sameData) {
 				continue

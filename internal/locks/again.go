@@ -179,7 +179,9 @@ func (r *runner) usedAgain(s *structStats, f *fieldStats, a *access, g guardID) 
 // does all the writes can read the field without the lock. It also returns nil
 // for a pointer that the function does not compare: the pointer can have its
 // value from before the object became shared, for a lock of a different object, and
-// for a function that starts with the lock.
+// for a function that starts with the lock. A write in a goroutine that starts only
+// after the read does not count; see startsLater. But other code can run a handler
+// many times.
 func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID) (locked, write *access) {
 	if _, array := f.v.Type().Underlying().(*types.Array); array || a.touch.Kind == accessWrite || f.v.Exported() ||
 		!a.touch.BaseOK || a.touch.Pointee || !mayChange(f, a) || writesOther(s, f, a) || r.gatedByOther(s, f, a) ||
@@ -199,7 +201,8 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 				locked = o // the first one
 			}
 		case engine.Frame(o.touch.Fn) == engine.Frame(a.touch.Fn) || r.sameCaller(o.touch.Fn, a.touch.Fn):
-		case write == nil && o.touch.Kind == accessWrite && h.mode == facts.LockExclusive && !o.touch.Element && !conditional(s, o):
+		case write == nil && o.touch.Kind == accessWrite && h.mode == facts.LockExclusive && !o.touch.Element && !conditional(s, o) &&
+			(!r.sched.startsLater(o.touch.At(), a.touch.At()) || r.sched.runsForOthers(a.touch.Fn)):
 			write = o
 		}
 	}
@@ -207,6 +210,21 @@ func (r *runner) usedBefore(s *structStats, f *fieldStats, a *access, g guardID)
 		return nil, nil
 	}
 	return locked, write
+}
+
+// runsForOthers reports whether other code can run fn many times: fn or one of its callers
+// is a handler of package net/http, or a function that the package gives to other code, as in
+//
+//	router.GET("/", w.Handle)
+func (s *schedule) runsForOthers(fn *ssa.Function) bool {
+	found := false
+	s.aboveFuncs(fn, func(caller *ssa.Function) { found = found || takesRequest(caller) || s.isGiven(caller) })
+	return found
+}
+
+// takesRequest reports whether fn is a handler of package net/http.
+func takesRequest(fn *ssa.Function) bool {
+	return slices.ContainsFunc(fn.Params, func(p *ssa.Parameter) bool { return engine.IsNamed(p.Type(), "net/http", "ResponseWriter") })
 }
 
 // callerHolds reports whether the function of a releases lock g when it did not take it:
@@ -312,24 +330,70 @@ func (r *runner) gatedByOther(s *structStats, f *fieldStats, a *access) bool {
 	return gated
 }
 
-// runsIfSet reports whether a runs only after a comparison of f with its zero
-// value, or of a boolean f.
-func runsIfSet(s *structStats, f *fieldStats, a *access) bool {
+// runsIfSet reports whether a runs only if f is not zero.
+func runsIfSet(s *structStats, f *fieldStats, a *access) bool { return runsIf(s, f, a, false) }
+
+// runsIf reports whether a runs only after a test of f that shows that its value is
+// zero, or that it is not zero.
+func runsIf(s *structStats, f *fieldStats, a *access, zero bool) bool {
 	found := false
-	engine.Conditions(a.touch.At(), func(branch *ssa.If, _ bool) {
-		v := branch.Cond
-		if cmp, ok := v.(*ssa.BinOp); ok {
-			zero, ok := cmp.Y.(*ssa.Const)
-			if !ok || !isZero(zero) {
-				return
-			}
-			v = cmp.X
-		}
-		if name, ok := fieldOfStruct(s, v); ok && name == f.name {
+	engine.Conditions(a.touch.At(), func(branch *ssa.If, holds bool) {
+		v, isZero, ok := zeroTest(branch.Cond, holds)
+		if name, ofStruct := fieldOfStruct(s, v); ok && isZero == zero && ofStruct && name == f.name {
 			found = true
 		}
 	})
 	return found
+}
+
+// keepsValue reports whether a runs only after a test of f, and no write can then change
+// the value that the test saw: no write removes a value, or each write needs one.
+func keepsValue(s *structStats, f *fieldStats, a *access, writes []*access) bool {
+	return runsIf(s, f, a, false) && !slices.ContainsFunc(writes, storesZero) ||
+		runsIf(s, f, a, true) && !slices.ContainsFunc(writes, func(w *access) bool { return !runsIf(s, f, w, false) })
+}
+
+// zeroTest returns the value that cond compares with its zero value, or a boolean value
+// that cond is. zero tells whether the value is zero if cond has the result holds. ok is
+// false if cond does not tell this.
+func zeroTest(cond ssa.Value, holds bool) (v ssa.Value, zero, ok bool) {
+	cond, holds = engine.PeelNot(cond, holds)
+	test, ok := cond.(*ssa.BinOp)
+	if !ok {
+		return cond, !holds, true
+	}
+	v = test.X
+	k, isConst := test.Y.(*ssa.Const)
+	if !isConst {
+		v = test.Y
+		k, isConst = test.X.(*ssa.Const)
+	}
+	if !isConst || !isZero(k) {
+		return nil, false, false
+	}
+	switch test.Op {
+	case token.EQL:
+		return v, holds, true
+	case token.NEQ:
+		return v, !holds, true
+	case token.LSS, token.GTR:
+		return v, false, holds
+	case token.LEQ, token.GEQ:
+		return v, false, !holds
+	}
+	return nil, false, false
+}
+
+// isZero reports whether c is the zero value of its type.
+func isZero(c *ssa.Const) bool {
+	if c.Value == nil {
+		return true
+	}
+	switch c.Value.ExactString() {
+	case `""`, "0", "false":
+		return true
+	}
+	return false
 }
 
 // storesZero reports whether write w assigns the zero value.
@@ -339,7 +403,7 @@ func storesZero(w *access) bool {
 		return false
 	}
 	c, ok := store.Val.(*ssa.Const)
-	return ok && (isZero(c) || c.Value.ExactString() == "false")
+	return ok && isZero(c)
 }
 
 // conditional reports whether a runs only if one of the fields of the struct

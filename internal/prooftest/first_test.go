@@ -23,6 +23,15 @@ func (a *account) add(w http.ResponseWriter, r *http.Request) {
 }
 ` + closeAccount},
 
+	// A read after the release of the lock, if the field had no value before.
+	{name: "readifzero", rule: report.RuleUnlockedFieldAccess, shows: "race", code: box + `
+func (b *box) set(w http.ResponseWriter, r *http.Request) { b.mu.Lock(); defer b.mu.Unlock(); b.n = len(r.URL.RawQuery) }
+`},
+	// Each write needs a value, so a field without a value does not change.
+	{name: "readiflast", code: box + `
+func (b *box) set(w http.ResponseWriter, r *http.Request) { b.mu.Lock(); defer b.mu.Unlock(); if b.n != 0 { b.n = 0 } }
+`},
+
 	{name: "firstonce", code: engine + `
 func (e *engine) serve(w http.ResponseWriter, r *http.Request) { e.once.Do(func() { e.start() }) }
 `},
@@ -112,4 +121,29 @@ func routes() []string {
 }
 
 func (e *engine) start() { e.starts++ }
+`
+
+// box has a handler that reads n again after the release of the lock, if n is zero. The handler set is missing.
+const box = `
+type box struct {
+	mu sync.Mutex
+	n  int
+}
+
+func routes() []string {
+	b := &box{n: 1}
+	http.HandleFunc("/get", b.get)
+	http.HandleFunc("/set", b.set)
+	return []string{"/get", "/set"}
+}
+
+func (b *box) get(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	if b.n == 0 {
+		b.mu.Unlock()
+		println(b.n)
+		return
+	}
+	b.mu.Unlock()
+}
 `

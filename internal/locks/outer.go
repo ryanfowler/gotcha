@@ -37,7 +37,8 @@ type outerLock struct {
 }
 
 // ordered reports whether a lock other than c orders access a and each known
-// write to the same data. It returns the reason.
+// access to the same data that conflicts with it: each write, and also each read
+// if a is a write. It returns the reason.
 //
 // The premise of a finding is that the object with lock c owns the data. Thus
 // it is enough to show that the other lock is one lock for each such object:
@@ -46,17 +47,17 @@ func (p *protection) ordered(a *dataAccess, c lockClass) (string, bool) {
 	if a.from != nil && a.from.foreignMutated {
 		return "", false // another package writes the data too
 	}
-	var writes []*dataAccess
-	for _, w := range p.data[a.data] {
-		if w.write && !w.private {
-			writes = append(writes, w)
+	var others []*dataAccess
+	for _, o := range p.data[a.data] {
+		if (o.write || a.write) && !o.private {
+			others = append(others, o)
 		}
 	}
-	if len(writes) == 0 {
+	if len(others) == 0 {
 		return "", false
 	}
-	// Each write must hold the lock, so the first one names all of them.
-	for _, outer := range p.outerLocks(writes[0]) {
+	// Each of them must hold the lock, so the first one names all the locks.
+	for _, outer := range p.outerLocks(others[0]) {
 		if outer.class == c || p.aliased[outer.class] {
 			continue
 		}
@@ -64,10 +65,10 @@ func (p *protection) ordered(a *dataAccess, c lockClass) (string, bool) {
 		if !ok || !p.soleContainer(way) {
 			continue
 		}
-		if !slices.ContainsFunc(writes, func(w *dataAccess) bool {
-			wmode, wway, ok := p.heldFor(w, c, outer)
+		if !slices.ContainsFunc(others, func(o *dataAccess) bool {
+			omode, oway, ok := p.heldFor(o, c, outer)
 			// Two read locks do not order a write.
-			return !ok || wway.steps != way.steps || mode != facts.LockExclusive && wmode != facts.LockExclusive
+			return !ok || oway.steps != way.steps || mode != facts.LockExclusive && omode != facts.LockExclusive
 		}) {
 			return fmt.Sprintf("all runs of the access and of the writes hold %s", outer.class), true
 		}
