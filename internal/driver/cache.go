@@ -289,7 +289,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 // reachable from s.Analyzers and s.DepAnalyzers, so changes to any exported
 // fact struct automatically invalidate cached .facts files.
 func factSchemaFingerprint(s *suite.Suite) string {
-	var types []reflect.Type
+	types := []reflect.Type{reflect.TypeFor[gobFact]()}
 	seen := make(map[reflect.Type]bool)
 	for a := range newActions(slices.Concat(s.Analyzers, s.DepAnalyzers)) {
 		for _, f := range a.FactTypes {

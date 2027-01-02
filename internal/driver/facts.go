@@ -256,16 +256,14 @@ func (pf *pkgFacts) encodeGob(pkgPath string) ([]byte, error) {
 	gfacts := make([]gobFact, 0, len(pf.pkgFacts)+len(pf.objFacts))
 	for _, e := range pf.pkgFacts {
 		gfacts = append(gfacts, gobFact{
-			PkgPath: pkgPath,
-			Fact:    e.fact,
+			Fact: e.fact,
 		})
 	}
 	for _, e := range pf.objFacts {
 		gfacts = append(gfacts, gobFact{
-			PkgPath: pkgPath,
-			Object:  e.path,
-			Name:    e.name,
-			Fact:    e.fact,
+			Object: e.path,
+			Name:   e.name,
+			Fact:   e.fact,
 		})
 	}
 	slices.SortFunc(gfacts, func(x, y gobFact) int {
@@ -333,10 +331,9 @@ type factSet struct {
 }
 
 type gobFact struct {
-	PkgPath string
-	Object  objectpath.Path // empty for a fact of the package
-	Name    string          // the name of the object, which its path does not always have
-	Fact    analysis.Fact
+	Object objectpath.Path // empty for a fact of the package
+	Name   string          // the name of the object, which its path does not always have
+	Fact   analysis.Fact
 }
 
 func newFactSet(pkg *types.Package, imported map[*types.Package]*pkgFacts) *factSet {
