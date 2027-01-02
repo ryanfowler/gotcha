@@ -58,7 +58,7 @@ var functions = map[string]func(string){
 	"constructed": constructed, "constructedHead": constructedHead, "constructedCanceled": constructedCanceled, "constructedBackground": constructedBackground, "constructedEnded": constructedEnded, "constructedOwn": constructedOwn, "constructedChanged": constructedChanged, "constructedLater": constructedLater, "constructedEither": constructedEither, "constructedTwice": constructedTwice, "constructedCopy": constructedCopy, "constructedFixed": constructedFixed, "constructedChecked": constructedChecked, "constructedOuter": constructedOuter, "mixedA": mixedA, "mixedB": mixedB, "conditions": conditions, "givesHeads": givesHeads, "answered": answered, "answeredHead": answeredHead, "answeredGet": answeredGet, "sendsBoth": sendsBoth, "givesBackground": givesBackground, "givesCanceled": givesCanceled, "givesMethod": givesMethod, "emptyLength": emptyLength, "emptyBody": emptyBody, "noContentLength": noContentLength, "failedCall": failedCall,
 	"lentAndKept": lentAndKept, "lentTwice": lentTwice, "lentBeforeDefer": lentBeforeDefer, "lentThenClosed": lentThenClosed, "lentThenDrained": lentThenDrained, "lentAndClosedOnPath": lentAndClosedOnPath, "lentByDefer": lentByDefer, "closedByDefer": closedByDefer, "lentBetween": lentBetween, "lentSwitched": lentSwitched, "lentShifted": lentShifted, "lentEmptyByDefer": lentEmptyByDefer, "lentByClass": lentByClass, "lentReturned": lentReturned, "lentNoContent": lentNoContent, "lentNoLength": lentNoLength, "lentNoBody": lentNoBody, "lentGivenStatus": lentGivenStatus, "lentClosedIfFailed": lentClosedIfFailed, "lentKeptElsewhere": lentKeptElsewhere, "lentForRead": lentForRead, "checkedKept": checkedKept, "checkedClosed": checkedClosed,
 	"unrelatedCancel": unrelatedCancel, "helperCancels": helperCancels, "helperCancelsCopy": helperCancelsCopy, "helperCancelsMade": helperCancelsMade, "callerCancels": callerCancels, "callerNeverCancels": callerNeverCancels, "callerConstructs": callerConstructs, "tripperCancels": tripperCancels, "copiedNever": copiedNever, "copiedCanceled": copiedCanceled, "copiedHead": copiedHead, "otherPackage": otherPackage, "otherPackageCanceled": otherPackageCanceled,
-	"otherScheme": otherScheme, "otherSchemeLater": otherSchemeLater, "otherSchemeByHelper": otherSchemeByHelper, "otherSchemeOfURL": otherSchemeOfURL, "otherHost": otherHost, "otherURL": otherURL, "otherHostHeader": otherHostHeader, "constructedOther": constructedOther, "sendsToOther": sendsToOther, "otherQuery": otherQuery,
+	"otherScheme": otherScheme, "otherSchemeLater": otherSchemeLater, "otherSchemeByHelper": otherSchemeByHelper, "otherSchemeOfURL": otherSchemeOfURL, "otherHost": otherHost, "otherURL": otherURL, "otherHostHeader": otherHostHeader, "constructedOther": constructedOther, "sendsToOther": sendsToOther, "otherQuery": otherQuery, "otherSchemeOfCopy": otherSchemeOfCopy, "otherMethodOfCopy": otherMethodOfCopy, "otherURLFromBytes": otherURLFromBytes,
 }
 
 func methodValue(url string) { // likely, released: over the network
@@ -1080,6 +1080,27 @@ func doTLS(req *http.Request) (*http.Response, error) {
 func sendsToOther(url string) { // likely: changes the address
 	req, _ := http.NewRequest("GET", url, nil)
 	_, _ = doTLS(req)
+}
+
+func otherSchemeOfCopy(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	same := *req
+	same.URL.Scheme = "https"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+// gotcha does not follow the pointers of a copy.
+func otherMethodOfCopy(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	other := *req
+	other.Method = "HEAD"
+	_, _ = http.DefaultClient.Do(req)
+}
+
+func otherURLFromBytes(url string) { // likely: changes the address
+	req, _ := http.NewRequest("GET", url, nil)
+	_ = req.URL.UnmarshalBinary([]byte("https://127.0.0.1:1/"))
+	_, _ = http.DefaultClient.Do(req)
 }
 
 func otherQuery(url string) { // proven

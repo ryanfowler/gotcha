@@ -503,7 +503,8 @@ func loaded(v ssa.Value) ssa.Value {
 const maxRequestDepth = 3
 
 // assigns reports whether code can change a field of v: this function, or a function that gets v. v is a request, or the URL of one. path has
-// the names of the fields to the field, such as URL and Host. The functions of net/http and net/url do not change a field that matters here.
+// the names of the fields to the field, such as URL and Host. The functions of net/http and net/url do not change a field that matters here,
+// only URL.UnmarshalBinary does.
 func assigns(v ssa.Value, depth int, path ...string) bool {
 	if v.Referrers() == nil {
 		return !engine.IsNilConst(v) // other code can change the request in a package variable
@@ -513,7 +514,7 @@ func assigns(v ssa.Value, depth int, path ...string) bool {
 		case *ssa.DebugRef, *ssa.BinOp:
 			return false
 		case *ssa.UnOp:
-			return x.Op != token.MUL // a copy of the struct
+			return x.Op != token.MUL || len(path) > 1 // a copy of the struct, which has the same pointers
 		case *ssa.Return:
 			return depth > 0 // the caller has the result as a different value
 		case *ssa.FieldAddr:
@@ -532,7 +533,7 @@ func assigns(v ssa.Value, depth int, path ...string) bool {
 			})
 		case ssa.CallInstruction:
 			callee := engine.CalleeOf(x.Common())
-			if callee != nil && callee.Pkg() != nil && slices.Contains([]string{"net/http", "net/url"}, callee.Pkg().Path()) {
+			if callee != nil && callee.Pkg() != nil && slices.Contains([]string{"net/http", "net/url"}, callee.Pkg().Path()) && callee.Name() != "UnmarshalBinary" {
 				return false
 			}
 			fn := x.Common().StaticCallee()

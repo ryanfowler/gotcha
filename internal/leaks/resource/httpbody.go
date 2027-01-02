@@ -133,7 +133,7 @@ func checkHTTPRespCall(c *inspect.Checker, fn *ssa.Function, call *ssa.Call) {
 // server is usually a part of the same program, often sends only a status, and gotcha does not examine what it sends.
 func readsBody(bodies []ssa.Value) bool {
 	return slices.ContainsFunc(bodies, func(body ssa.Value) bool {
-		return slices.ContainsFunc(*body.Referrers(), func(ref ssa.Instruction) bool {
+		return body.Referrers() != nil && slices.ContainsFunc(*body.Referrers(), func(ref ssa.Instruction) bool {
 			call, ok := ref.(ssa.CallInstruction)
 			if !ok {
 				return false
