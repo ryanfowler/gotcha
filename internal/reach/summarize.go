@@ -638,11 +638,11 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 	}
 	last := 0
 	for i, arg := range args {
-		var obj *claim.Object
+		var a callArg
 		if o, ok := claim.ObjectOf(arg, site.Caller); ok && claim.Refers(arg.Type()) {
-			obj, last = &o, i+1
+			a, last = callArg{Object: o, Set: true}, i+1
 		}
-		c.Args = append(c.Args, obj)
+		c.Args = append(c.Args, a)
 		if _, deferred := site.Instr.(*ssa.Defer); deferred || !claim.Refers(arg.Type()) {
 			continue
 		}
@@ -654,7 +654,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		}
 		if fi.NewAt(arg, site.Instr) {
 			c.New = append(c.New, i)
-		} else if obj != nil && obj.Global == "" && obj.Path == "" && site.Caller.Parent() == nil && fi.NewIfParamAt(obj.Param, arg, site.Instr) {
+		} else if a.Set && a.Global == "" && a.Path == "" && site.Caller.Parent() == nil && fi.NewIfParamAt(a.Param, arg, site.Instr) {
 			c.Fwd = append(c.Fwd, i)
 		}
 	}

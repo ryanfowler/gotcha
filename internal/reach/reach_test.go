@@ -72,13 +72,13 @@ func CallShared() {
 			if !slices.Equal(c.Fwd, []int{0}) {
 				t.Errorf("call %+v: Fwd = %v, want [0]", c, c.Fwd)
 			}
-			if len(c.Args) != 1 || c.Args[0] == nil || c.Args[0].Param != 0 {
+			if len(c.Args) != 1 || !c.Args[0].Set || c.Args[0].Param != 0 {
 				t.Errorf("call %+v: Args = %+v, want [{Param:0}]", c, c.Args)
 			}
 		}
 		if c.Caller == "p.InitShared" && c.Callee == "p.InitShared$1" {
 			foundSharedFwd = true
-			if !c.Same || !slices.Equal(c.Fwd, []int{0}) || len(c.Args) != 1 || c.Args[0] == nil || c.Args[0].Param != 0 {
+			if !c.Same || !slices.Equal(c.Fwd, []int{0}) || len(c.Args) != 1 || !c.Args[0].Set || c.Args[0].Param != 0 {
 				t.Errorf("shared fwd call = %+v, want Same=true Fwd=[0] Args=[{Param:0}]", c)
 			}
 		}
@@ -139,7 +139,7 @@ func TestFindSharedIgnoresArgsOnSameFrame(t *testing.T) {
 				Caller: "p.handle",
 				Callee: "p.handle$1",
 				Same:   true,
-				Args:   []*claim.Object{{Param: 1}},
+				Args:   []callArg{{Object: claim.Object{Param: 1}, Set: true}},
 				Fwd:    []int{0},
 			},
 		},

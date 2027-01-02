@@ -65,8 +65,8 @@ type pkgNode struct {
 	without []string
 }
 
-// pkgResult is the result of the analysis of a root package. The cache stores it as
-// JSON.
+// pkgResult is the result of the analysis of a root package. The cache stores it
+// with encoding/gob.
 type pkgResult struct {
 	Findings []claim.Finding           `json:"findings,omitempty"`
 	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`

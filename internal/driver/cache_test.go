@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"go/build"
+	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/ryanfowler/gotcha/internal/claim"
+	"github.com/ryanfowler/gotcha/internal/reach"
 	"github.com/ryanfowler/gotcha/internal/report"
 )
 
@@ -426,5 +429,153 @@ func TestCacheKeyOfBuildDefault(t *testing.T) {
 	after := openCache(t.TempDir(), s, "", time.Now())
 	if before.configHash == after.configHash || before.factConfigHash == after.factConfigHash {
 		t.Error("the keys do not depend on build.Default")
+	}
+}
+
+// TestCachePkgResultGob checks that gob round-trips pkgResult cleanly, clears
+// every field tagged `json:"-"` without changing the live value, and preserves
+// zero-value pointers and callArgs.
+func TestCachePkgResultGob(t *testing.T) {
+	summary := &reach.Summary{
+		Package: "example.com/p",
+		Needs:   []string{"example.com/dep"},
+		Values:  []string{},
+		Serving: nil,
+		Ifaces:  map[string][]string{},
+		Widened: nil,
+	}
+	// Populate unexported slice elements (call.Args with Set: true and zero
+	// claim.Object, and lockAcq.At pointing to a zero claim.Object) via reflect.
+	sv := reflect.ValueOf(summary).Elem()
+	callsField := sv.FieldByName("Calls")
+	callVal := reflect.New(callsField.Type().Elem()).Elem()
+	callVal.FieldByName("Caller").SetString("p.F")
+	argsField := callVal.FieldByName("Args")
+	argVal := reflect.New(argsField.Type().Elem()).Elem()
+	argVal.FieldByName("Set").SetBool(true)
+	argsField.Set(reflect.Append(argsField, argVal))
+	callsField.Set(reflect.Append(callsField, callVal))
+
+	acqsField := sv.FieldByName("LockAcqs")
+	acqVal := reflect.New(acqsField.Type().Elem()).Elem()
+	acqVal.FieldByName("Func").SetString("p.F")
+	acqVal.FieldByName("At").Set(reflect.ValueOf(&claim.Object{}))
+	acqsField.Set(reflect.Append(acqsField, acqVal))
+
+	res := pkgResult{
+		Findings: []claim.Finding{{
+			Finding: report.Finding{
+				Rule:    report.RuleResourceLeak,
+				Package: "example.com/p",
+				Pos:     token.Pos(42),
+				Func:    "p.F",
+			},
+			Func: "claim.F",
+		}},
+		Reach: summary,
+	}
+
+	// Set any other exported field tagged `json:"-"` reachable from pkgResult to
+	// a non-zero value so that adding a new `json:"-"` field fails this test.
+	var populateIgnored func(v reflect.Value)
+	populateIgnored = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if !v.IsNil() {
+				populateIgnored(v.Elem())
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				populateIgnored(v.Index(i))
+			}
+		case reflect.Struct:
+			typ := v.Type()
+			for i := range typ.NumField() {
+				f := typ.Field(i)
+				fv := v.Field(i)
+				if !f.IsExported() {
+					continue
+				}
+				if f.Tag.Get("json") == "-" && fv.IsZero() {
+					switch fv.Kind() {
+					case reflect.Int, reflect.Int64:
+						fv.SetInt(1)
+					case reflect.String:
+						fv.SetString("ignored")
+					case reflect.Bool:
+						fv.SetBool(true)
+					case reflect.Slice:
+						fv.Set(reflect.MakeSlice(fv.Type(), 1, 1))
+					}
+					continue
+				}
+				populateIgnored(fv)
+			}
+		}
+	}
+	populateIgnored(reflect.ValueOf(&res))
+
+	c := &diskCache{dir: t.TempDir()}
+	key := strings.Repeat("ab", sha256.Size)
+	c.put(key, res)
+
+	// Live res must remain unchanged.
+	if res.Findings[0].Finding.Pos != token.Pos(42) || res.Findings[0].Finding.Func != "p.F" || res.Findings[0].Func != "claim.F" || len(res.Reach.Needs) != 1 {
+		t.Fatalf("put modified live pkgResult: Pos=%v Finding.Func=%q Func=%q Needs=%v", res.Findings[0].Finding.Pos, res.Findings[0].Finding.Func, res.Findings[0].Func, res.Reach.Needs)
+	}
+
+	got, ok := c.get(key)
+	if !ok {
+		t.Fatal("cache get missed")
+	}
+	if got.Findings[0].Func != "claim.F" {
+		t.Errorf("decoded claim.Finding.Func = %q, want %q", got.Findings[0].Func, "claim.F")
+	}
+
+	// Every field tagged `json:"-"` must be zero in the decoded result.
+	var checkIgnored func(v reflect.Value, path string)
+	checkIgnored = func(v reflect.Value, path string) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if !v.IsNil() {
+				checkIgnored(v.Elem(), path)
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				checkIgnored(v.Index(i), fmt.Sprintf("%s[%d]", path, i))
+			}
+		case reflect.Struct:
+			typ := v.Type()
+			for i := range typ.NumField() {
+				f := typ.Field(i)
+				if !f.IsExported() {
+					continue
+				}
+				fv := v.Field(i)
+				fp := path + "." + f.Name
+				if f.Tag.Get("json") == "-" {
+					if !fv.IsZero() {
+						t.Errorf("cached field %s (json:\"-\") = %v, want zero", fp, fv.Interface())
+					}
+					continue
+				}
+				checkIgnored(fv, fp)
+			}
+		}
+	}
+	checkIgnored(reflect.ValueOf(&got), "pkgResult")
+
+	// Verify callArg{Set: true} with zero claim.Object and lockAcq.At -> zero claim.Object.
+	gsv := reflect.ValueOf(got.Reach).Elem()
+	gArgs := gsv.FieldByName("Calls").Index(0).FieldByName("Args")
+	if gArgs.Len() != 1 || !gArgs.Index(0).FieldByName("Set").Bool() || !gArgs.Index(0).FieldByName("Object").IsZero() {
+		t.Errorf("decoded call.Args = %+v, want [{Object:{} Set:true}]", gArgs.Interface())
+	}
+	gAt := gsv.FieldByName("LockAcqs").Index(0).FieldByName("At")
+	if gAt.IsNil() || !gAt.Elem().IsZero() {
+		t.Errorf("decoded lockAcq.At = %+v, want non-nil pointer to zero Object", gAt.Interface())
+	}
+	if len(got.Reach.Values) != 0 || len(got.Reach.Serving) != 0 || len(got.Reach.Ifaces) != 0 || len(got.Reach.Widened) != 0 {
+		t.Errorf("empty/nil slices or maps changed: %+v", got.Reach)
 	}
 }

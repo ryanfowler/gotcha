@@ -9,7 +9,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
-func receiver(path string) []*claim.Object { return []*claim.Object{{Path: path}} }
+func receiver(path string) []callArg { return []callArg{{Object: claim.Object{Path: path}, Set: true}} }
 
 // TestRunsOfRecursion checks that the places of a recursion have the same runs, whichever place the walk examines first.
 func TestRunsOfRecursion(t *testing.T) {
