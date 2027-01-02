@@ -852,7 +852,7 @@ func TestParseOrderDeterministic(t *testing.T) {
 // A panic after the analysis of the packages is an error, and does not end the process.
 func TestPanicInCompleteProgram(t *testing.T) {
 	var broken *suite.Suite // its methods read a nil pointer
-	if _, _, err := (&run{}).settle(t.Context(), broken, true); err == nil || !strings.Contains(err.Error(), "internal error of gotcha") {
+	if _, _, err := (&run{}).settle(t.Context(), broken, true, noProgress{}); err == nil || !strings.Contains(err.Error(), "internal error of gotcha") {
 		t.Errorf("err = %v, want an internal error", err)
 	}
 }

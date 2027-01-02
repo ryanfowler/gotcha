@@ -887,7 +887,7 @@ func (p *Program) findShared() {
 				continue
 			}
 			for i, arg := range c.Args {
-				if arg == nil {
+				if !arg.Set {
 					continue
 				}
 				path := arg.Path

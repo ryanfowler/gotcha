@@ -4361,6 +4361,10 @@ different object, path, or package.
   and ran the complete `finish` pass again only to observe calls to `Program.doubts`. Recording each different function and doubt of an access once during
   `Finish` and reusing the same `Program` cut warm-run user instructions by 11.1 % on `syncthing`, 8.9 % on `moby ./daemon/...`, and 7.5 % on
   `consul`, with peak RSS down 12 to 23 %.
+- `diskCache.get` decoded 12 to 57 MB of JSON root cache entries (`pkgResult`) on every warm run. Replacing `call.Args []*claim.Object` with a value
+  slice `[]callArg` and encoding `pkgResult` with `encoding/gob` (clearing `json:"-"` fields before storing) cut warm-run user instructions by a
+  further 11.0 % on `nats-server`, 8.1 % on `consul`, 6.6 % on `moby ./daemon/...`, and 5.2 % on `syncthing`, and reduced root cache entry sizes by
+  9 to 12 %.
 
 ## Faster search for request races
 

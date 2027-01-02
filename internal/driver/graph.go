@@ -65,8 +65,8 @@ type pkgNode struct {
 	without []string
 }
 
-// pkgResult is the result of the analysis of a root package. The cache stores it as
-// JSON.
+// pkgResult is the result of the analysis of a root package. The cache stores it
+// with encoding/gob.
 type pkgResult struct {
 	Findings []claim.Finding           `json:"findings,omitempty"`
 	Matrices []report.LockMatrixReport `json:"matrices,omitempty"`
@@ -223,7 +223,7 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 // decide analyzes the roots with a doubt in asked again, and decides these doubts. The summary of a package does not have the answers for all
 // its doubts, because only the complete program shows which of them matter. The rest of its results stays. decide reports whether there was
 // such a root.
-func (r *run) decide(ctx context.Context, asked map[string]bool) (isNew bool, err error) {
+func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progress) (isNew bool, err error) {
 	maps.Copy(r.asked, asked)
 	for _, n := range r.all {
 		if n.isRoot && n.pkgErr == nil {
@@ -236,7 +236,17 @@ func (r *run) decide(ctx context.Context, asked map[string]bool) (isNew bool, er
 	if !isNew {
 		return false, nil
 	}
-	return true, r.processAll(ctx, selectWork(r.all, r.cache), noProgress{})
+	work := selectWork(r.all, r.cache)
+	roots := 0
+	for _, n := range work {
+		if n.isRoot && !n.cached {
+			roots++
+		}
+	}
+	progress.Packages(len(work), len(work) > roots)
+	err = r.processAll(ctx, work, progress)
+	progress.Stage("settling findings")
+	return true, err
 }
 
 // processAll processes the nodes, each one after its imports. It stops after the

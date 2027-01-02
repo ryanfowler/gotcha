@@ -229,6 +229,13 @@ type root struct {
 	Of string `json:"o,omitempty"`
 }
 
+// callArg is one argument of a call. Set is false if the argument has no name
+// in the caller.
+type callArg struct {
+	claim.Object
+	Set bool
+}
+
 // call is one call, or the creation of a function literal.
 type call struct {
 	Caller string `json:"c"`
@@ -247,8 +254,8 @@ type call struct {
 	Open bool `json:"od,omitempty"`
 	at   int  // names the instruction for Summary.Examine, or is 0
 	// Args holds the objects that the call passes, by the index of the
-	// parameter. A nil entry is an object that has no name in the caller.
-	Args []*claim.Object `json:"a,omitempty"`
+	// parameter. An entry with Set == false is an object that has no name in the caller.
+	Args []callArg `json:"a,omitempty"`
 	// Same is true for a function literal, which uses the frame of Caller.
 	Same bool `json:"s,omitempty"`
 	// Async is true if the callee runs in a goroutine of its own.

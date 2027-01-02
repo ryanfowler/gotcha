@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -785,18 +786,37 @@ func (c *diskCache) get(key string) (res pkgResult, ok bool) {
 	if !ok {
 		return pkgResult{}, false
 	}
-	if err := json.Unmarshal(data, &res); err != nil {
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&res); err != nil {
 		return pkgResult{}, false
 	}
 	return res, true
 }
 
+// cacheableResult returns a copy of res with fields tagged `json:"-"` cleared,
+// without modifying res (which the current run still uses).
+func cacheableResult(res pkgResult) pkgResult {
+	if len(res.Findings) > 0 {
+		findings := slices.Clone(res.Findings)
+		for i := range findings {
+			findings[i].Finding.Pos = 0
+			findings[i].Finding.Func = ""
+		}
+		res.Findings = findings
+	}
+	if res.Reach != nil && res.Reach.Needs != nil {
+		cp := *res.Reach
+		cp.Needs = nil
+		res.Reach = &cp
+	}
+	return res
+}
+
 func (c *diskCache) put(key string, res pkgResult) {
-	data, err := json.Marshal(res)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(cacheableResult(res)); err != nil {
 		return
 	}
-	c.putFramed(c.entryPath(key), resultFileMagic, data)
+	c.putFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
 }
 
 func writeAtomicFile(path string, data []byte) {
