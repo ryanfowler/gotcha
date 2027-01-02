@@ -9,8 +9,11 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
 )
 
 // namedNode is a Node with names for the next nodes.
@@ -119,4 +122,77 @@ func parameter(k *key) { use(k.data[:]) }
 			}
 		}
 	}
+}
+
+// TestBoundMethodFactExport checks that a method used as a bound method value
+// exports facts from the method itself (with the receiver at Param 0), not from
+// the synthetic $bound wrapper whose parameter indices are shifted.
+func TestBoundMethodFactExport(t *testing.T) {
+	t.Parallel()
+	const pSrc = `package p
+
+import "os"
+
+type Writer struct{}
+
+func (w *Writer) Open(name string, flag bool) error {
+	if flag {
+		_, err := os.Open(name)
+		return err
+	}
+	return nil
+}
+
+func Use(w *Writer, name string, flag bool) error {
+	fn := w.Open
+	return fn(name, flag)
+}
+`
+	const qSrc = `package q
+
+import "p"
+
+func Call(w *p.Writer, name string, flag bool) error {
+	return w.Open(name, flag)
+}
+`
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": pSrc, "p/p.s": "", "q/q.go": qSrc, "q/q.s": ""})
+	analyzertest.Run(t, dir, &analysis.Analyzer{
+		Name:     "testboundfact",
+		Doc:      "checks CanFail parameter index for bound methods",
+		Requires: []*analysis.Analyzer{Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			if pass.Pkg.Path() != "q" {
+				return nil, nil
+			}
+			res := pass.ResultOf[Analyzer].(*Results)
+			var openFn *ssa.Function
+			for _, fn := range res.prog.Funcs {
+				if fn.Name() == "Call" {
+					for _, b := range fn.Blocks {
+						for _, instr := range b.Instrs {
+							if call, ok := instr.(*ssa.Call); ok {
+								openFn = call.Call.StaticCallee()
+							}
+						}
+					}
+				}
+			}
+			if openFn == nil {
+				t.Fatal("missing call to (*Writer).Open")
+			}
+			ways := res.failures.waysOf(openFn)
+			if len(ways) == 0 {
+				t.Fatalf("missing CanFail ways for %v", openFn)
+			}
+			for _, w := range ways {
+				for _, need := range w.Needs {
+					if need.Param != 2 {
+						t.Errorf("got Param=%d in %+v, want 2 (flag, not shifted by $bound)", need.Param, w)
+					}
+				}
+			}
+			return nil, nil
+		},
+	}, "q")
 }

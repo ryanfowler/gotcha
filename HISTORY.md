@@ -4449,6 +4449,10 @@ different object, path, or package.
   identical.
 - Two parts stay slow, but only in unusual code. 400 locks, one in the other, need 4 GB of memory. 400 goroutines that leak in a function with 400
   return statements need 35 s.
+- Rejected shortcut for `WayToReturn` (#734): a second walk with `sources` checked whether all reached returns were forced, skipping per-return walks.
+  Random testing (900 functions, 5,100 queries) found 14 wrong results from two causes: setting `sources` unconditionally caused `startsLoop` to change
+  `Loop` nodes to `All` (marking extra returns as forced), and skipping `w.starts()` turned an open finding into a false proof after the blind walk.
+  Because real projects rarely hit this path, any future shortcut must reuse the graph built by `Walk` for the same query rather than run a second walk.
 
 ## A test for the growth of the work
 
