@@ -467,7 +467,7 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 		return w.valueSucceeds(call.Value, "", call.Args)
 	}
 	// The objects that the function assigns tell more than those of the complete program.
-	if callees, known := w.f.methodsOf(call); known && len(inField(w.f.unchanged(call.Value))) == 0 {
+	if callees, known := w.f.methodsOf(call); known && len(w.f.r.inField(w.f.unchanged(call.Value))) == 0 {
 		args := append([]ssa.Value{nil}, call.Args...)
 		if !every(callees, func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) }) {
 			return false
@@ -488,14 +488,14 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		// The values of the field can have a type without the method.
 		return w.functionSucceeds(methodOfType(w.f.r.prog.SSA.Pkg, t, method), append([]ssa.Value{v}, args...))
 	}
-	if values := inField(v); len(values) > 0 {
+	if values := w.f.r.inField(v); len(values) > 0 {
 		if slices.Contains(w.fields, v) || len(w.fields) >= maxObjectDepth {
 			return true // the field gets a function that uses it: the other values tell
 		}
 		called := w.called
 		w.fields, w.called = append(w.fields, v), nil // an answer depends on the fields
 		defer func() { w.fields, w.called = w.fields[:len(w.fields)-1], called }()
-		return every(values, func(value ssa.Value) bool { return w.valueSucceeds(value, method, args) })
+		return every(values, func(value ssa.Value) bool { return !isNilCallee(value) && w.valueSucceeds(value, method, args) })
 	}
 	if method != "" {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
@@ -513,6 +513,11 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// isNilCallee reports whether v is a nil function or a nil interface. A call of it always panics.
+func isNilCallee(v ssa.Value) bool {
+	return engine.IsNilConst(v) && (isFunction(v.Type()) || types.IsInterface(v.Type()))
 }
 
 // argumentSucceeds is valueSucceeds for an argument of a call. A method can give itself to the function that it calls, thus this has a limit.
@@ -596,7 +601,7 @@ func (w *view) libraryCallSucceeds(fn *ssa.Function, args []ssa.Value) bool {
 			}
 		}
 		return true
-	case w.exact && !acceptsText(fn, args, engine.Origin):
+	case w.exact && acceptsText(fn, args, engine.Origin) != Possible:
 		return false
 	}
 	always := w.f.alwaysOf(fn)

@@ -129,9 +129,11 @@ type sources struct {
 	ofStore bool
 	// asker is the search for which this one looks in different code, or nil.
 	asker *sources
-	calls *stack
-	brief bool     // see Results.ShortDoubtAt
-	needs []Source // of the conditions of the way
+	// giving is the load for which the search looks for the last store, or nil; see gives.
+	giving ssa.Instruction
+	calls  *stack
+	brief  bool     // see Results.ShortDoubtAt
+	needs  []Source // of the conditions of the way
 	// earlier has what the way knows about the other results of a call.
 	earlier []sibling
 	// ofLength tells that outside is about the length of a list, and not about its elements.

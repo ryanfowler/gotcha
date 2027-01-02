@@ -3664,6 +3664,9 @@ other searches have a small limit, or remember their values.
 `canSucceed` in `internal/outcome` still doubled for `err = errors.Join(err, err)`: 25 such lines needed 71 seconds. Its exact search did not use the
 memory of the first search, because its answer also depends on the way to the call. It now keeps its answers until the end of one question.
 
+The search for the line of a condition (`testedPart` in `internal/outcome`) had this problem too, for a condition such as `(a || b) && (a || b) && ...`.
+Now it remembers the number of each block.
+
 ## A body that the code replaced
 
 `use-after-cancel` gave a proven finding for correct code: the function read the response, called `cancel()`, stored `io.NopCloser(bytes.NewReader(data))` in
@@ -4119,6 +4122,72 @@ a goroutine from the `go` statement, and this copy did not have the conditions a
   The finding stays proven if the code shows a second run: two calls, a loop, or a request handler.
 - If each of two function values starts one of the two runs, the program possibly selects one of them, as it selects a command. The finding is then
   `likely` too. This does not apply to two methods of interfaces, because a program usually starts all its services.
+
+## Five wrong answers about the success of a call
+
+A review of `internal/outcome` found programs with the wrong level. Real leaks were only `likely`, or a level was `proven` without a run that shows it.
+
+**Texts with a constant part.** `acceptsText` had four sample texts. If all of them failed, this counted as a proof that no text can succeed. An
+argument that is not constant, such as the layout of `time.Parse`, had the same effect. Thus `time.Parse("2006-01-02", year+"-01-01")` and
+`net.ParseCIDR("10.0."+subnet+"/24")` seemed to fail always. The function now gives one of three answers:
+
+- Possible: a text with samples in the place of the unknown parts has no error. Each function has its own samples. Those of `time.Parse` come from the
+  layout. Each unknown part can have a different sample. An argument that the program does not show can have each value.
+- Impossible: no text with these constant parts can succeed. gotcha knows this for integers with a known base, for hexadecimal data, and for
+  `strconv.ParseBool`, because their samples are complete. It also knows the letters of some functions, and a wrong start of JSON.
+- Unclear: the samples fail, but this proves nothing. The finding is then `likely`.
+
+Three smaller mistakes in the same code: `strconv.ParseFloat(text, 32)` was examined with 64 bits, which gave a false proof for `"1e39"+text`. The
+result of `fmt.Sprintf` with an unknown format counted as an empty text. An integer in a format could have the text `a`.
+
+A text that is completely known but empty, as in `os.Open(fmt.Sprintf(""))`, had no parts and counted as Possible. It now has one empty part. A
+`fmt.Sprintf` with only a format gives the text of the format.
+
+- Accepted limit: with four unknown parts that need different samples, the search can end at its limit. The answer is then Unclear.
+- Accepted limit: base64, certificates, and XML have no samples, so a constant part always gives Unclear.
+
+**The zero value of a field.** After `var h holder; if flag { h.fn = open }`, the field is nil if `flag` is false. The list of the possible values had only
+`open`, so a call of `h.fn` with `!flag` had a proof, although it always panics. The list now has the zero value if a run gets from the start of the
+object to the call without a store. A constructor can also give such an object.
+
+- The zero value does not count after `if h.fn != nil`, and if the conditions around the call are also those of a store.
+- These conditions must read the same state of the same object, and nothing may change it between them. After `if flag { h.fn = open }; *p = true`, a
+  call in `if flag` can find nil, if `p` is the address of `flag`. The conditions of the call also exclude stores: after `if a || b { h.fn = open }`,
+  a call in `if !a && !b` always finds nil.
+- Two conditions are equal if they do the same calculation, as in two times `n == 1`, `n > 0`, or `case 1`. One pass over the function finds the last
+  change of the state before each block. A search for each pair of conditions took more than a minute for a function with 200 equal conditions.
+- Accepted limit: each call counts as a change of a package variable, or of a field of an object that other code has. A real leak is then only `likely`.
+- Accepted limit: if the conditions are related in a different way, such as `n == 1` and `n > 0`, a real leak is only `likely`.
+- In a loop, the search for the last store asked for the same call again in each iteration, and had no end in a minute. Such an inner question now
+  has no answer, so the finding can stay `likely`.
+
+**A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
+`if flag { c.on = true }` or a call of a method that sets the field comes between them. Such a change now makes the answer Unclear, and a finding that
+needs the field is `likely`.
+
+- Rejected: a proof from the values that the field can have at the call. Each store and each field was examined alone, but the stores and the conditions
+  of one run depend on each other. This gave false proofs in five forms, with `c.on` false before the code and a leak in `open` if it is true:
+  - Two stores have the same condition: `if flag { c.on = true }; if flag { c.on = false }; open(c)`.
+  - The condition of the store is in a method: `c.enable(flag); if !flag { open(c) }`.
+  - The condition of the call is in a function between them: `if flag { c.enable() }; middle(c, flag)`, and `middle` calls `open` if `!flag`.
+  - The leak needs two fields: `if flag { c.a = true; c.b = true }; open(c)`, and the condition is `c.a && !c.b`.
+  - Both branches of a method store the same value: `c.on` is true, and `c.set(flag)` always makes it false.
+- A correct version needs one search for a complete run. No project of the scans showed a gain from such a proof.
+- Accepted limit: a real leak of this form is only `likely`.
+
+**Functions with many callers.** gotcha knew at most 64 chains of calls to a function. If these did not permit a way, the finding was `likely`, also if the
+next caller permits it. It now looks at up to 1024 chains, but only if none of the first 64 permits the way. So there is almost no cost.
+
+- The list never hides a finding. It only adds a doubt, so a list that is not complete gives no false proof.
+- Accepted limit: if none of the first 1024 chains permits the way, the finding is `likely`.
+
+**A value that the code replaces soon.** After `p.on = true; fmt.Println(p); p.on = false`, no code of the package seems to see `true`. But `Println` calls the
+method `String` of `p`, which can read the field. A library function that gets an object in an interface now counts as code that sees the value, if the
+interface has methods, or if the object has a method that libraries call for each value, such as `String` or `MarshalJSON`.
+
+- Not changed: a load between the two stores in the same function. No example showed a wrong level because of it.
+- Accepted limit: a store to the complete object through an alias in an array, and `fmt.Println([]*T{p})`, do not count. Both are rare, and only the
+  level is then too low.
 
 ## Uses of a field near its lock
 

@@ -70,6 +70,7 @@ type Results struct {
 	ordered     sync.Map     // the instruction to its ways; see waysTo
 	runners     sync.Map     // the question to map[*ssa.Function]bool; see runnersOf
 	changers    sync.Map     // the place to map[*ssa.Function]bool; see changersOf
+	parts       sync.Map     // the values of fields, by load; see partsIn
 	callersOnce sync.Once
 	callers     map[*ssa.Function][]*ssa.Function // see callersOf
 	dynamic     map[string][]*ssa.Function        // the functions that call an interface or a function value; see dynamicKey

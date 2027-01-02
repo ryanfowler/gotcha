@@ -1,6 +1,8 @@
 package leaks_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ryanfowler/gotcha/internal/analyzertest"
@@ -84,6 +86,21 @@ func Close(name, text string) error {
 	}
 	return f.Close()
 }`,
+		"condition with many parts": `
+import "os"
+
+func Close(name string, n int) error {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	if (n > 1 || name == "a") &&
+		(n > 1 || name == "a") && // 40 times
+		name != "b" {
+		return nil
+	}
+	return f.Close()
+}`,
 		"text without a constant part": `
 import "os"
 
@@ -152,12 +169,68 @@ func Close(name string) error {
 	}
 	return f.Close()
 }`,
+		"function of a field in a loop": `
+import "os"
+
+type step struct{ run func() error }
+
+func good() error { return nil }
+
+func Close(name string) error {
+	f, err := os.Open(name) // want "is not closed"
+	if err != nil {
+		return err
+	}
+	for i := range 9 {
+		var s step
+		if i == 1 {
+			s.run = good
+		}
+		if err := s.run(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runRule(t, report.RuleResourceLeak, analyzertest.RepeatLines("package p\n"+code+"\n"))
 		})
 	}
+}
+
+// TestManyEqualConditions has a function with many conditions that read the same state, and many fields with a function. The search for the
+// values of the fields is the subject, and not the result.
+func TestManyEqualConditions(t *testing.T) {
+	t.Parallel()
+	var fields, stores, calls strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&fields, "\tf%d func() error\n", i)
+		fmt.Fprintf(&stores, "\tif o.on {\n\t\th.f%d = good\n\t}\n", i)
+		fmt.Fprintf(&calls, "\tif o.on {\n\t\tif err := h.f%d(); err == nil {\n\t\t\treturn nil\n\t\t}\n\t}\n", i)
+	}
+	guards := strings.Repeat("\tif !o.on {\n\t\treturn f.Close()\n\t}\n", 150)
+	runRule(t, report.RuleResourceLeak, `package p
+
+import "os"
+
+type options struct{ on bool }
+
+type holder struct {
+`+fields.String()+`}
+
+func good() error { return nil }
+
+func Close(name string, o *options) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	var h holder
+`+guards+stores.String()+calls.String()+`	return f.Close()
+}
+`)
 }
 
 // TestDoubledValuesOfRules is TestDoubledValues for the searches of single rules.

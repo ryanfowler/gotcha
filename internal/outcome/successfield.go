@@ -61,16 +61,27 @@ func (in *frame) enter(call *ssa.Call) *frame {
 
 // inField returns the values that the program assigns to v, a field of an object or a variable of the function, or of an object of which this
 // one is a copy. It returns nothing for a different value, and if code that it does not know possibly assigns one.
-func inField(v ssa.Value) []ssa.Value {
+func (r *Results) inField(v ssa.Value) []ssa.Value {
 	var values []ssa.Value
-	for _, p := range partsIn(v) {
+	for _, p := range r.partsIn(v) {
 		values = append(values, p.v)
 	}
 	return values
 }
 
-// partsIn is inField with the way of each value.
-func partsIn(v ssa.Value) []part {
+// partsIn is inField with the way of each value. The caller must not change the result.
+func (r *Results) partsIn(v ssa.Value) []part {
+	if known, ok := r.parts.Load(v); ok {
+		return known.([]part)
+	}
+	parts := findParts(v)
+	if _, isLoad := v.(*ssa.UnOp); isLoad {
+		r.parts.Store(v, parts) // the walks ask again in each of their states
+	}
+	return parts
+}
+
+func findParts(v ssa.Value) []part {
 	var values []part
 	parts := []part{{v: v}}
 	var through []selection
@@ -115,7 +126,13 @@ func partsIn(v ssa.Value) []part {
 				if !known {
 					return nil
 				}
+				made := madeAt(object)
+				excluded := excludedBefore(x, made)
+				stores = append(stores, startsOf(object, inObject, stores, x, excluded, 0)...)
 				for _, s := range lastBefore(stores, x) {
+					if s.at != made && !canAvoid(made, s.at, func(ssa.Instruction) bool { return false }, excluded) {
+						continue // the conditions around the load exclude the store
+					}
 					from := in
 					for _, call := range s.calls {
 						if from = from.enter(call); from == nil {
@@ -149,6 +166,14 @@ func objectAt(addr ssa.Value, path []int) (ssa.Value, []int) {
 			return nil, nil
 		}
 	}
+}
+
+// madeAt returns the instruction that makes an object of objectAt.
+func madeAt(object ssa.Value) ssa.Instruction {
+	if call, _ := resultOf(object); call != nil {
+		return call
+	}
+	return object.(ssa.Instruction)
 }
 
 // storesOf is storesTo for an object of objectAt. It also returns the stores of the constructor that made the object.
@@ -193,6 +218,46 @@ func storesOf(object ssa.Value, path []int, depth int) (stores []storeTo, known 
 	return stores, true
 }
 
+// startsOf returns a store for the zero value of the part with the path of the object, if the part can still have it at the instruction end. stores
+// has the known stores to the part, and excluded is the result of excludedBefore. A constructor can also give an object without a value in the part.
+func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instruction, excluded func(*ssa.If, bool) bool, depth int) []storeTo {
+	if slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && engine.Dominates(s.at, end) }) {
+		return nil
+	}
+	canKeep := func(made ssa.Instruction) bool {
+		return !isComparedWithNil(object, path, end) && canAvoid(made, end, func(instr ssa.Instruction) bool {
+			return slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && s.at == instr })
+		}, excluded)
+	}
+	call, index := resultOf(object)
+	if call == nil {
+		made, ok := object.(*ssa.Alloc)
+		if !ok {
+			return nil
+		}
+		zero := zeroAt(made.Type(), path)
+		if zero == nil || !canKeep(made) {
+			return nil
+		}
+		return []storeTo{{value: zero, at: made, store: made}}
+	}
+	if depth >= maxFieldCalls || !canKeep(call) {
+		return nil
+	}
+	var starts []storeTo
+	for _, ret := range returnsOf(call.Call.StaticCallee()) {
+		made, inMade := objectAt(ret.Results[index], path)
+		if made == nil {
+			continue // the nil of a failure
+		}
+		inner, _ := storesOf(made, inMade, depth+1)
+		for _, s := range startsOf(made, inMade, inner, ret, excludedBefore(ret, madeAt(made)), depth+1) {
+			starts = append(starts, storeTo{value: s.value, at: call, calls: append([]*ssa.Call{call}, s.calls...), store: s.store})
+		}
+	}
+	return starts
+}
+
 // returnsOf returns the return statements of fn.
 func returnsOf(fn *ssa.Function) []*ssa.Return {
 	var returns []*ssa.Return
@@ -221,7 +286,7 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	var last []storeTo
 	for _, s := range stores {
 		if comesBefore(s.at, end) && !slices.ContainsFunc(stores, func(later storeTo) bool {
-			return later.always && later.at != s.at && !canAvoid(s.at, later.at, end)
+			return later.always && later.at != s.at && !canAvoid(s.at, end, func(instr ssa.Instruction) bool { return instr == later.at }, nil)
 		}) {
 			last = append(last, s)
 		}
@@ -229,19 +294,20 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	return last
 }
 
-// canAvoid reports whether a run can get from the instruction start to the instruction end, and not through the instruction avoided. A
-// condition with constants has one result, for example in the first iteration of a loop.
-func canAvoid(start, avoided, end ssa.Instruction) bool {
+// canAvoid reports whether a run can get from the instruction start to the instruction end, and not through an instruction for which avoided is
+// true. A condition with constants has one result, for example in the first iteration of a loop. excluded tells which other results the run does
+// not have. It can be nil.
+func canAvoid(start, end ssa.Instruction, avoided func(ssa.Instruction) bool, excluded func(branch *ssa.If, holds bool) bool) bool {
 	type edge struct{ from, to *ssa.BasicBlock }
 	seen := make(map[edge]bool)
 	var enter func(e edge) bool
 	// visit continues after the first instructions of the block, which the run entered by the edge.
 	visit := func(e edge, instrs []ssa.Instruction) bool {
 		for _, instr := range instrs {
-			switch instr {
-			case avoided:
+			switch {
+			case avoided(instr):
 				return false
-			case end:
+			case instr == end:
 				return true
 			}
 		}
@@ -251,6 +317,10 @@ func canAvoid(start, avoided, end ssa.Instruction) bool {
 				if next = next[:1]; !constant.BoolVal(holds) {
 					next = e.to.Succs[1:]
 				}
+			} else if excluded != nil && excluded(branch, true) {
+				next = next[1:]
+			} else if excluded != nil && excluded(branch, false) {
+				next = next[:1]
 			}
 		}
 		return slices.ContainsFunc(next, func(to *ssa.BasicBlock) bool { return enter(edge{e.to, to}) })
