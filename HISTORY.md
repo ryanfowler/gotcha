@@ -3964,6 +3964,17 @@ Known gaps, all without a finding:
 - `ctx` is in a field, comes from `context.WithValue`, or other code gets its cancel function before the goroutine starts.
 - A helper examines `ctx.Err()`, or the other access is in a second goroutine.
 
+## One text for each type
+
+The facts of `internal/reach` name a type by its text. Before, this was the text of `types.TypeString`. It is different for `[]Alias` and `[]Mode`
+after `type Alias = Mode`, for `any` and `interface{}`, and for `func(a int)` and `func(b int)`. Thus gotcha did not see that a type implements an
+interface. If only one different type was left, a call through the interface had a proof with the method of this wrong type. Two types with one
+name in two functions also shared one entry.
+
+`engine.TypeText` gives two types one text only if they are identical. `internal/outcome` still uses numbers, because it needs no name in a fact.
+
+No finding changed on nats-server, moby, consul and syncthing.
+
 ## Code that an earlier step excludes
 
 `goroutine-race` proved a race in code that no run gets to, because of what the code did or gave before:

@@ -337,7 +337,7 @@ func (s *summarizer) function(fi *lockset.FuncInfo, locks guards) {
 				s.box(id, box)
 			}
 			if x, ok := instr.(*ssa.ChangeInterface); ok {
-				from, to := nameOf(x.X.Type()), nameOf(x.Type())
+				from, to := engine.TypeText(x.X.Type()), engine.TypeText(x.Type())
 				if !slices.Contains(s.Widened[to], from) {
 					s.Widened[to] = append(s.Widened[to], from)
 				}
@@ -653,7 +653,7 @@ func (s *summarizer) call(c call, fi *lockset.FuncInfo, site *lockset.CallSite, 
 		if !ok {
 			return // a type parameter
 		}
-		c.Iface = nameOf(common.Value.Type())
+		c.Iface = engine.TypeText(common.Value.Type())
 		c.Method = methodKey(common.Method)
 		c.Unknown = !site.Async && s.prog.UnknownCallee(site.Instr)
 		if s.Ifaces[c.Iface] == nil {
@@ -740,20 +740,8 @@ func (s *summarizer) sharedFrame(start ssa.CallInstruction, fn *ssa.Function, fr
 	return shared
 }
 
-// methodKey names a method by the things that decide whether a type has it. The
-// names of the parameters do not count.
-func methodKey(m *types.Func) string {
-	var key strings.Builder
-	key.WriteString(m.Name())
-	for _, tuple := range []*types.Tuple{m.Signature().Params(), m.Signature().Results()} {
-		key.WriteByte('(')
-		for i := range tuple.Len() {
-			key.WriteString(types.TypeString(tuple.At(i).Type(), nil) + ",")
-		}
-		key.WriteByte(')')
-	}
-	return key.String()
-}
+// methodKey names a method by the things that decide whether a type has it.
+func methodKey(m *types.Func) string { return m.Name() + engine.TypeText(m.Signature()) }
 
 // box records a conversion to an interface. A value that has the method ServeHTTP is
 // then a request handler, unless the code uses it only as an io.Writer or as another
@@ -781,7 +769,7 @@ func onlyPrinted(box *ssa.MakeInterface) bool {
 // record adds the methods of t to Boxed. It returns the method ServeHTTP of t if t
 // itself has one that handles a request, or "".
 func (s *summarizer) record(t types.Type) (handler string) {
-	name := nameOf(t)
+	name := engine.TypeText(t)
 	if known, ok := s.handlers[name]; ok {
 		return known
 	}
@@ -1037,7 +1025,7 @@ func typeName(t types.Type) string {
 	if !claim.Refers(t) || isController(engine.Deref(t)) {
 		return ""
 	}
-	return nameOf(engine.Deref(t))
+	return engine.TypeText(engine.Deref(t))
 }
 
 // isController reports whether t embeds the controller type of Beego, which

@@ -511,7 +511,7 @@ func (f *follower) call(p place, x ssa.CallInstruction) bool {
 			f.through = append(f.through, claim.FuncID(callee))
 		}
 		if common.IsInvoke() {
-			f.within = append(f.within, caller{Iface: nameOf(common.Value.Type()), Method: methodKey(common.Method)})
+			f.within = append(f.within, caller{Iface: engine.TypeText(common.Value.Type()), Method: methodKey(common.Method)})
 		}
 		if made := x.Value(); made != nil && isHandler(made.Type()) {
 			f.uses(p.in(made))

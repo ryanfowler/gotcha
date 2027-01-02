@@ -30,12 +30,12 @@ func elementOf(container ssa.Value) element {
 	if ptr, ok := t.(*types.Pointer); ok { // to an array
 		t = ptr.Elem().Underlying()
 	}
-	return element(types.TypeString(t, nil))
+	return element(engine.TypeText(t))
 }
 
 func pointeeOf(addr ssa.Value) pointee {
 	if ptr, ok := addr.Type().Underlying().(*types.Pointer); ok {
-		return pointee(types.TypeString(ptr.Elem(), nil))
+		return pointee(engine.TypeText(ptr.Elem()))
 	}
 	return ""
 }
@@ -191,7 +191,7 @@ func signatureKey(sig *types.Signature) string {
 	var key strings.Builder
 	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
 		for v := range tuple.Variables() {
-			key.WriteString(types.TypeString(v.Type(), nil) + ",")
+			key.WriteString(engine.TypeText(v.Type()) + ",")
 		}
 		key.WriteByte(';')
 	}

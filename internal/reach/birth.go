@@ -109,7 +109,7 @@ func (b *births) object(object *ssa.Alloc) {
 		b.zero(t)
 		return
 	}
-	name := types.TypeString(t, nil)
+	name := engine.TypeText(t)
 	b.made[name] = true
 	for i := range set {
 		if !set[i] {
@@ -208,7 +208,7 @@ func onlyIfUnset(store *ssa.Store) bool {
 func (b *births) zero(t types.Type) {
 	if named, ok := types.Unalias(t).(*types.Named); ok {
 		if _, isStruct := t.Underlying().(*types.Struct); isStruct {
-			name := types.TypeString(t, nil)
+			name := engine.TypeText(t)
 			if b.bare[name] {
 				return
 			}

@@ -329,7 +329,7 @@ func variableName(v ssa.Value) string {
 	case *ssa.Global:
 		return owner.RelString(nil)
 	case types.Type:
-		return nameOf(owner) + "." + last
+		return engine.TypeText(owner) + "." + last
 	}
 	return ""
 }
@@ -586,7 +586,7 @@ func (d *data) noteRemade(store *ssa.Store) {
 	}
 	for field := range st.Fields() {
 		if engine.IsChan(field.Type()) {
-			d.remade[nameOf(store.Val.Type())+"."+field.Name()] = true
+			d.remade[engine.TypeText(store.Val.Type())+"."+field.Name()] = true
 		}
 	}
 }
