@@ -67,13 +67,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/go
         with:
           version: ${{ env.GO_VERSION }}
-      - run: .github/test-shard.sh ./internal/integration ${{ matrix.part }} 3
+      - run: .github/test-shard.sh ./internal/integration ${{ matrix.part }} 2
 
   # Compare the proven findings with runs of small programs.
   test-proof:
@@ -82,13 +82,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1]
+        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/go
         with:
           version: ${{ env.GO_VERSION }}
-      - run: .github/test-shard.sh ./internal/prooftest ${{ matrix.part }} 2
+      - run: .github/test-shard.sh ./internal/prooftest ${{ matrix.part }} 3
 
   # Compare the findings in the complete corpus with the reviewed findings of the ledgers. Each group of modules has its own runner.
   precision:
