@@ -68,7 +68,7 @@ func (c *diskCache) hashFile(path string, checkModTime bool, known *fileHash, bu
 					*known = h.(fileHash)
 				}
 			}
-			if known.Stamp == stamp {
+			if known.Stamp == stamp && stamp != (fileStamp{}) { // an unknown file has an empty stamp
 				return sourceFile{sum: hex.EncodeToString(known.Sum[:]), size: stamp.Size}, true
 			}
 		}
