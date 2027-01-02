@@ -139,12 +139,6 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 			if !ok || fromID == toID {
 				continue
 			}
-			var gates []lockGate
-			for _, gate := range acqGates {
-				if gate.ID != fromID {
-					gates = append(gates, gate)
-				}
-			}
 			from := claim.ObjectAt(k)
 			s.LockOrders = append(s.LockOrders, lockEdge{
 				From:     fromID,
@@ -158,7 +152,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				File:     pos.Filename,
 				Line:     pos.Line,
 				Column:   pos.Column,
-				Gates:    gates,
+				Gates:    acqGates,
 				Held:     &from,
 				Taken:    &taken,
 				After:    after,
