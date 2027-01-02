@@ -857,12 +857,14 @@ func possiblySame(a, b ssa.Value) bool { return (&comparer{anyObject: true}).sam
 type comparer struct {
 	// anyObject tells that the object of a field does not count.
 	anyObject bool
+	// argument returns the value that a call gives to a parameter, or nil. It can be nil: a parameter is then only itself.
+	argument func(*ssa.Parameter) ssa.Value
 	// seen has the pairs of calls that the search already examined. Such a pair is the same: the first different pair ends the search.
 	seen map[[2]*ssa.Call]bool
 }
 
 func (c *comparer) same(a, b ssa.Value) bool {
-	if a, b = captured(a), captured(b); a == b {
+	if a, b = c.origin(a), c.origin(b); a == b {
 		return true
 	}
 	switch x := a.(type) {
@@ -908,7 +910,7 @@ func (c *comparer) same(a, b ssa.Value) bool {
 
 // sameObject is same for the address of a field, and for the values that lead to its object. It also knows the elements of lists and maps.
 func (c *comparer) sameObject(a, b ssa.Value) bool {
-	if a, b = captured(a), captured(b); a == b {
+	if a, b = c.origin(a), c.origin(b); a == b {
 		return true
 	}
 	switch x := a.(type) {
@@ -930,11 +932,32 @@ func (c *comparer) sameObject(a, b ssa.Value) bool {
 	case *ssa.TypeAssert:
 		y, ok := b.(*ssa.TypeAssert)
 		return ok && types.Identical(x.AssertedType, y.AssertedType) && c.sameObject(x.X, y.X)
+	case *ssa.Call:
+		// Each call can make a new object, as newConfig() does.
+		if engine.Deref(x.Type()) != x.Type() {
+			return false
+		}
 	case *ssa.BinOp: // the index of an element
 		y, ok := b.(*ssa.BinOp)
 		return ok && x.Op == y.Op && c.sameObject(x.X, y.X) && c.sameObject(x.Y, y.Y)
 	}
 	return c.same(a, b)
+}
+
+// origin returns the value that v gets from outside of its function: from a call, or from the function around a literal. Otherwise it returns v.
+func (c *comparer) origin(v ssa.Value) ssa.Value {
+	for v = captured(v); c.argument != nil; v = captured(v) {
+		p, ok := v.(*ssa.Parameter)
+		if !ok {
+			break
+		}
+		arg := c.argument(p)
+		if arg == nil {
+			break
+		}
+		v = arg
+	}
+	return v
 }
 
 // captured returns the variable of an outer function for one that a function literal captures, or v.

@@ -4158,6 +4158,15 @@ each analysis, or a real bug with a finding that was too low or missing.
 
 - Two loads of one field were the same expression, also for two different objects. After `len(a.Items) > 0`, the list of `b := &Box{}` thus had an
   element, and a loop over it had a wrong proof. gotcha now also compares the objects. The names of the places in the index stay without an object.
+- This comparison of the objects first lost real bugs. In `if c.on { open(c) }`, the `c` of the caller and the `c` of `open` are different values in
+  the code, and a leak behind a second test of `c.on` in `open` was only `likely`. gotcha now uses the argument of the call for a parameter, also as
+  the object of a field, and through more than one call. `if a.on { open(b) }` still tells nothing about `b`. Two calls of `newConfig()` make two
+  objects.
+- What a caller knows is not true if the field can change before the second test. This was not examined, and gave wrong proofs. A change is now also a
+  store to the complete struct, a store through a pointer to the field, a decoder such as `json.Unmarshal`, and a new object in the pointer that leads
+  to the field. This also removes wrong proofs in one function.
+- Accepted limit: code that makes a different object of the type also counts as a change, because gotcha knows a field only by its name there. And for
+  `if a.on { open(b) }`, a leak that needs `b.on` is `likely`, also if it is real.
 - Two pointers can have the same object. So a search that needs two different values still asks if the expressions are possibly the same.
 - The same field of two pointer parameters can have two different values, as in `a.On && !b.On`. This is now proven if code of other modules can call
   the function and can set the field. The function must not compare the two pointers, or change the field before. It must also not give both of them,

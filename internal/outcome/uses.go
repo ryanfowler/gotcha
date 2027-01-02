@@ -32,6 +32,10 @@ type packageUses struct {
 	decoders map[*ssa.Parameter]bool
 	// decoded has the names of the types of which such a function gets an object, as json.Unmarshal does.
 	decoded map[*types.TypeName]bool
+	// indirect has the instructions that possibly change a field without a store to it; see setsIndirectly.
+	indirect map[ssa.Instruction]bool
+	// taken has the type of each place whose address code of the package keeps, or gives to a function of the package.
+	taken map[any]types.Type
 	// signatures and methods have the function values and the methods of interfaces that the package calls.
 	signatures, methods map[string]bool
 	creators            map[*types.TypeName][]*ssa.Function
@@ -56,7 +60,7 @@ func (r *Results) uses() *packageUses {
 	r.usesOnce.Do(func() {
 		u := &packageUses{
 			pkg: r.prog.SSA.Pkg, types: &r.types, stores: make(map[any][]*ssa.Store), users: make(map[any][]*ssa.Function), puts: make(map[any][]*ssa.MapUpdate), atomics: make(map[any][]*ssa.Call),
-			given: make(map[any]bool), bodies: make(map[any]bool), decoders: make(map[*ssa.Parameter]bool), decoded: make(map[*types.TypeName]bool), signatures: make(map[string]bool), methods: make(map[string]bool),
+			given: make(map[any]bool), indirect: make(map[ssa.Instruction]bool), taken: make(map[any]types.Type), bodies: make(map[any]bool), decoders: make(map[*ssa.Parameter]bool), decoded: make(map[*types.TypeName]bool), signatures: make(map[string]bool), methods: make(map[string]bool),
 			creators: make(map[*types.TypeName][]*ssa.Function), allocs: make(map[*types.TypeName][]*ssa.Alloc), parts: make(map[*types.TypeName]bool),
 			implementations: make(map[string][]*ssa.Function), makes: make(map[*ssa.Function]bool), early: make(map[*types.TypeName]map[*ssa.Function]bool), waits: make(map[*ssa.Function]bool),
 		}
@@ -108,6 +112,7 @@ func (u *packageUses) findParts() {
 }
 
 func (u *packageUses) add(fn *ssa.Function, instr ssa.Instruction) {
+	u.addIndirect(instr)
 	switch x := instr.(type) {
 	case *ssa.MakeInterface:
 		u.boxed = append(u.boxed, x.X.Type())
@@ -178,8 +183,8 @@ func (u *packageUses) addCall(call ssa.CallInstruction) {
 		}
 		return
 	}
-	isDecoder := !engine.IsStdlibPkg(path) || path == "flag" || strings.HasPrefix(path, "encoding/")
-	if !isDecoder && path != "fmt" && path != "database/sql" && path != "encoding" {
+	isDecoder, setsArguments := decodes(path)
+	if !setsArguments {
 		return
 	}
 	given := u.given
@@ -217,6 +222,12 @@ func (u *packageUses) addCall(call ssa.CallInstruction) {
 			}
 		}
 	}
+}
+
+// decodes reports whether the functions of the package with the path set the objects that they get, and if they do so for complete structs.
+func decodes(path string) (structs, arguments bool) {
+	structs = !engine.IsStdlibPkg(path) || path == "flag" || strings.HasPrefix(path, "encoding/")
+	return structs, structs || path == "fmt" || path == "database/sql" || path == "encoding"
 }
 
 func isAny(t types.Type) bool {
