@@ -504,7 +504,6 @@ func (p *Program) findTurns(summaries []*Summary) {
 	if len(waits) == 0 {
 		return
 	}
-	callers := make(map[string][]string)
 	var work []string
 	add := func(fn string) {
 		if !p.turns[fn] {
@@ -514,15 +513,8 @@ func (p *Program) findTurns(summaries []*Summary) {
 	}
 	for fn, calls := range p.calls {
 		for _, c := range calls {
-			if c.Async {
-				continue
-			}
-			if c.Iface == "" {
-				callers[c.Callee] = append(callers[c.Callee], fn)
-				continue
-			}
 			// An interface of a library, such as io.Reader, is for data and not for a turn.
-			if c.Unknown && p.pkgs[packageOf(c.Iface)] && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
+			if !c.Async && c.Iface != "" && c.Unknown && p.pkgs[packageOf(c.Iface)] && slices.ContainsFunc(p.behindInterface(c.Iface), func(methods map[string]method) bool {
 				return waits[methods[c.Method].Func]
 			}) {
 				add(fn)
@@ -532,8 +524,10 @@ func (p *Program) findTurns(summaries []*Summary) {
 	for len(work) > 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, caller := range callers[fn] {
-			add(caller)
+		for _, c := range p.callersOf(fn) {
+			if !c.Async {
+				add(c.Caller)
+			}
 		}
 	}
 }
@@ -936,7 +930,7 @@ func (p *Program) Prepare() {
 	together(
 		func() { p.schedule = p.newSchedule() },
 		func() { p.privacy = p.newPrivacy() },
-		func() { p.callers = p.findCallers() },
+		func() { p.callersOf("") },
 		func() { p.running = p.findRunning() },
 		func() { p.public = p.findPublic() },
 		func() { p.calledUnread = p.findCalledUnread() },

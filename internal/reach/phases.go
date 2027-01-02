@@ -111,10 +111,10 @@ func (p *Program) findRunning() map[string]bool {
 	return p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
 }
 
-// functions returns the functions that name other functions and for which keep is true, in a fixed order.
+// functions returns the functions that name other functions and for which keep is true, in no fixed order.
 func (p *Program) functions(keep func(fn string) bool) []string {
-	return slices.DeleteFunc(sorted(p.refs), func(fn string) bool {
-		return strings.HasPrefix(fn, ofType) || strings.HasPrefix(fn, outside) || !keep(fn)
+	return p.naming(func(name string) bool {
+		return !strings.HasPrefix(name, ofType) && !strings.HasPrefix(name, outside) && keep(name)
 	})
 }
 
