@@ -283,7 +283,7 @@ func acquiredBy(st *ssa.SelectState) channel {
 // on a new object, and the answer is false. The path can contain the waits
 // that are deaf to the speaker of h; h can be nil.
 func (f *flow) reaches(a, b ssa.Instruction, m channel, birth ssa.Instruction, h *hearing) bool {
-	if b == birth || exclude(a, b) {
+	if b == birth || exclude(a, b) || a != b && !engine.MayPrecede(a, b, birth) {
 		return false
 	}
 	return engine.Reaches(a, b,
