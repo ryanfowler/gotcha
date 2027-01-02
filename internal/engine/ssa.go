@@ -66,6 +66,9 @@ type Program struct {
 	// Linked holds the functions and the variables that code outside of the Go files of the package can use; see linked.
 	Linked []string
 
+	// UnusedTests holds the functions in _test.go files that no code uses; see unusedTests.
+	UnusedTests []string
+
 	fset      *token.FileSet
 	files     []fileEntry           // sorted by base for lock-free FileOf lookups
 	singleUse map[types.Object]bool // the keys are origins of generic functions
@@ -194,11 +197,13 @@ func build(pass *analysis.Pass, nr *noReturnResult) *Program {
 	}
 	slices.SortFunc(entries, func(a, b fileEntry) int { return cmp.Compare(a.base, b.base) })
 
+	links := linked(pass)
 	return &Program{
 		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
 		Funcs:          funcs,
 		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
-		Linked:         linked(pass),
+		Linked:         links,
+		UnusedTests:    unusedTests(pass, links),
 		fset:           pass.Fset,
 		files:          entries,
 		singleUse:      singleUse,

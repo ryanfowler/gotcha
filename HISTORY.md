@@ -4501,3 +4501,12 @@ different object, path, or package.
 - The old code of #727 and of each commit of #729 makes the test fail. The package `slices` needs counters too: without them, the test did not find
   the old comparison of two instructions, which calls `slices.Index`. The test does not see loops in other packages, for example `go/ssa`, and it does
   not see memory.
+
+## Functions in tests that no code uses
+
+- A finding in a function that no code calls is not proven, and gotcha hides it by default. But it did not do this for functions in `_test.go` files:
+  the summaries do not have the code of tests. So 2 `endless-marshal` proofs of tailscale were false. A generator writes these functions only so that
+  the compiler examines a type. All other rules had the same problem, for example `resource-leak`.
+- gotcha now finds the functions of a package in `_test.go` files that no code of the package uses, and treats them in the same way. This is for
+  functions without an exported name and without a receiver.
+- Known gaps: two unused functions that call each other, and a package with a file that this build ignores.

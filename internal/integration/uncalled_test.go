@@ -265,6 +265,78 @@ func TestUncalled(t *testing.T) {
 	}
 }
 
+// TestUnusedInTests tests functions in _test.go files. The name of a function starts with "no" if no code uses it.
+func TestUnusedInTests(t *testing.T) {
+	t.Parallel()
+	const tests = `package lib
+
+import (
+	"testing"
+	_ "unsafe"
+)
+
+func noUse() { BUG }
+
+func noUseOfLiteral() { func() { BUG }() }
+
+func noUseButItself(n int) { BUG; noUseButItself(n + 1) }
+
+func noUseOfGeneric[T any](T) { BUG }
+
+func generic[T any](T) { BUG }
+
+func called() { BUG }
+
+func asValue() { BUG }
+
+func inOtherFile() { BUG }
+
+func inVariable() int { BUG; return 0 }
+
+var _ = inVariable()
+
+//go:linkname linked example.com/other.linked
+func linked() { BUG }
+
+func init() { BUG }
+
+func Exported() { BUG }
+
+type suite struct{}
+
+func (suite) method() { BUG }
+
+func (suite) called() { BUG }
+
+func TestUses(t *testing.T) {
+	called()
+	generic(1)
+	t.Cleanup(asValue)
+}
+`
+	otherFile := "package lib\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) { inOtherFile() }\n"
+	bug := func(code string) string { return strings.ReplaceAll(code, "BUG", "var m map[int]int; m[1] = 1") }
+	dir := clitest.WriteModule(t, map[string]string{
+		"lib/lib.go": "package lib\n", "lib/lib_test.go": bug(tests), "lib/other_test.go": otherFile,
+		"system/lib.go": "package system\n", "system/lib_test.go": bug("package system\n\nfunc otherSystem() { BUG }\n"),
+		"system/lib_plan9_test.go": "package system\n\nfunc init() { otherSystem() }\n",
+	})
+	found := 0
+	for _, f := range clitest.JSONReportIn(t, dir, "--enable=all", "--include-tests", "--confidence=unsupported", "./...").Findings {
+		if f.Rule != report.RuleNilMapWrite {
+			continue
+		}
+		found++
+		name := f.Symbol[strings.LastIndex(f.Symbol, ".")+1:]
+		if got := f.Confidence == report.ConfidenceUnsupported; got != strings.HasPrefix(name, "no") {
+			t.Errorf("%s: the confidence is %s", f.Symbol, f.Confidence)
+		}
+	}
+	if want := strings.Count(tests, "BUG") + 1; found != want {
+		t.Errorf("%d functions have a finding, want %d", found, want)
+	}
+}
+
 // TestUncalledLayout tests calls that gotcha can lose because of the names or the places of the packages.
 func TestUncalledLayout(t *testing.T) {
 	const bug = "func Bug() { var m map[int]int; m[1] = 1 }\n"
