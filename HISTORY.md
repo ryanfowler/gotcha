@@ -4180,3 +4180,11 @@ each analysis, or a real bug with a finding that was too low or missing.
   field. The search for values now calculates with the exact numbers of the type. The sets of numbers that a walk uses stay as they are, because they
   exclude no number that is possible.
 - Accepted limit: a walk does not keep a comparison of a parameter with a number above the largest `int64`. Two such conditions have a `likely` finding.
+
+## Request races that an unrelated fact hid
+
+Six small programs showed races that gotcha did not report, or reported with a wrong level or line. In each of them, gotcha used a fact about a
+different object, path, or package.
+
+- A lock around `r.Run()`, where the interface `r` holds a handler and `Run` starts a server, counted as a lock around the handler. Now only a method
+  that gets a request calls the handler. A method `ServeHTTP` of an object that holds the handler still counts, because middleware does this.
