@@ -37,6 +37,10 @@ var NoReturnAnalyzer = &analysis.Analyzer{
 type noReturnResult struct {
 	local    map[*types.Func]bool
 	imported map[*types.Func]bool
+	// ending has the positions of the calls that end the run, if the SSA builder does not know it; see findEndings.
+	ending map[token.Pos]bool
+	source *source  // the syntax for the SSA form, or nil for that of the pass
+	built  *Program // the SSA form, if findEndings needed it and found nothing
 }
 
 // neverReturns reports whether fn, which code of the package self uses, never
@@ -62,10 +66,12 @@ type noReturnBuilder struct {
 	funcDecls map[*types.Func]*nrDeclInfo
 	noReturn  map[*types.Func]bool
 	imported  map[*types.Func]bool
+	// trusted tells that the name of a method of an interface decides if it ends the run; see endsByName.
+	trusted bool
 }
 
 func runNoReturn(pass *analysis.Pass) (any, error) {
-	var funcDecls map[*types.Func]*nrDeclInfo
+	funcDecls := make(map[*types.Func]*ast.FuncDecl)
 	var decls []*types.Func
 
 	for _, file := range pass.Files {
@@ -78,10 +84,7 @@ func runNoReturn(pass *analysis.Pass) (any, error) {
 			if !ok {
 				continue
 			}
-			if funcDecls == nil {
-				funcDecls = make(map[*types.Func]*nrDeclInfo)
-			}
-			funcDecls[fn] = &nrDeclInfo{decl: fd}
+			funcDecls[fn] = fd
 			decls = append(decls, fn)
 		}
 	}
@@ -105,15 +108,33 @@ func runNoReturn(pass *analysis.Pass) (any, error) {
 		imported[fn] = pass.ImportObjectFact(fn, &nr)
 	}
 
-	b := &noReturnBuilder{
-		pass:      pass,
-		funcDecls: funcDecls,
-		imported:  imported,
+	find := func(trusted bool) *noReturnResult {
+		b := &noReturnBuilder{
+			pass:      pass,
+			funcDecls: make(map[*types.Func]*nrDeclInfo, len(decls)),
+			imported:  imported,
+			trusted:   trusted,
+		}
+		for fn, decl := range funcDecls {
+			b.funcDecls[fn] = &nrDeclInfo{decl: decl}
+		}
+		for _, fn := range decls {
+			b.buildDecl(fn, b.funcDecls[fn])
+		}
+		return &noReturnResult{local: b.noReturn, imported: imported}
 	}
-	for _, fn := range decls {
-		b.buildDecl(fn, funcDecls[fn])
+	r := find(true)
+	switch r.namesDecide(pass, decls) {
+	case decided:
+		r.findNamed(pass)
+	case open:
+		r = find(false)
+		r.findEndings(pass)
 	}
-	return &noReturnResult{local: b.noReturn, imported: b.imported}, nil
+	for fn := range r.local {
+		pass.ExportObjectFact(fn, new(NoReturn))
+	}
+	return r, nil
 }
 
 func (b *noReturnBuilder) buildDecl(fn *types.Func, di *nrDeclInfo) {
@@ -127,7 +148,6 @@ func (b *noReturnBuilder) buildDecl(fn *types.Func, di *nrDeclInfo) {
 		noreturn = b.bodyNoReturn(di.decl.Body)
 	}
 	if noreturn {
-		b.pass.ExportObjectFact(fn, new(NoReturn))
 		if b.noReturn == nil {
 			b.noReturn = make(map[*types.Func]bool)
 		}
@@ -230,7 +250,8 @@ func (b *noReturnBuilder) callMayReturn(call *ast.CallExpr) bool {
 	}
 	fn := typeutil.StaticCallee(b.pass.TypesInfo, call)
 	if fn == nil {
-		return true
+		method, _ := typeutil.Callee(b.pass.TypesInfo, call).(*types.Func)
+		return method == nil || !endsTest(method) && !(b.trusted && endsByName(method))
 	}
 	if di, ok := b.funcDecls[fn]; ok {
 		b.buildDecl(fn, di)

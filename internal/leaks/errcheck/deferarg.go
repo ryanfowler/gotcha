@@ -33,7 +33,7 @@ import (
 // statement, if the function can get an error later.
 func CheckDeferredArguments(c *inspect.Checker) {
 	for _, fn := range c.Prog.Funcs {
-		if c.Skip(fn.Pos()) || fn.Syntax() == nil {
+		if c.Skip(fn.Pos()) || c.Prog.SyntaxOf(fn) == nil {
 			continue
 		}
 		for _, b := range fn.Blocks {
@@ -47,7 +47,7 @@ func CheckDeferredArguments(c *inspect.Checker) {
 }
 
 func checkDeferredArgument(c *inspect.Checker, fn *ssa.Function, deferred *ssa.Defer) {
-	statement := deferStatement(fn.Syntax(), deferred.Pos())
+	statement := deferStatement(c.Prog.SyntaxOf(fn), deferred.Pos())
 	if statement == nil {
 		return
 	}
@@ -167,7 +167,7 @@ func isNilAt(v ssa.Value, instr ssa.Instruction) bool {
 // nil if there is no such statement. It ignores the code of function literals, because it is not certain that they run.
 func laterError(c *inspect.Checker, deferred *ssa.Defer, statement *ast.DeferStmt, variable *types.Var) ast.Stmt {
 	info := c.Pass.TypesInfo
-	function := deferred.Parent().Syntax()
+	function := c.Prog.SyntaxOf(deferred.Parent())
 	results := deferred.Parent().Signature.Results()
 	// gives reports whether statement n, which gives values to count variables, gives the one with the index i an error.
 	gives := func(n ast.Stmt, values []ast.Expr, count, i int) bool {
@@ -472,7 +472,7 @@ func isNilTest(cond ssa.Value, from func(ssa.Value) bool) bool {
 
 // returnedVariable returns the variable that a return statement gives as the result i, or nil.
 func returnedVariable(c *inspect.Checker, ret *ssa.Return, i int) (variable types.Object) {
-	ast.Inspect(ret.Parent().Syntax(), func(n ast.Node) bool {
+	ast.Inspect(c.Prog.SyntaxOf(ret.Parent()), func(n ast.Node) bool {
 		if statement, ok := n.(*ast.ReturnStmt); ok && statement.Return == ret.Pos() && i < len(statement.Results) {
 			if id, ok := ast.Unparen(statement.Results[i]).(*ast.Ident); ok {
 				variable = c.Pass.TypesInfo.Uses[id]

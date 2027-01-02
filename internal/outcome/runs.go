@@ -221,7 +221,7 @@ func (r *Results) inThisBuild(cond ssa.Value) (value, known bool) {
 func (r *Results) runToPos(pos token.Pos) (conflict *Open, runs bool) {
 	hasCode := false
 	for _, fn := range r.prog.Funcs {
-		if syntax := fn.Syntax(); syntax == nil || pos < syntax.Pos() || syntax.End() <= pos {
+		if syntax := r.prog.SyntaxOf(fn); syntax == nil || pos < syntax.Pos() || syntax.End() <= pos {
 			continue
 		}
 		for _, b := range fn.Blocks {

@@ -115,7 +115,7 @@ func (c *checker) checkChannelClose() {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(c1.ch, s.ch)
-					if !ok || c.prog.AfterNoReturn(s.instr) {
+					if !ok {
 						continue
 					}
 					open, closes := c.closesAt(c1, true)
@@ -162,10 +162,10 @@ func (c *checker) checkChannelClose() {
 							break
 						}
 					}
-					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) && !c.prog.AfterNoReturn(c1.instr) {
+					if !hit && (engine.Dominates(ds.instr, c1.instr) || (engine.Reaches(ds.instr, c1.instr, noStop, nil) && !exclude(ds.instr, c1.instr))) {
 						exitPos, hit = canReachDeferRun(c1.instr)
 					}
-					if !hit && engine.Dominates(c1.instr, ds.instr) && !c.prog.AfterNoReturn(ds.instr) {
+					if !hit && engine.Dominates(c1.instr, ds.instr) {
 						exitPos, hit = canReachDeferRun(ds.instr)
 					}
 					if !hit {
@@ -200,7 +200,7 @@ func (c *checker) checkChannelClose() {
 						continue
 					}
 					loc, ok := c.sameCloseChannel(dc.ch, ds.ch)
-					if !ok || c.prog.AfterNoReturn(dc.instr) {
+					if !ok {
 						continue
 					}
 					exitPos, hit := canReachDeferRun(dc.instr)
@@ -245,7 +245,7 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(c1.ch, c2.ch)
-				if !ok || c.prog.AfterNoReturn(c2.instr) {
+				if !ok {
 					continue
 				}
 				open, closes := c.closesAt(c1, true)
@@ -281,7 +281,7 @@ func (c *checker) checkChannelClose() {
 					continue
 				}
 				loc, ok := c.sameCloseChannel(d1.ch, d2.ch)
-				if !ok || c.prog.AfterNoReturn(d2.instr) {
+				if !ok {
 					continue
 				}
 				if _, ok := canReachDeferRun(d2.instr); !ok {
@@ -422,7 +422,7 @@ func (c *checker) reachableRunDefers(fn *ssa.Function) []*ssa.RunDefers {
 			continue
 		}
 		for _, instr := range b.Instrs {
-			if rd, ok := instr.(*ssa.RunDefers); ok && !c.prog.AfterNoReturn(rd) {
+			if rd, ok := instr.(*ssa.RunDefers); ok {
 				runDefers = append(runDefers, rd)
 			}
 		}
@@ -438,10 +438,10 @@ func (c *checker) commonDeferRun(deferred, direct ssa.Instruction, runDefers []*
 			return engine.ReturnPos(rd.Block()), true
 		}
 	}
-	if engine.Dominates(deferred, direct) && !c.prog.AfterNoReturn(direct) {
+	if engine.Dominates(deferred, direct) {
 		return canReachDeferRun(direct)
 	}
-	if engine.Dominates(direct, deferred) && !c.prog.AfterNoReturn(deferred) {
+	if engine.Dominates(direct, deferred) {
 		return canReachDeferRun(deferred)
 	}
 	return token.NoPos, false

@@ -195,9 +195,6 @@ func (c *checker) checkPoolDirectUses(fn *ssa.Function, directPuts []poolPutSite
 					c.traceAt(pos, "pool-use-after-put: silent (detached or caller-owned slice)")
 					continue
 				}
-				if c.prog.AfterNoReturn(instr) {
-					continue
-				}
 				if !pos.IsValid() {
 					pos = instr.Pos()
 				}
@@ -269,7 +266,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 			}
 			for _, instr := range b.Instrs {
 				ret, ok := instr.(*ssa.Return)
-				if !ok || c.prog.AfterNoReturn(ret) {
+				if !ok {
 					continue
 				}
 				for _, res := range ret.Results {
@@ -295,7 +292,7 @@ func (c *checker) checkPoolDeferReturns(fn *ssa.Function, deferPuts []poolPutSit
 						if !ok || st.Addr != alloc || engine.Excluded(st.Block()) {
 							continue
 						}
-						if !engine.Dominates(d.instr, st) || c.prog.AfterNoReturn(st) {
+						if !engine.Dominates(d.instr, st) {
 							continue
 						}
 						// Require a path from st to ret with no overwriting store to alloc.
@@ -375,7 +372,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 			if j == i || d1.val != d2.val || engine.Excluded(d1.instr.Block()) {
 				continue
 			}
-			if !engine.Dominates(d1.instr, d2.instr) || c.prog.AfterNoReturn(d2.instr) {
+			if !engine.Dominates(d1.instr, d2.instr) {
 				continue
 			}
 			if _, ok := canReachDeferRun(d2.instr); !ok {
