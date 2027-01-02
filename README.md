@@ -293,6 +293,9 @@ faster builds.
 - Configure the cache directory with `--cache-dir=path`, `GOTCHA_CACHE=path`,
   or `cache_dir` in `.gotcha.json` (precedence: flags > `GOTCHA_CACHE` >
   `.gotcha.json` > default).
+- The cache removes the files that no run used for 7 days, and keeps at most 10 GB.
+  A very large project can need several gigabytes. With too little space, each run
+  must analyze packages again.
 - Disable caching with `--cache=false`, `--cache-dir=off`, `GOTCHA_CACHE=off`,
   or `"cache": false`.
 - Limit concurrent package analysis with `--jobs` (`-j`) or `jobs` in
