@@ -4154,8 +4154,12 @@ object to the call without a store. A constructor can also give such an object.
 - These conditions must read the same state of the same object, and nothing may change it between them. After `if flag { h.fn = open }; *p = true`, a
   call in `if flag` can find nil, if `p` is the address of `flag`. The conditions of the call also exclude stores: after `if a || b { h.fn = open }`,
   a call in `if !a && !b` always finds nil.
+- Two conditions are equal if they do the same calculation, as in two times `n == 1`, `n > 0`, or `case 1`. One pass over the function finds the last
+  change of the state before each block. A search for each pair of conditions took more than a minute for a function with 200 equal conditions.
 - Accepted limit: each call counts as a change of a package variable, or of a field of an object that other code has. A real leak is then only `likely`.
 - Accepted limit: if the conditions are related in a different way, such as `n == 1` and `n > 0`, a real leak is only `likely`.
+- In a loop, the search for the last store asked for the same call again in each iteration, and had no end in a minute. Such an inner question now
+  has no answer, so the finding can stay `likely`.
 
 **A store before a call.** The caller sets `c := &config{on: false}` and then calls `open(c)`. This told the function `open` that the field is false, also if
 `if flag { c.on = true }` or a call of a method that sets the field comes between them. A change between the store and the call now ends this fact.

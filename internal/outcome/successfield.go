@@ -61,16 +61,27 @@ func (in *frame) enter(call *ssa.Call) *frame {
 
 // inField returns the values that the program assigns to v, a field of an object or a variable of the function, or of an object of which this
 // one is a copy. It returns nothing for a different value, and if code that it does not know possibly assigns one.
-func inField(v ssa.Value) []ssa.Value {
+func (r *Results) inField(v ssa.Value) []ssa.Value {
 	var values []ssa.Value
-	for _, p := range partsIn(v) {
+	for _, p := range r.partsIn(v) {
 		values = append(values, p.v)
 	}
 	return values
 }
 
-// partsIn is inField with the way of each value.
-func partsIn(v ssa.Value) []part {
+// partsIn is inField with the way of each value. The caller must not change the result.
+func (r *Results) partsIn(v ssa.Value) []part {
+	if known, ok := r.parts.Load(v); ok {
+		return known.([]part)
+	}
+	parts := findParts(v)
+	if _, isLoad := v.(*ssa.UnOp); isLoad {
+		r.parts.Store(v, parts) // the walks ask again in each of their states
+	}
+	return parts
+}
+
+func findParts(v ssa.Value) []part {
 	var values []part
 	parts := []part{{v: v}}
 	var through []selection
@@ -115,9 +126,9 @@ func partsIn(v ssa.Value) []part {
 				if !known {
 					return nil
 				}
-				stores = append(stores, startsOf(object, inObject, stores, x, 0)...)
 				made := madeAt(object)
 				excluded := excludedBefore(x, made)
+				stores = append(stores, startsOf(object, inObject, stores, x, excluded, 0)...)
 				for _, s := range lastBefore(stores, x) {
 					if s.at != made && !canAvoid(made, s.at, func(ssa.Instruction) bool { return false }, excluded) {
 						continue // the conditions around the load exclude the store
@@ -208,15 +219,15 @@ func storesOf(object ssa.Value, path []int, depth int) (stores []storeTo, known 
 }
 
 // startsOf returns a store for the zero value of the part with the path of the object, if the part can still have it at the instruction end. stores
-// has the known stores to the part. A constructor can also give an object without a value in the part.
-func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instruction, depth int) []storeTo {
+// has the known stores to the part, and excluded is the result of excludedBefore. A constructor can also give an object without a value in the part.
+func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instruction, excluded func(*ssa.If, bool) bool, depth int) []storeTo {
 	if slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && engine.Dominates(s.at, end) }) {
 		return nil
 	}
 	canKeep := func(made ssa.Instruction) bool {
 		return !isComparedWithNil(object, path, end) && canAvoid(made, end, func(instr ssa.Instruction) bool {
 			return slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && s.at == instr })
-		}, excludedBefore(end, made))
+		}, excluded)
 	}
 	call, index := resultOf(object)
 	if call == nil {
@@ -240,7 +251,7 @@ func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instructio
 			continue // the nil of a failure
 		}
 		inner, _ := storesOf(made, inMade, depth+1)
-		for _, s := range startsOf(made, inMade, inner, ret, depth+1) {
+		for _, s := range startsOf(made, inMade, inner, ret, excludedBefore(ret, madeAt(made)), depth+1) {
 			starts = append(starts, storeTo{value: s.value, at: call, calls: append([]*ssa.Call{call}, s.calls...), store: s.store})
 		}
 	}

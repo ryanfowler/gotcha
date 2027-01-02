@@ -467,7 +467,7 @@ func (w *view) examineSuccess(call *ssa.CallCommon) bool {
 		return w.valueSucceeds(call.Value, "", call.Args)
 	}
 	// The objects that the function assigns tell more than those of the complete program.
-	if callees, known := w.f.methodsOf(call); known && len(inField(w.f.unchanged(call.Value))) == 0 {
+	if callees, known := w.f.methodsOf(call); known && len(w.f.r.inField(w.f.unchanged(call.Value))) == 0 {
 		args := append([]ssa.Value{nil}, call.Args...)
 		if !every(callees, func(fn *ssa.Function) bool { return w.functionSucceeds(fn, args) }) {
 			return false
@@ -488,7 +488,7 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		// The values of the field can have a type without the method.
 		return w.functionSucceeds(methodOfType(w.f.r.prog.SSA.Pkg, t, method), append([]ssa.Value{v}, args...))
 	}
-	if values := inField(v); len(values) > 0 {
+	if values := w.f.r.inField(v); len(values) > 0 {
 		if slices.Contains(w.fields, v) || len(w.fields) >= maxObjectDepth {
 			return true // the field gets a function that uses it: the other values tell
 		}

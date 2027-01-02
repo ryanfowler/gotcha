@@ -571,6 +571,152 @@ func run(flag bool) error {
 	return f.Close()
 }
 `},
+	{name: "fieldstartequal", rule: report.RuleResourceLeak, shows: "file", code: holderCode + `
+func demo() {
+	Run(1)
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	if n == 1 {
+		h.fn = succeed
+	}
+	if n == 1 {
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "fieldstartnotunequal", rule: report.RuleResourceLeak, shows: "file", code: holderCode + `
+func demo() {
+	Run(1)
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	if n == 1 {
+		h.fn = succeed
+	}
+	if !(n != 1) {
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "fieldstartgreater", rule: report.RuleResourceLeak, shows: "file", code: holderCode + `
+func demo() {
+	Run(1)
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	if n > 0 {
+		h.fn = succeed
+	}
+	if n > 0 {
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "fieldstartswitch", rule: report.RuleResourceLeak, shows: "file", code: holderCode + `
+func demo() {
+	Run(1)
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	switch n {
+	case 1:
+		h.fn = succeed
+	case 2:
+		println(n)
+	}
+	switch n {
+	case 1:
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	case 2:
+		println(n)
+	}
+	return f.Close()
+}
+`},
+	{name: "fieldstartothernumber", rule: report.RuleResourceLeak, code: holderCode + `
+func demo() {
+	if len(os.Args) > 9 { // the call panics
+		Run(len(os.Args))
+	}
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	if n == 1 {
+		h.fn = succeed
+	}
+	if n == 2 {
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
+	{name: "fieldstartchangedinloop", rule: report.RuleResourceLeak, code: holderCode + `
+func demo() {
+	if len(os.Args) > 9 { // the call panics
+		Run(len(os.Args))
+	}
+}
+
+func Run(n int) error {
+	f, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	var h holder
+	if n == 1 {
+		h.fn = succeed
+	}
+	p := &n
+	for range 2 {
+		*p = 1
+	}
+	if n == 1 {
+		if err := h.fn(); err == nil {
+			return nil
+		}
+	}
+	return f.Close()
+}
+`},
 }
 
 // TestFieldStarts is TestPathsOccur for fieldStartCases.

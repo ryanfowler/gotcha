@@ -219,7 +219,7 @@ func (s *sources) stateOf(call *ssa.Call) []any {
 		}
 	}
 	enter(call, 0)
-	for _, p := range partsIn(call.Call.Value) {
+	for _, p := range s.r.partsIn(call.Call.Value) {
 		for _, chosen := range p.through {
 			for _, store := range chosen.stores {
 				add(s.selectorsOf(store, chosen.load))
@@ -316,7 +316,7 @@ func (w *view) callSucceeds(call *ssa.Call) bool {
 
 // enters reports whether search finds a run in each function of the package that the call can run.
 func (w *view) enters(call *ssa.Call, search func(s *runs) bool) bool {
-	if w.depth >= maxObjectDepth || slices.ContainsFunc(inField(call.Call.Value), isNilCallee) {
+	if w.depth >= maxObjectDepth || slices.ContainsFunc(w.f.r.inField(call.Call.Value), isNilCallee) {
 		return false // the function of the view possibly has no function in the field
 	}
 	callees := w.sources.calleesOf(call)
@@ -339,7 +339,7 @@ func (w *view) enters(call *ssa.Call, search func(s *runs) bool) bool {
 // isPart reports whether v, a field or a variable of the function, can have a value for which holds is true: some run does the stores that
 // give it this value, and no store that replaces it.
 func (w *view) isPart(v ssa.Value, holds func(ssa.Value) bool) bool {
-	return slices.ContainsFunc(partsIn(v), func(p part) bool {
+	return slices.ContainsFunc(w.f.r.partsIn(v), func(p part) bool {
 		if len(w.passed) > 0 && len(p.through) != 1 {
 			// The branches possibly tell about a different store.
 			p.through = slices.DeleteFunc(slices.Clone(p.through), func(c selection) bool { return len(c.stores) == 1 })
@@ -363,6 +363,9 @@ func (w *view) isSelected(c selection) bool {
 // gives reports whether some run does the store of c, and then gets to the instruction load with its value. passed has the results of branches
 // before load that have a relation to it.
 func (s *sources) gives(c selection, load ssa.Instruction, passed map[*ssa.If]bool) bool {
+	if s.isGiving(load) {
+		return false
+	}
 	if !s.runsStore(c.store) {
 		return false
 	}
@@ -394,9 +397,28 @@ func (s *sources) gives(c selection, load ssa.Instruction, passed map[*ssa.If]bo
 	case 0:
 		return true
 	case 1:
-		return others[0].at != c.store.at && !share(s.selectorsOf(c.store, load), s.selectorsOf(others[0], load)) && s.avoids(c.store.at, others[0], load)
+		inner := s.inside(s.calls)
+		inner.giving = load
+		return others[0].at != c.store.at && !share(s.selectorsOf(c.store, load), s.selectorsOf(others[0], load)) && inner.avoids(c.store.at, others[0], load)
 	}
 	return false
+}
+
+// isGiving reports whether the search is part of a search for the store that gives the value of load. In a loop, the way to the load can go through
+// the same load. An answer for it would need the same search again, and the number of searches would double with each iteration.
+func (s *sources) isGiving(load ssa.Instruction) bool {
+	outer := s
+	for outer != nil && outer.giving != load {
+		outer = outer.asker
+	}
+	if outer == nil {
+		return false
+	}
+	for inner := s; inner != outer.asker; inner = inner.asker {
+		inner.cycle = true // the memory must not keep an answer that depends on the outer search
+	}
+	s.setLow()
+	return true
 }
 
 // runsStore reports whether a run does the store.
