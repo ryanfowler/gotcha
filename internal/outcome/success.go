@@ -495,7 +495,7 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		called := w.called
 		w.fields, w.called = append(w.fields, v), nil // an answer depends on the fields
 		defer func() { w.fields, w.called = w.fields[:len(w.fields)-1], called }()
-		return every(values, func(value ssa.Value) bool { return w.valueSucceeds(value, method, args) })
+		return every(values, func(value ssa.Value) bool { return !isNilCallee(value) && w.valueSucceeds(value, method, args) })
 	}
 	if method != "" {
 		if boxed, ok := v.(*ssa.MakeInterface); ok {
@@ -513,6 +513,11 @@ func (w *view) valueSucceeds(v ssa.Value, method string, args []ssa.Value) bool 
 		}
 	}
 	return w.functionSucceeds(engine.FuncValue(v), args)
+}
+
+// isNilCallee reports whether v is a nil function or a nil interface. A call of it always panics.
+func isNilCallee(v ssa.Value) bool {
+	return engine.IsNilConst(v) && (isFunction(v.Type()) || types.IsInterface(v.Type()))
 }
 
 // argumentSucceeds is valueSucceeds for an argument of a call. A method can give itself to the function that it calls, thus this has a limit.

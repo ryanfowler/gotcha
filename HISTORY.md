@@ -4173,3 +4173,10 @@ result of `fmt.Sprintf` with an unknown format counted as an empty text. An inte
 
 - Accepted limit: with four unknown parts that need different samples, the search can end at its limit. The answer is then Unclear.
 - Accepted limit: base64, certificates, and XML have no samples, so a constant part always gives Unclear.
+
+**The zero value of a field.** After `var h holder; if flag { h.fn = open }`, the field is nil if `flag` is false. The list of the possible values had only
+`open`, so a call of `h.fn` with `!flag` had a proof, although it always panics. The list now has the zero value if a run gets from the start of the
+object to the call without a store. A constructor can also give such an object.
+
+- The zero value does not count after `if h.fn != nil`, and if the conditions around the call are also those of a store.
+- Accepted limit: if the conditions are related in a different way, such as `n == 1` and `n > 0`, a real leak is only `likely`.

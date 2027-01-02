@@ -115,6 +115,7 @@ func partsIn(v ssa.Value) []part {
 				if !known {
 					return nil
 				}
+				stores = append(stores, startsOf(object, inObject, stores, x, 0)...)
 				for _, s := range lastBefore(stores, x) {
 					from := in
 					for _, call := range s.calls {
@@ -193,6 +194,84 @@ func storesOf(object ssa.Value, path []int, depth int) (stores []storeTo, known 
 	return stores, true
 }
 
+// startsOf returns a store for the zero value of the part with the path of the object, if the part can still have it at the instruction end. stores
+// has the known stores to the part. A constructor can also give an object without a value in the part.
+func startsOf(object ssa.Value, path []int, stores []storeTo, end ssa.Instruction, depth int) []storeTo {
+	if slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && engine.Dominates(s.at, end) }) {
+		return nil
+	}
+	canKeep := func(made ssa.Instruction) bool {
+		return !isSetBefore(stores, end) && canAvoid(made, end, func(instr ssa.Instruction) bool {
+			return slices.ContainsFunc(stores, func(s storeTo) bool { return s.always && s.at == instr })
+		})
+	}
+	call, index := resultOf(object)
+	if call == nil {
+		made, ok := object.(*ssa.Alloc)
+		if !ok {
+			return nil
+		}
+		zero := zeroAt(made.Type(), path)
+		if zero == nil || !canKeep(made) {
+			return nil
+		}
+		return []storeTo{{value: zero, at: made, store: made}}
+	}
+	if depth >= maxFieldCalls || !canKeep(call) {
+		return nil
+	}
+	var starts []storeTo
+	for _, ret := range returnsOf(call.Call.StaticCallee()) {
+		made, inMade := objectAt(ret.Results[index], path)
+		if made == nil {
+			continue // the nil of a failure
+		}
+		inner, _ := storesOf(made, inMade, depth+1)
+		for _, s := range startsOf(made, inMade, inner, ret, depth+1) {
+			starts = append(starts, storeTo{value: s.value, at: call, calls: append([]*ssa.Call{call}, s.calls...), store: s.store})
+		}
+	}
+	return starts
+}
+
+// isSetBefore reports whether each run to the instruction end did one of the stores, because its conditions tell this: they are also those of the
+// store, or the code compares the part with nil.
+//
+//	if verbose {
+//		h.log = print
+//	}
+//	...
+//	if verbose {
+//		h.log() // never nil
+//	}
+func isSetBefore(stores []storeTo, end ssa.Instruction) bool {
+	type condition struct {
+		v     ssa.Value
+		holds bool
+	}
+	conditions := func(at ssa.Instruction) (all []condition) {
+		engine.Conditions(at, func(branch *ssa.If, holds bool) {
+			v, holds := engine.PeelNot(branch.Cond, holds)
+			all = append(all, condition{v, holds})
+		})
+		return all
+	}
+	known := conditions(end)
+	if load, ok := end.(*ssa.UnOp); ok && slices.ContainsFunc(known, func(c condition) bool {
+		test, ok := c.v.(*ssa.BinOp)
+		return ok && (test.Op == token.NEQ) == c.holds && (test.Op == token.NEQ || test.Op == token.EQL) &&
+			(engine.IsNilConst(test.Y) && sameExpression(test.X, load) || engine.IsNilConst(test.X) && sameExpression(test.Y, load))
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(stores, func(s storeTo) bool {
+		return s.always && s.at.Block() != end.Block() && comesBefore(s.at, end) && !comesBefore(end, s.at) &&
+			every(conditions(s.at), func(needed condition) bool {
+				return slices.ContainsFunc(known, func(c condition) bool { return c.holds == needed.holds && sameExpression(c.v, needed.v) })
+			})
+	})
+}
+
 // returnsOf returns the return statements of fn.
 func returnsOf(fn *ssa.Function) []*ssa.Return {
 	var returns []*ssa.Return
@@ -221,7 +300,7 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	var last []storeTo
 	for _, s := range stores {
 		if comesBefore(s.at, end) && !slices.ContainsFunc(stores, func(later storeTo) bool {
-			return later.always && later.at != s.at && !canAvoid(s.at, later.at, end)
+			return later.always && later.at != s.at && !canAvoid(s.at, end, func(instr ssa.Instruction) bool { return instr == later.at })
 		}) {
 			last = append(last, s)
 		}
@@ -229,19 +308,19 @@ func lastBefore(stores []storeTo, end ssa.Instruction) []storeTo {
 	return last
 }
 
-// canAvoid reports whether a run can get from the instruction start to the instruction end, and not through the instruction avoided. A
-// condition with constants has one result, for example in the first iteration of a loop.
-func canAvoid(start, avoided, end ssa.Instruction) bool {
+// canAvoid reports whether a run can get from the instruction start to the instruction end, and not through an instruction for which avoided is
+// true. A condition with constants has one result, for example in the first iteration of a loop.
+func canAvoid(start, end ssa.Instruction, avoided func(ssa.Instruction) bool) bool {
 	type edge struct{ from, to *ssa.BasicBlock }
 	seen := make(map[edge]bool)
 	var enter func(e edge) bool
 	// visit continues after the first instructions of the block, which the run entered by the edge.
 	visit := func(e edge, instrs []ssa.Instruction) bool {
 		for _, instr := range instrs {
-			switch instr {
-			case avoided:
+			switch {
+			case avoided(instr):
 				return false
-			case end:
+			case instr == end:
 				return true
 			}
 		}

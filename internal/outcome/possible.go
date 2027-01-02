@@ -310,14 +310,14 @@ func (w *view) callSucceeds(call *ssa.Call) bool {
 		if call.Call.IsInvoke() {
 			method = call.Call.Method.Name()
 		}
-		return w.valueSucceeds(v, method, call.Call.Args)
+		return !isNilCallee(v) && w.valueSucceeds(v, method, call.Call.Args)
 	})
 }
 
 // enters reports whether search finds a run in each function of the package that the call can run.
 func (w *view) enters(call *ssa.Call, search func(s *runs) bool) bool {
-	if w.depth >= maxObjectDepth {
-		return false
+	if w.depth >= maxObjectDepth || slices.ContainsFunc(inField(call.Call.Value), isNilCallee) {
+		return false // the function of the view possibly has no function in the field
 	}
 	callees := w.sources.calleesOf(call)
 	return len(callees) > 0 && every(callees, func(callee *ssa.Function) bool {
