@@ -4196,7 +4196,9 @@ different object, path, or package.
   an exit or to a loop that possibly never ends. A loop that counts or reads a map ends. Accepted limit: a close in each of two branches does not count.
 - `lazy-init-race`: a store in one branch counted as a store before each use, if the only use was a call such as `s.start()`. Now each way to a call
   after the construction needs a store. Two branches that both have a store are sufficient. Accepted limit: a call on a way that never has a store
-  does not count, because it is often `s.Close()` after an error.
+  does not count, because it is often `s.Close()` after an error. Accepted limit: a call also does not count if a store can follow it, for example
+  in a branch after `s.start()`, or in the next round of a loop. Rejected: to count the call if the later store does not always run. A constructor
+  that can fail before its last store, as in `if err := s.read(); err != nil { return nil }; s.cache = make(...)`, then gets a wrong finding.
 - `http.ServeTLS(l, nil, cert, key)` has its handler in the second argument. gotcha looked at the last one, and gave a proven race the assumption
   that a server uses `http.DefaultServeMux`.
 - `lock-order-inversion`: a function that locks `s.A.Mu` and then `s.B.Mu` recorded only the first place, because both have the same type and field.

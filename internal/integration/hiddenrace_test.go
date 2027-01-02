@@ -355,7 +355,11 @@ func main() {
 		"branches":  {`s := &server{}; if preload { s.cache = make(map[string]string) } else { s.cache = map[string]string{"a": "b"} }; s.start(); return nil`, ""},
 		"read":      {`s := &server{}; if err := s.read(); err != nil { return nil }; s.cache = make(map[string]string); return s`, ""},
 		"closed":    {`s := &server{}; if err := s.read(); err != nil { s.close(); return nil }; s.cache = make(map[string]string); return s`, ""},
-		"between":   {`s := &server{}; if preload { s.cache = map[string]string{"a": "b"} }; s.read(); s.cache = make(map[string]string); return s`, ""},
+		// The next forms show why the last two stay silent: a constructor that can fail before its last store has the same form.
+		"error":   {`s := &server{}; if preload { s.cache = map[string]string{"a": "b"} }; if err := s.read(); err != nil { return nil }; s.cache = make(map[string]string); return s`, ""},
+		"later":   {`s := &server{}; if preload { s.cache = make(map[string]string) }; s.start(); if len(os.Args) > 1 { s.cache = make(map[string]string) }; return nil`, ""},
+		"loop":    {`s := &server{}; for range 3 { if preload { s.cache = make(map[string]string) }; s.start() }; return nil`, ""},
+		"between": {`s := &server{}; if preload { s.cache = map[string]string{"a": "b"} }; s.read(); s.cache = make(map[string]string); return s`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
