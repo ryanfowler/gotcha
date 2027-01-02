@@ -236,14 +236,36 @@ func (s *sources) unchangedBefore(place any, at ssa.Instruction) bool {
 }
 
 func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
+	return s.changesBetween(nil, place, at)
+}
+
+// changesBetween reports whether the function of at possibly changes the place after the instruction since and before at. Without since, each
+// change before at counts. A deferred call runs at the end of the function: each change after since is then before it, also a deferred one.
+func (s *sources) changesBetween(since ssa.Instruction, place any, at ssa.Instruction) bool {
+	_, atEnd := at.(*ssa.Defer)
+	isBetween := func(instr ssa.Instruction) bool {
+		switch instr.(type) {
+		case *ssa.Go:
+			return false // some run gets to at first
+		case *ssa.Defer:
+			if !atEnd {
+				return false
+			}
+		}
+		return instr != at && instr != since && (atEnd || comesBefore(instr, at)) && (since == nil || comesBefore(since, instr))
+	}
+	u := s.r.uses()
 	return engine.AnyInstr(at.Parent(), func(instr ssa.Instruction) bool {
+		if u.setsIndirectly(instr, place) && isBetween(instr) {
+			return true
+		}
 		switch x := instr.(type) {
 		case *ssa.Store:
-			return isPartOf(placeAt(x.Addr), place) && comesBefore(x, at)
+			return isPartOf(placeAt(x.Addr), place) && isBetween(x)
 		case *ssa.MapUpdate:
-			return loadedPlace(x.Map) == place && comesBefore(x, at)
-		case *ssa.Call:
-			return instr != at && comesBefore(x, at) && s.changes(x, place)
+			return loadedPlace(x.Map) == place && isBetween(x)
+		case ssa.CallInstruction:
+			return isBetween(x) && s.changes(x, place)
 		}
 		return false
 	})
@@ -253,8 +275,8 @@ func (s *sources) changesBefore(place any, at ssa.Instruction) bool {
 func isPartOf(at, place any) bool { return at != nil && at == place }
 
 // changes reports whether the call possibly changes the place.
-func (s *sources) changes(call *ssa.Call, place any) bool {
-	return s.r.possiblyRuns(&call.Call, s.r.changersOf(place))
+func (s *sources) changes(call ssa.CallInstruction, place any) bool {
+	return s.r.possiblyRuns(call.Common(), s.r.changersOf(place))
 }
 
 // possiblyRuns reports whether the call possibly runs one of the functions, which also has the callers of each one.
@@ -305,6 +327,11 @@ func (r *Results) changersOf(place any) map[*ssa.Function]bool {
 	}
 	for _, call := range u.atomics[place] {
 		fns = append(fns, call.Parent())
+	}
+	for instr := range u.indirect {
+		if u.setsIndirectly(instr, place) {
+			fns = append(fns, instr.Parent())
+		}
 	}
 	changers := r.withCallers(fns)
 	r.changers.Store(place, changers)
