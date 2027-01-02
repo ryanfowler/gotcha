@@ -1,0 +1,22 @@
+name: Go with the build cache of main
+description: Install Go, and get the newest build cache that a run on main saved.
+inputs:
+  version:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.version }}
+        # The cache of setup-go changes only with go.sum. Thus it becomes old.
+        cache: false
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ runner.os }}-${{ inputs.version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ inputs.version }}-${{ hashFiles('go.sum') }}-
+          go-${{ runner.os }}-${{ inputs.version }}-
