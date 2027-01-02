@@ -29,9 +29,11 @@ type schedule struct {
 	// starters holds the functions that start each goroutine.
 	starters map[string][]call
 	entries  map[string][]entry
-	stops    map[claim.Place]*stop // see Program.stopAt
-	paths    map[string]int        // the number of stops of each function
-	open     []*stop               // the places whose runs are not complete, in the order of their indices
+	// withoutLock has the functions that a call without a lock leads to; see unlocked. It is nil before the first use.
+	withoutLock map[string]bool
+	stops       map[claim.Place]*stop // see Program.stopAt
+	paths       map[string]int        // the number of stops of each function
+	open        []*stop               // the places whose runs are not complete, in the order of their indices
 }
 
 // incoming is a call that runs a function. recv is the path from the first
@@ -230,7 +232,7 @@ func (p *Program) addStarts(s *stop, a claim.Place) {
 		}
 	}
 	for _, c := range p.runners().starters[a.Func] {
-		locked := !p.loops[a.Func] && (c.Locked || !p.runners().unlocked(c.Caller, make(map[string]bool)))
+		locked := !p.loops[a.Func] && (c.Locked || !p.runners().unlocked(c.Caller))
 		add(starting{goroutine: true, handed: p.handedOver(c, a.Object)}, locked, c.Frame)
 	}
 	if typ := p.clientOf(a.Func); typ != "" && a.Object.Param == 0 && !prepares(a.Func) {
@@ -326,12 +328,42 @@ func (p *Program) implementations(iface, name string) []method {
 }
 
 // unlocked reports whether some run of fn can have no lock from its callers.
-func (s *schedule) unlocked(fn string, seen map[string]bool) bool {
-	if len(s.callers[fn]) == 0 || len(s.starters[fn])+len(s.entries[fn]) > 0 {
-		return true
+func (s *schedule) unlocked(fn string) bool {
+	if s.withoutLock == nil {
+		s.findUnlocked()
 	}
-	seen[fn] = true
-	return slices.ContainsFunc(s.callers[fn], func(c incoming) bool {
-		return !c.Locked && !seen[c.Caller] && s.unlocked(c.Caller, seen)
-	})
+	return s.starts(fn) || s.withoutLock[fn]
+}
+
+// starts reports whether runs start in fn: no function of the program calls it, or a goroutine or a request runs it.
+func (s *schedule) starts(fn string) bool {
+	return len(s.callers[fn]) == 0 || len(s.starters[fn])+len(s.entries[fn]) > 0
+}
+
+// findUnlocked follows the calls without a lock from the functions where runs start.
+func (s *schedule) findUnlocked() {
+	s.withoutLock = make(map[string]bool)
+	calls := make(map[string][]string) // from a function that calls without a lock to its callees
+	var work []string
+	for fn, callers := range s.callers {
+		for _, c := range callers {
+			if c.Locked {
+				continue
+			}
+			if calls[c.Caller] == nil && s.starts(c.Caller) {
+				work = append(work, c.Caller)
+			}
+			calls[c.Caller] = append(calls[c.Caller], fn)
+		}
+	}
+	for len(work) > 0 {
+		callees := calls[work[len(work)-1]]
+		work = work[:len(work)-1]
+		for _, fn := range callees {
+			if !s.withoutLock[fn] {
+				s.withoutLock[fn] = true
+				work = append(work, fn)
+			}
+		}
+	}
 }

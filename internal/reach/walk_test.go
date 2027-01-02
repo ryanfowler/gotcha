@@ -2,6 +2,7 @@ package reach
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -114,6 +115,58 @@ func TestClientWays(t *testing.T) {
 			c := claim.NeedSupport(&claim.Claim{Use: access("len"), Changes: []claim.Access{access("run")}})
 			if _, got := p.supported(c); got != tc.want {
 				t.Errorf("supported = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnlocked compares unlocked to a search for each function, in programs with random calls. The programs have recursions.
+func TestUnlocked(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	name := func(i int) string { return fmt.Sprint("p.f", i) }
+	results := make(map[bool]int)
+	for range 300 {
+		n := 2 + rnd.IntN(12)
+		summary := &Summary{Package: "p"}
+		for range n + rnd.IntN(n) {
+			summary.Calls = append(summary.Calls, call{Caller: name(rnd.IntN(n)), Callee: name(rnd.IntN(n)), Async: rnd.IntN(12) == 0, Locked: rnd.IntN(3) == 0})
+		}
+		if rnd.IntN(3) == 0 {
+			summary.Entries = []entry{{Func: name(rnd.IntN(n)), In: "p.main"}}
+		}
+		s := Join([]*Summary{summary}).runners()
+		var search func(fn string, seen map[string]bool) bool
+		search = func(fn string, seen map[string]bool) bool {
+			seen[fn] = true
+			return len(s.callers[fn]) == 0 || len(s.starters[fn])+len(s.entries[fn]) > 0 ||
+				slices.ContainsFunc(s.callers[fn], func(c incoming) bool { return !c.Locked && !seen[c.Caller] && search(c.Caller, seen) })
+		}
+		for i := range n {
+			want := search(name(i), make(map[string]bool))
+			results[want]++
+			if got := s.unlocked(name(i)); got != want {
+				t.Fatalf("unlocked(%s) = %v, want %v; calls %+v", name(i), got, want, summary.Calls)
+			}
+		}
+	}
+	if results[true] < 100 || results[false] < 100 {
+		t.Errorf("the programs have the results %v", results)
+	}
+}
+
+// BenchmarkStartersOfHelper examines a helper that each function of a chain of calls starts as a goroutine.
+func BenchmarkStartersOfHelper(b *testing.B) {
+	for _, n := range []int{1000, 2000, 4000} {
+		summary := &Summary{Package: "p"}
+		for i := range n {
+			caller := fmt.Sprint("p.f", i)
+			summary.Calls = append(summary.Calls,
+				call{Caller: caller, Callee: fmt.Sprint("p.f", i+1), Args: receiver("")},
+				call{Caller: caller, Callee: "p.help", Async: true, Frame: []root{{Type: "p.S"}}})
+		}
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			for b.Loop() {
+				Join([]*Summary{summary}).runs(claim.Place{Func: "p.help"})
 			}
 		})
 	}
