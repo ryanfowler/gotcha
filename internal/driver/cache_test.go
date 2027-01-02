@@ -1,21 +1,30 @@
 package driver
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/build"
+	"go/importer"
+	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/ryanfowler/gotcha/internal/claim"
@@ -40,7 +49,7 @@ func TestCachePrune(t *testing.T) {
 		_, err := os.Stat(filepath.Join(c.dir, filepath.FromSlash(name)))
 		return err == nil
 	}
-	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
+	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + key + ".ref", "ab/" + tempPrefix + "123"}
 	kept := []string{binHashFile, "notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)
@@ -577,5 +586,498 @@ func TestCachePkgResultGob(t *testing.T) {
 	}
 	if len(got.Reach.Values) != 0 || len(got.Reach.Serving) != 0 || len(got.Reach.Ifaces) != 0 || len(got.Reach.Widened) != 0 {
 		t.Errorf("empty/nil slices or maps changed: %+v", got.Reach)
+	}
+}
+
+func checkSourcePkg(t *testing.T, path, src string) (*token.FileSet, *types.Package) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conf := types.Config{Importer: importer.Default()}
+	pkg, err := conf.Check(path, fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatalf("typecheck: %v", err)
+	}
+	return fset, pkg
+}
+
+func TestTypeNoPosExportDataMatchesCompact(t *testing.T) {
+	baseSrc := `package p
+
+import "io"
+
+const (
+	Untyped = 1
+	Typed   int64 = 1
+	Str     = "hello"
+)
+
+type Embedded struct {
+	hidden int
+}
+
+type Box[T ~int | ~string] struct {
+	Embedded
+	Val T ` + "`json:\"val\"`" + `
+	r   io.Reader
+}
+
+func (b *Box[T]) Get() T { return b.Val }
+func (b *Box[T]) unexp() {}
+
+type Alias = Box[int]
+
+type Iface interface {
+	io.Reader
+	Do(xs ...int) error
+}
+
+func Variadic(xs ...int) int { return len(xs) }
+func BasicNames(b byte, r rune, a any) {}
+`
+	encode := func(pkg *types.Package) []byte {
+		sum := hashPkgTypesNoPos(pkg)
+		return sum[:]
+	}
+	fset1, pkg1 := checkSourcePkg(t, "example.com/p", baseSrc)
+	comp := compactPackage(pkg1)
+	b1 := encode(comp)
+
+	var withPos bytes.Buffer
+	if err := gcexportdata.Write(&withPos, fset1, comp); err != nil {
+		t.Fatalf("gcexportdata.Write(fset): %v", err)
+	}
+	imports := map[string]*types.Package{"unsafe": types.Unsafe}
+	loaded, err := gcexportdata.Read(&withPos, token.NewFileSet(), imports, "example.com/p")
+	if err != nil {
+		t.Fatalf("gcexportdata.Read: %v", err)
+	}
+	if !bytes.Equal(b1, encode(loaded)) {
+		t.Errorf("position-free export data differs between compactPackage and gcexportdata.Read")
+	}
+
+	// Trailing comment and moved lines keep position-free export data identical.
+	_, pkgC := checkSourcePkg(t, "example.com/p", baseSrc+"\n// trailing comment\n")
+	if !bytes.Equal(b1, encode(compactPackage(pkgC))) {
+		t.Errorf("trailing comment changed position-free export data")
+	}
+	_, pkgM := checkSourcePkg(t, "example.com/p", "\n\n\n"+baseSrc)
+	if !bytes.Equal(b1, encode(compactPackage(pkgM))) {
+		t.Errorf("moving lines changed position-free export data")
+	}
+
+	// Semantic changes must change position-free export data.
+	mutations := map[string]string{
+		"const kind":      strings.Replace(baseSrc, "Typed   int64 = 1", "Typed   int32 = 1", 1),
+		"struct tag":      strings.Replace(baseSrc, `json:"val"`, `json:"v2"`, 1),
+		"unexported fld":  strings.Replace(baseSrc, "hidden int", "hidden int64", 1),
+		"unexported meth": strings.Replace(baseSrc, "func (b *Box[T]) unexp() {}", "func (b *Box[T]) unexp() int { return 0 }", 1),
+		"constraint":      strings.Replace(baseSrc, "~int | ~string", "~int | ~float64", 1),
+		"alias":           strings.Replace(baseSrc, "type Alias = Box[int]", "type Alias = Box[string]", 1),
+		"variadic":        strings.Replace(baseSrc, "func Variadic(xs ...int) int", "func Variadic(xs []int) int", 1),
+		"pointer recv":    strings.Replace(baseSrc, "func (b *Box[T]) Get() T", "func (b Box[T]) Get() T", 1),
+		"byte vs uint8":   strings.Replace(baseSrc, "b byte", "b uint8", 1),
+		"rune vs int32":   strings.Replace(baseSrc, "r rune", "r int32", 1),
+		"any vs iface{}":  strings.Replace(baseSrc, "a any", "a interface{}", 1),
+	}
+	for name, src := range mutations {
+		_, pkgX := checkSourcePkg(t, "example.com/p", src)
+		if bytes.Equal(b1, encode(compactPackage(pkgX))) {
+			t.Errorf("mutation %q did not change position-free export data", name)
+		}
+	}
+}
+
+type countProgress struct {
+	hits, misses atomic.Int32
+}
+
+func (p *countProgress) Stage(string)       {}
+func (p *countProgress) Packages(int, bool) {}
+func (p *countProgress) Done(cached bool) {
+	if cached {
+		p.hits.Add(1)
+	} else {
+		p.misses.Add(1)
+	}
+}
+
+func TestContentCacheRandomEdits(t *testing.T) {
+	type state struct {
+		leafLeadLines int
+		leafBodyStmt  int
+		leafComment   int
+		leafUnexp     int
+		leafExp       int
+		leafConstVal  int
+		leafConstKind string
+		leafSigInt64  bool
+		leafDelFn     bool
+		leafExits     bool // indirect fact change (os.Exit vs return)
+		midLeadLines  int
+		midStructTag  int
+		midExtraField bool
+		midExtraMeth  bool
+		midRace       bool
+	}
+	render := func(st state) map[string]string {
+		var leaf strings.Builder
+		leaf.WriteString(strings.Repeat("\n", st.leafLeadLines))
+		leaf.WriteString("package leaf\n\n")
+		fmt.Fprintf(&leaf, "const Magic %s = %d\n\n", st.leafConstKind, st.leafConstVal)
+		sig := "int"
+		if st.leafSigInt64 {
+			sig = "int64"
+		}
+		fmt.Fprintf(&leaf, "func Compute(x %s) %s { y := x + %d; return y }\n", sig, sig, st.leafBodyStmt)
+		if !st.leafDelFn {
+			leaf.WriteString("func Extra() int { return 1 }\n")
+		}
+		if st.leafExits {
+			leaf.WriteString("func MaybeStop(fn func()) { go fn(); go fn() }\n")
+		} else {
+			leaf.WriteString("func MaybeStop(fn func()) { fn() }\n")
+		}
+		for i := range st.leafExp {
+			fmt.Fprintf(&leaf, "func Exp%d() int { return %d }\n", i, i)
+		}
+		for i := range st.leafUnexp {
+			fmt.Fprintf(&leaf, "func unexp%d() int { return %d }\n", i, i)
+		}
+		if st.leafComment > 0 {
+			fmt.Fprintf(&leaf, "// comment %d\n", st.leafComment)
+		}
+
+		var mid strings.Builder
+		mid.WriteString(strings.Repeat("\n", st.midLeadLines))
+		mid.WriteString("package mid\n\nimport \"example.com/m/leaf\"\n\n")
+		mid.WriteString("type Holder struct {\n")
+		fmt.Fprintf(&mid, "\tV int `json:\"v%d\"`\n", st.midStructTag)
+		if st.midExtraField {
+			mid.WriteString("\tExtra string\n")
+		}
+		mid.WriteString("}\n\n")
+		if st.midExtraMeth {
+			mid.WriteString("func (h *Holder) Tag() int { return h.V }\n\n")
+		}
+		if st.leafSigInt64 {
+			mid.WriteString("func Work(x int64) int64 { return leaf.Compute(x) }\n")
+		} else {
+			mid.WriteString("func Work(x int) int { return leaf.Compute(x) }\n")
+		}
+		if !st.leafDelFn {
+			mid.WriteString("func CallExtra() int { return leaf.Extra() }\n")
+		}
+		mid.WriteString("func Stop(fn func()) { leaf.MaybeStop(fn) }\n")
+		if st.midRace {
+			mid.WriteString("func Run(fn func()) { go fn(); go fn() }\n")
+		} else {
+			mid.WriteString("func Run(fn func()) { fn() }\n")
+		}
+
+		var top strings.Builder
+		top.WriteString("package top\n\nimport \"example.com/m/mid\"\n\n")
+		top.WriteString("func Use() int {\n")
+		top.WriteString("\tvar h mid.Holder\n")
+		top.WriteString("\tmid.Run(func() { h.V++ })\n")
+		top.WriteString("\tmid.Stop(func() { h.V++ })\n")
+		top.WriteString("\treturn h.V + int(mid.Work(1))\n")
+		top.WriteString("}\n")
+
+		return map[string]string{
+			"leaf/leaf.go": leaf.String(),
+			"mid/mid.go":   mid.String(),
+			"top/top.go":   top.String(),
+		}
+	}
+
+	st := state{leafConstVal: 1, leafConstKind: "int", midRace: true}
+	testModule(t, render(st))
+	s := testSuite(t, report.RuleGoroutineRace)
+	cacheDir := t.TempDir()
+
+	runBoth := func(step string) (hits int32) {
+		t.Helper()
+		var prog countProgress
+		cachedRep, broken1, err1 := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2, CacheDir: cacheDir, Progress: &prog})
+		if err1 != nil || broken1 != nil {
+			t.Fatalf("%s cached: err=%v broken=%v", step, err1, broken1)
+		}
+		freshRep, broken2, err2 := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2})
+		if err2 != nil || broken2 != nil {
+			t.Fatalf("%s nocache: err=%v broken=%v", step, err2, broken2)
+		}
+		b1, _ := json.Marshal(cachedRep.Findings)
+		b2, _ := json.Marshal(freshRep.Findings)
+		if !bytes.Equal(b1, b2) {
+			t.Fatalf("%s: cached != nocache\ncached:  %s\nnocache: %s", step, b1, b2)
+		}
+		return prog.hits.Load()
+	}
+
+	// Cold run populates both source and content keys.
+	runBoth("cold")
+
+	// Trailing comment in leaf must hit content cache for mid and top.
+	st.leafComment++
+	for name, src := range render(st) {
+		writeFile(t, name, src)
+	}
+	if hits := runBoth("leaf-comment"); hits < 2 {
+		t.Errorf("leaf trailing comment got %d cache hits, want >= 2 (mid and top)", hits)
+	}
+
+	// Moving lines in leaf must still hit content cache for indirect importer top.
+	st.leafLeadLines = 3
+	for name, src := range render(st) {
+		writeFile(t, name, src)
+	}
+	if hits := runBoth("leaf-move-lines"); hits < 1 {
+		t.Errorf("leaf line move got %d cache hits, want >= 1 (indirect importer top)", hits)
+	}
+
+	// 100 random edits across all kinds.
+	rng := rand.New(rand.NewPCG(42, 7))
+	for i := range 100 {
+		switch rng.IntN(13) {
+		case 0:
+			st.leafComment++
+		case 1:
+			st.leafLeadLines = rng.IntN(5)
+		case 2:
+			st.leafBodyStmt = rng.IntN(9) + 1
+		case 3:
+			st.leafUnexp = rng.IntN(3)
+		case 4:
+			st.leafExp = rng.IntN(3)
+		case 5:
+			st.leafConstVal = rng.IntN(5)
+		case 6:
+			if st.leafConstKind == "int" {
+				st.leafConstKind = "int64"
+			} else {
+				st.leafConstKind = "int"
+			}
+		case 7:
+			st.leafSigInt64 = !st.leafSigInt64
+		case 8:
+			st.leafDelFn = !st.leafDelFn
+		case 9:
+			st.leafExits = !st.leafExits
+		case 10:
+			st.midLeadLines = rng.IntN(5)
+		case 11:
+			st.midStructTag = rng.IntN(4)
+			st.midExtraField = rng.IntN(2) == 0
+			st.midExtraMeth = rng.IntN(2) == 0
+		case 12:
+			st.midRace = !st.midRace
+		}
+		for name, src := range render(st) {
+			writeFile(t, name, src)
+		}
+		runBoth(fmt.Sprintf("edit-%d", i))
+	}
+}
+
+type depPosResult []claim.Finding
+
+func (r depPosResult) AllFindings() []claim.Finding { return r }
+
+// TestContentCacheDepLinePosition verifies that moving a declaration in a direct
+// or indirect dependency invalidates an importer whose finding cites that line.
+func TestContentCacheDepLinePosition(t *testing.T) {
+	posAnalyzer := &analysis.Analyzer{
+		Name: "deppos",
+		Doc:  "reports the line of Target in direct or indirect dependency types",
+		Run: func(pass *analysis.Pass) (any, error) {
+			for _, imp := range pass.Pkg.Imports() {
+				if obj := imp.Scope().Lookup("Holder"); obj != nil {
+					if st, ok := obj.Type().Underlying().(*types.Struct); ok && st.NumFields() > 0 {
+						if named, ok := st.Field(0).Type().(*types.Named); ok {
+							if ust, ok := named.Underlying().(*types.Struct); ok && ust.NumFields() > 0 {
+								pos := pass.Fset.Position(ust.Field(0).Pos())
+								return depPosResult{{
+									Finding: report.Finding{
+										Rule:    report.RuleGoroutineRace,
+										Message: fmt.Sprintf("Thing.X at line %d", pos.Line),
+										File:    pos.Filename,
+										Line:    pos.Line,
+									},
+								}}, nil
+							}
+						}
+					}
+				}
+			}
+			return nil, nil
+		},
+	}
+	s := testSuite(t, report.RuleGoroutineRace)
+	s.Analyzers = []*analysis.Analyzer{posAnalyzer}
+	s.DepAnalyzers = nil
+	testModule(t, map[string]string{
+		"y/y.go":     "package y\n\ntype Thing struct {\n\tX int\n}\n",
+		"x/x.go":     "package x\n\nimport \"example.com/m/y\"\n\ntype Holder struct {\n\tT y.Thing\n}\n",
+		"app/app.go": "package app\n\nimport \"example.com/m/x\"\n\nvar _ x.Holder\n",
+	})
+	cacheDir := t.TempDir()
+	check := func(wantLine int) {
+		t.Helper()
+		rep, broken, err := Run(t.Context(), s, []string{"./app"}, Options{Jobs: 1, CacheDir: cacheDir})
+		if err != nil || broken != nil {
+			t.Fatalf("err=%v broken=%v", err, broken)
+		}
+		if len(rep.Findings) != 1 || rep.Findings[0].Line != wantLine {
+			t.Fatalf("findings = %+v, want 1 finding at line %d", rep.Findings, wantLine)
+		}
+	}
+	check(4)
+	// Move Thing.X in indirect dependency y down by 4 lines; x does not change.
+	writeFile(t, "y/y.go", "package y\n\n\n\n\n\ntype Thing struct {\n\tX int\n}\n")
+	check(8)
+}
+
+// TestContentCacheKeyMutations verifies that omitting any part from the named
+// content key parts fails to distinguish two inputs that differ only in that part.
+func TestContentCacheKeyMutations(t *testing.T) {
+	makeNode := func(id, pkgPath, modVer, fileSum, ignored, transNoPos, transFacts string) (*diskCache, *pkgNode) {
+		depPkg := &packages.Package{ID: "dep", PkgPath: "example.com/dep"}
+		depNode := &pkgNode{
+			pkg: depPkg,
+			content: pkgContentKeys{
+				transTypesNoPosHash: transNoPos,
+				transFactsHash:      transFacts,
+			},
+		}
+		pkg := &packages.Package{
+			ID:           id,
+			PkgPath:      pkgPath,
+			Module:       &packages.Module{Path: "example.com/m", Version: modVer, GoVersion: "1.24", Main: true},
+			GoFiles:      []string{"a.go"},
+			IgnoredFiles: []string{ignored},
+			Imports:      map[string]*packages.Package{"example.com/dep": depPkg},
+		}
+		c := &diskCache{
+			configHash:     "cfg1",
+			factConfigHash: "fcfg1",
+			files:          map[string]sourceFile{"a.go": {sum: fileSum, size: 10}},
+		}
+		n := &pkgNode{pkg: pkg, isRoot: true, deps: []*pkgNode{depNode}}
+		return c, n
+	}
+
+	omit := func(parts []keyPart, name string) []keyPart {
+		return slices.DeleteFunc(slices.Clone(parts), func(p keyPart) bool { return p.name == name })
+	}
+
+	type mutCase struct {
+		part   string
+		mutate func(c *diskCache, n *pkgNode)
+		isRoot bool
+	}
+	cases := []mutCase{
+		{part: "factConfig", mutate: func(c *diskCache, _ *pkgNode) { c.factConfigHash = "fcfg2" }},
+		{part: "pkgID", mutate: func(_ *diskCache, n *pkgNode) { n.pkg.ID = "p2" }},
+		{part: "pkgPath", mutate: func(_ *diskCache, n *pkgNode) { n.pkg.PkgPath = "example.com/p2" }},
+		{part: "module", mutate: func(_ *diskCache, n *pkgNode) { n.pkg.Module.Version = "v2.0.0" }},
+		{part: "sourceFiles", mutate: func(c *diskCache, _ *pkgNode) { c.files["a.go"] = sourceFile{sum: "sum2", size: 10} }},
+		{part: "ignoredFiles", mutate: func(_ *diskCache, n *pkgNode) { n.pkg.IgnoredFiles = []string{"other.go"} }},
+		{part: "transTypesNoPos", mutate: func(_ *diskCache, n *pkgNode) { n.deps[0].content.transTypesNoPosHash = "tnp2" }},
+		{part: "transFacts", mutate: func(_ *diskCache, n *pkgNode) { n.deps[0].content.transFactsHash = "tf2" }},
+		{part: "config", mutate: func(c *diskCache, _ *pkgNode) { c.configHash = "cfg2" }, isRoot: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.part, func(t *testing.T) {
+			c1, n1 := makeNode("p1", "example.com/p1", "v1.0.0", "sum1", "ign1.go", "tnp1", "tf1")
+			c2, n2 := makeNode("p1", "example.com/p1", "v1.0.0", "sum1", "ign1.go", "tnp1", "tf1")
+			tc.mutate(c2, n2)
+
+			partsOf := func(c *diskCache, n *pkgNode) []keyPart {
+				fp, ok := c.contentFactKeyParts(n)
+				if !ok {
+					t.Fatal("contentFactKeyParts failed")
+				}
+				if tc.isRoot {
+					return c.contentRootKeyParts(hashKeyParts(fp))
+				}
+				return fp
+			}
+			p1, p2 := partsOf(c1, n1), partsOf(c2, n2)
+			if hashKeyParts(p1) == hashKeyParts(p2) {
+				t.Fatalf("full key did not distinguish mutation of %s", tc.part)
+			}
+			if hashKeyParts(omit(p1, tc.part)) != hashKeyParts(omit(p2, tc.part)) {
+				t.Fatalf("omitting %s still produced different keys", tc.part)
+			}
+		})
+	}
+
+	// Verify the version prefix affects both contentFactKey and contentRootKey.
+	c1, n1 := makeNode("p1", "example.com/p1", "v1.0.0", "sum1", "ign1.go", "tnp1", "tf1")
+	fp, _ := c1.contentFactKeyParts(n1)
+	if hashKeyParts(fp) == hashKeyParts(omit(fp, "version")) {
+		t.Fatal("version prefix did not affect contentFactKey")
+	}
+	rp := c1.contentRootKeyParts(hashKeyParts(fp))
+	if hashKeyParts(rp) == hashKeyParts(omit(rp, "version")) {
+		t.Fatal("version prefix did not affect contentRootKey")
+	}
+}
+
+func TestHasDepPosition(t *testing.T) {
+	pkg := &packages.Package{GoFiles: []string{"/mod/pkg/own.go"}}
+	cases := []struct {
+		name string
+		res  pkgResult
+		want bool
+	}{
+		{
+			name: "own file and message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at own.go:42",
+			}}}},
+			want: false,
+		},
+		{
+			name: "foreign file path",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File: "/mod/dep/other.go",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign file:line in message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at driver-call.go:130",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign path with same basename in message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at /mod/dep/own.go:130",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign file in Reach",
+			res: pkgResult{Reach: &reach.Summary{
+				TestFiles: []string{"/mod/dep/dep_test.go"},
+			}},
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		if got := hasDepPosition(pkg, tc.res); got != tc.want {
+			t.Errorf("%s: hasDepPosition = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

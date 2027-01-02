@@ -134,7 +134,7 @@ func (r *run) loadImports(ctx context.Context, roots []*pkgNode) (*loadedImports
 			missing.Store(true)
 			return
 		}
-		data, ok := r.cache.getFramed(r.cache.typesPath(dep.factCacheKey), typesFileMagic)
+		data, _, ok := r.cache.getTypes(dep.factCacheKey)
 		if !ok {
 			missing.Store(true)
 			return
