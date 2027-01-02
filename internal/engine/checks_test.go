@@ -43,6 +43,22 @@ func bad() bool { note(); return false }`, good},
 		{"message", `func check(err error) { if err != nil { note() } }`, nil},
 		{"different condition", `func check(err error) { if n > 1 { stop() } }`, nil},
 		{"itself", `func check(err error) { if n > 1 { check(err) }; if err != nil { stop() } }`, good},
+		{"reflection", `func check(err error) { if !isNil(err) { stop() } }; func isNil(v any) bool {
+	if v == nil { return true }
+	value := reflect.ValueOf(v)
+	switch value.Kind() { case reflect.Chan, reflect.Ptr: return value.IsNil() }
+	return false
+}`, good},
+		{"reflection of a different value", `func check(err error) { if !isNil(err) { stop() } }; func isNil(v any) bool { return v == nil || reflect.ValueOf(n).IsNil() }`, nil},
+		{"reflection in a function", `func check(err error) { if !isNil(err) { stop() } }
+func isNil(v any) bool { return v == nil || valueOf(v).IsNil() }
+func valueOf(any) reflect.Value { return reflect.ValueOf(n) }`, nil},
+		{"changed reflection", `func check(err error) { if !isNil(err) { stop() } }; func isNil(v any) bool {
+	value := reflect.ValueOf(v)
+	value = reflect.ValueOf(n)
+	return v == nil || value.IsNil()
+}`, nil},
+		{"closure", `func check(err error) { fail := func(bad bool) { if bad { stop() } }; fail(err != nil) }`, good},
 		{"field", `func check(err error) { if v.err != nil { stop() } }`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,7 +69,10 @@ func bad() bool { note(); return false }`, good},
 			}
 			p := buildProgram(t, `package p
 
+import "reflect"
+
 var (
+	_     = reflect.ValueOf
 	n     int
 	other error
 	v     struct{ err error }
@@ -90,6 +109,7 @@ func TestCheckedCalls(t *testing.T) {
 import (
 	"errors"
 	"fmt"
+	"reflect"
 )
 
 type check struct{}
@@ -108,6 +128,28 @@ type failure struct{}
 func (*failure) Error() string { return "" }
 
 var inVariable = func(err error) { noErr(err) }
+var InVariable = func(err error) { noErr(err) } // each package can change it
+
+func isNil(v any)     { if v != nil && !reflect.ValueOf(v).IsNil() { panic("not nil") } }
+func isNilKey(v any)  { rv := reflect.ValueOf(v); for rv = range map[reflect.Value]int{} { }; if v != nil && !rv.IsNil() { panic("not nil") } }
+func replace(*func(error)) {}
+
+func pointer(f *failure)          { isNil(f) }
+func number()                     { isNil(1); mark(4) }
+func closure(err error)           { must := func(err error) { noErr(err) }; must(err) }
+func inLiteral(err error)         { must := func(err error) { noErr(err) }; func() { must(err) }() }
+func methodValue(err error)       { must := check{}.noErr; must(err) }
+func funcValue(err error)         { var must = (noErr); must(err) }
+func expressionValue(err error)   { must := check.noErr; must(check{}, err) }
+func changedValue(err error)      { must := noErr; must = func(error) {}; must(err) }
+func addressValue(err error)      { must := noErr; replace(&must); must(err) }
+func rangeValue(err error)        { must := noErr; for _, must = range []func(error){nil} { }; must(err) }
+func rangeKey(err error)          { isNilKey(err) }
+func newPointer()                 { isNil(&failure{}); mark(5) }
+func typeParameter[E error](e E)  { isNil(e) }
+func parameter(must func(error), err error) { must(err) }
+func packageValue(err error)      { inVariable(err) }
+func exportedValue(err error)     { InVariable(err) }
 
 func literalInArg(err error) {
 	noErr(func() error { noErr(err); return nil }())
@@ -137,12 +179,15 @@ func mark(int) {}
 `)
 	for name, want := range map[string]int{
 		"one": 1, "call": 1, "order": 0, "chain": 1, "chainField": 0, "chainGlobal": 0, "chainChanged": 0, "chainLiteral": 0, "both": 2, "label": 2, "results": 0, "expression": 0, "good": 0, "literalInArg": 1,
+		"pointer": 0, "closure": 1, "inLiteral$1": 1, "methodValue": 1, "funcValue": 1, "expressionValue": 0, "changedValue": 0, "addressValue": 0, "rangeValue": 1, "rangeKey": 0, "typeParameter": 0, "parameter": 0, "packageValue": 1, "exportedValue": 0,
 	} {
-		ifs, calls := 0, 0
+		ifs, calls, returns := 0, 0, false
 		AnyInstr(srcFunc(t, p.SSA, name), func(instr ssa.Instruction) bool {
 			switch x := instr.(type) {
 			case *ssa.If:
 				ifs++
+			case *ssa.Return:
+				returns = true
 			case *ssa.Call:
 				if SSAFuncIs(x.Call.StaticCallee(), "example.com/p.run") {
 					calls++
@@ -156,6 +201,9 @@ func mark(int) {}
 		})
 		if ifs != want {
 			t.Errorf("%s has %d conditions, want %d", name, ifs, want)
+		}
+		if !returns {
+			t.Errorf("%s does not return", name)
 		}
 		if runs := name == "call" || name == "order"; runs && calls != 1 {
 			t.Errorf("%s calls run %d times", name, calls)

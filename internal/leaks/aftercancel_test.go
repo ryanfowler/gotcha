@@ -310,6 +310,92 @@ func (c *client) GoodExpected(url string) error {
 	return nil
 }
 
+// GoodExpectedFailure ends the run if the read does not fail.
+func (c *client) GoodExpectedFailure(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	cancel()
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		panic("the read did not stop")
+	}
+}
+
+func wantError(err error) {
+	if nil != err {
+		return
+	}
+	panic("no error")
+}
+
+// GoodExpectedByHelper gives the error to a helper that wants one.
+func (c *client) GoodExpectedByHelper(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	cancel()
+	_, err = io.ReadAll(resp.Body)
+	wantError(err)
+}
+
+// BadUnexpectedFailure ends the run if the read fails.
+func (c *client) BadUnexpectedFailure(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	cancel()
+	if _, err := io.ReadAll(resp.Body); err != nil { // want "the function uses the response"
+		panic(err)
+	}
+}
+
+// BadEarlyReturn only returns if the read does not fail.
+func (c *client) BadEarlyReturn(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	cancel()
+	if _, err := io.ReadAll(resp.Body); err == nil { // want "the function uses the response"
+		return
+	}
+	println("failed")
+}
+
+// BadDifferentFailure examines a different error.
+func (c *client) BadDifferentFailure(url string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := c.newRequest(ctx, url)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	cancel()
+	_, err = io.ReadAll(resp.Body) // want "the function uses the response"
+	wantError(ctx.Err())
+}
+
 // BadOtherCheck compares the error of a different call.
 func (c *client) BadOtherCheck(url string, other func() error) error {
 	ctx, cancel := context.WithCancel(context.Background())
