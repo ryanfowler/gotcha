@@ -649,6 +649,9 @@ func straight() {
 	if MayPrecede(call, stores[0], alloc) || !MayPrecede(call, stores[1], alloc) {
 		t.Error("the call runs after the first store and before the second")
 	}
+	if MayPrecede(stores[0], stores[1], call) || !MayPrecede(stores[0], stores[1], alloc) {
+		t.Error("birth between two instructions in the same block stops the path")
+	}
 	if MayPrecede(call, call, nil) {
 		t.Error("an instruction does not precede itself")
 	}
@@ -829,6 +832,17 @@ end:
 			}
 			if got, want := before(b), MayPrecede(b, a, nil); got != want {
 				t.Errorf("Before(%v)(%v) = %t, want %t", a, b, got, want)
+			}
+			if a != b {
+				for _, birth := range all {
+					if _, ok := birth.(*ssa.Call); !ok {
+						continue
+					}
+					want := Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
+					if got := MayPrecede(a, b, birth); got != want {
+						t.Errorf("MayPrecede(%v, %v, %v) = %t, want %t", a, b, birth, got, want)
+					}
+				}
 			}
 		}
 	}

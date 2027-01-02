@@ -573,12 +573,18 @@ func MayPrecede(a, b, birth ssa.Instruction) bool {
 	if a == b {
 		return false
 	}
+	ab, bb := a.Block(), b.Block()
 	if birth == nil {
-		ab, bb := a.Block(), b.Block()
 		if ab == bb && isEarlier(a, b) {
 			return true
 		}
 		return leadsTo(ab, bb)
+	}
+	if ab == bb && isEarlier(a, b) {
+		return birth.Block() != ab || !isEarlier(a, birth) || !isEarlier(birth, b)
+	}
+	if !leadsTo(ab, bb) {
+		return false
 	}
 	return Reaches(a, b, func(instr ssa.Instruction) bool { return instr == birth }, nil)
 }
