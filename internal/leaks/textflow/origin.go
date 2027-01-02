@@ -544,13 +544,10 @@ func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, step
 	if at != nil && at.Parent() != v.Parent() {
 		at = nil
 	}
-	var overwrites map[ssa.Instruction]bool
+	replaces := make(map[ssa.Instruction]bool) // the instructions that can replace the text
 	for _, w := range writes {
 		if w.all || w.other {
-			if overwrites == nil {
-				overwrites = make(map[ssa.Instruction]bool)
-			}
-			overwrites[w.instr] = true
+			replaces[w.instr] = true
 		}
 	}
 	// after returns steps with each instruction that can replace the text between from and at. ok is false if no run comes from
@@ -560,13 +557,7 @@ func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, step
 		if at == nil {
 			return all, true
 		}
-		if from != at && !engine.MayPrecede(from, at, nil) {
-			return nil, false
-		}
-		if len(overwrites) == 0 {
-			return all, true
-		}
-		stops := func(instr ssa.Instruction) bool { return instr != from && overwrites[instr] }
+		stops := func(instr ssa.Instruction) bool { return instr != from && replaces[instr] }
 		if from != at && !engine.Reaches(from, at, stops, nil) {
 			return nil, false
 		}
@@ -597,7 +588,7 @@ func (s *search) written(v ssa.Value, path Path, start, at ssa.Instruction, step
 			s.follow(w.from, w.path, w.instr, steps)
 		}
 	}
-	if overwrites[start] {
+	if replaces[start] {
 		return steps, at == nil
 	}
 	return after(start)
