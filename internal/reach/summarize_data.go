@@ -613,8 +613,10 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			returns = append(returns, b)
 		}
 	}
-	always := firstBlocks(fn) // without a return, as in a loop that ends only with the process
-	if len(returns) > 0 {
+	var always []*ssa.BasicBlock // the blocks of each complete call
+	if len(returns) == 0 {       // as in a loop that ends only with the process
+		always = unavoidable(fn)
+	} else {
 		always = slices.DeleteFunc(slices.Clone(fn.Blocks), func(b *ssa.BasicBlock) bool {
 			return slices.ContainsFunc(returns, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) })
 		})
@@ -650,16 +652,50 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 	return closed
 }
 
-// firstBlocks returns the blocks that each call of fn runs before the first branch.
-func firstBlocks(fn *ssa.Function) []*ssa.BasicBlock {
-	var first []*ssa.BasicBlock
-	for next := fn.Blocks; len(next) > 0 && !slices.Contains(first, next[0]); {
-		first = append(first, next[0])
-		if next = next[0].Succs; len(next) > 1 {
-			break
+// unavoidable returns the blocks of fn without which no run gets to an end of the function, or to a loop that possibly never ends. fn has
+// no return, so such a loop is a normal way to run it.
+func unavoidable(fn *ssa.Function) []*ssa.BasicBlock {
+	loops := make(map[*ssa.BasicBlock][]*ssa.BasicBlock) // the jumps back to the start of each loop that possibly never ends
+	for _, b := range fn.Blocks {
+		if body, back := engine.NaturalLoop(b); len(back) > 0 && !endsAlone(b, body, back) {
+			loops[b] = back
 		}
 	}
-	return first
+	return slices.DeleteFunc(slices.Clone(fn.Blocks), func(b *ssa.BasicBlock) bool {
+		for other := range reachable(fn.Blocks[:1], b) {
+			if len(other.Succs) == 0 {
+				return true
+			}
+			if back := loops[other]; back != nil {
+				round := reachable([]*ssa.BasicBlock{other}, b)
+				if slices.ContainsFunc(back, func(end *ssa.BasicBlock) bool { return round[end] }) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+// endsAlone reports whether the loop of NaturalLoop counts, or reads the entries of a map. Each round then examines if there is a next one.
+func endsAlone(start *ssa.BasicBlock, body map[*ssa.BasicBlock]bool, back []*ssa.BasicBlock) bool {
+	for b := range body {
+		branch, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+		if !ok || body[b.Succs[0]] == body[b.Succs[1]] || slices.ContainsFunc(back, func(end *ssa.BasicBlock) bool { return !b.Dominates(end) }) {
+			continue
+		}
+		switch cond := branch.Cond.(type) {
+		case *ssa.Extract:
+			if _, ok := cond.Tuple.(*ssa.Next); ok {
+				return true
+			}
+		case *ssa.BinOp:
+			if _, _, ok := engine.Counter(cond.X, start, body); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // variable adds an access to a package variable.
