@@ -339,7 +339,9 @@ func (s *Suite) joins(complete bool) func([]*reach.Summary) *reach.Program {
 			s.unread = s.unread.For(p) // a package without a result does not get one later
 		}
 		p.Unread, p.Modules = s.unread, s.modules
-		p.Prepare()
+		if s.findsRequestRaces() { // only the search for races uses most of the tables
+			p.Prepare()
+		}
 		return p
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -931,14 +932,37 @@ func (p *Program) Prepare() {
 	if len(p.calls) < 2000 {
 		return
 	}
+	together(
+		func() { p.schedule = p.newSchedule() },
+		func() { p.privacy = p.newPrivacy() },
+		func() { p.callers = p.findCallers() },
+		func() { p.running = p.findRunning() },
+		func() { p.public = p.findPublic() },
+		func() { p.calledUnread = p.findCalledUnread() },
+	)
+}
+
+// together calls the functions at the same time, and returns after the last one. A panic in one of them becomes a panic of the caller,
+// with the stack of the function: the caller can recover it, but not a panic in a different goroutine.
+func together(functions ...func()) {
+	panics := make([]any, len(functions))
 	var wg sync.WaitGroup
-	wg.Go(func() { p.schedule = p.newSchedule() })
-	wg.Go(func() { p.privacy = p.newPrivacy() })
-	wg.Go(func() { p.callers = p.findCallers() })
-	wg.Go(func() { p.running = p.findRunning() })
-	wg.Go(func() { p.public = p.findPublic() })
-	wg.Go(func() { p.calledUnread = p.findCalledUnread() })
+	for i, f := range functions {
+		wg.Go(func() {
+			defer func() {
+				if v := recover(); v != nil {
+					panics[i] = fmt.Sprintf("%v\n%s", v, debug.Stack())
+				}
+			}()
+			f()
+		})
+	}
 	wg.Wait()
+	for _, v := range panics {
+		if v != nil {
+			panic(v)
+		}
+	}
 }
 
 // Settle decides the claims of the findings. A finding for which the program does not

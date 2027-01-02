@@ -3,6 +3,8 @@ package reach
 import (
 	"fmt"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -49,4 +51,19 @@ func TestPrepare(t *testing.T) {
 			t.Errorf("the table %s is different", name)
 		}
 	}
+}
+
+// TestTogetherPanic checks that the caller can recover a panic of one function, and that the other functions complete.
+func TestTogetherPanic(t *testing.T) {
+	var done atomic.Int32
+	defer func() {
+		text, _ := recover().(string)
+		if !strings.HasPrefix(text, "defect\n") || !strings.Contains(text, "TestTogetherPanic") {
+			t.Errorf("the panic is %q, want the value and the stack of the function", text)
+		}
+		if done.Load() != 2 {
+			t.Errorf("%d functions completed, want 2", done.Load())
+		}
+	}()
+	together(func() { done.Add(1) }, func() { panic("defect") }, func() { done.Add(1) })
 }
