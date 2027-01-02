@@ -633,7 +633,9 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value][]string {
 			if builtin, ok := common.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
 				if load, ok := common.Args[0].(*ssa.UnOp); ok {
 					if field, ok := load.X.(*ssa.FieldAddr); ok {
-						closed[field.X] = append(closed[field.X], variableName(field))
+						if name := variableName(field); name != "" {
+							closed[field.X] = append(closed[field.X], name)
+						}
 					}
 				}
 			}
