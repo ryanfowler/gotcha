@@ -448,9 +448,17 @@ type MayStop struct {
 	Only []StopCondition
 	// Unwinds is true if a run can panic or end the goroutine. The deferred calls of the callers then run, but not if the process exits.
 	Unwinds bool
+	// Exits is true if a run can end the process, or if the code does not show how it stops.
+	Exits bool
 }
 
 func (*MayStop) AFact() {}
+
+// JudgesParams is the fact that a function possibly does not return because of the parameters: an error, or a value that can tell about one. It
+// also counts a method of an interface that gets them, if the code does not show which function this is. The list is in increasing order.
+type JudgesParams struct{ List []int }
+
+func (*JudgesParams) AFact() {}
 
 // StopCondition compares a parameter of a function with a constant: a number, or a bool with the value 0 or 1.
 type StopCondition struct {

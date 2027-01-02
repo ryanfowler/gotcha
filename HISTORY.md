@@ -3523,12 +3523,31 @@ For a method, this needs a visible type whose method possibly stops. A type is v
 visible type, only a method without a result loses the proof: a method with a result usually returns. This lowers also some real findings, such as a second lock after
 `a.NoErr(err)`. But it lowers none of the 61 proven findings of eight projects with their tests, and there no search met an interface method like this.
 
+An error counts in each form in which a function can get it. Before, two forms had a wrong proof after `_, err := http.Get(url)`: `require.Equal(t, want, err)`,
+where the parameter has the type `any`, and `require.Equal(t, "text", err.Error())`. The second one panics if there is no error, so the code after it does not run.
+It counts only if no condition before the call shows that there is an error: after a later comparison, or on the other side of one, the proof was also wrong.
+
+A helper can also give the error to a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`. The fact `facts.JudgesParams`
+tells for each parameter if a function possibly stops because of it, also through several helpers and packages. Thus a function that writes the error to a
+log, and ends the process for a different reason, prevents no proof.
+
+For a goroutine that waits forever, it is sufficient that the function ends. A call that can only panic, or only end the goroutine as `t.FailNow()` does, thus
+does not prevent the proof. A call that can end the process does, and also a call of a function that the code does not show: a method with the name `Panic` or `Fatal`
+can call `os.Exit`. Only the methods of `testing.TB` are known. Without this rule, the change lost the correct proof of a leak in kubernetes (`portforward.go`). The
+proof assumes that other code recovers the panic, as a test framework or an HTTP server does; gotcha does not examine this.
+
 Known gaps:
 
 - a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
-- a helper that only calls a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`; this needs a new fact about each function
+- a helper that calls `err.Error()` without a check, as in `func text(err error) string { return err.Error() }`: it panics only if there is no error, and the fact
+  `facts.JudgesParams` does not tell this difference. If each such helper counted, a call after the check of the error would also lose its correct proof
+- an error in a field of a struct or in a slice, a generic helper whose type parameter has the constraint `error`, and a method value, if a function gets them and
+  possibly stops because of the error
 - a helper in a variable that the code changes, or in a field
 - a type that ends the run, in a package that the package does not import directly
+- the package `assert` of `gotest.tools`, whose helpers use a type switch on the parameter and a local variable for the result. A prototype for both forms
+  needed 220 lines. In moby, the only project of the sample with many such calls, no wrong finding disappeared, 7 correct ones of low value appeared in
+  tests, and `docker_cli_cp_test.go:424` got its proof again. Each form alone changed nothing in the largest set, so the prototype was rejected
 
 ## Values that a run does not have
 

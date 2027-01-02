@@ -41,6 +41,10 @@ type Way struct {
 	Blocked func(from, to *ssa.BasicBlock) bool
 	Free    func(branch *ssa.If, holds bool) bool
 
+	// endsFunction tells that the end of the function counts, also by a panic or by the end of the goroutine. A call that can only stop in these
+	// ways then prevents nothing.
+	endsFunction bool
+
 	into  *ssa.BasicBlock // the block of the instruction for WayInto, or nil
 	blind bool            // the walk knows nothing about the conditions
 	// asksCalls tells that the walk does not enter a loop that is empty for each call of the function; see emptyLoop.
@@ -323,6 +327,9 @@ func (k *walk[M]) run(start M) {
 	}
 	if k.r != nil && (k.steps.kindOf == nil || k.w.sources != nil) {
 		k.stops = k.r.StopsAfter(begin, k.w.into)
+		if stops := k.stops; k.w.endsFunction {
+			k.stops = func(instr ssa.Instruction) bool { return stops(instr) && !k.r.onlyUnwinds(instr.(ssa.CallInstruction)) }
+		}
 	}
 	for id := 0; id < len(k.places) && !k.limited; id++ {
 		k.visit(id)

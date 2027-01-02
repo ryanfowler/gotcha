@@ -117,6 +117,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.HoldsObject)
 	case *facts.MayStop:
 		*d = *src.(*facts.MayStop)
+	case *facts.JudgesParams:
+		*d = *src.(*facts.JudgesParams)
 	case *facts.NilWithoutError:
 		*d = *src.(*facts.NilWithoutError)
 	case *facts.NilPointerError:

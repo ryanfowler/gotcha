@@ -240,6 +240,14 @@ func TestPossibleCheck(t *testing.T) {
 	t.Parallel()
 	const isLibrary = `package is
 
+import "reflect"
+
+func Equal(t T, want, got any) {
+	if !reflect.DeepEqual(want, got) {
+		t.FailNow()
+	}
+}
+
 type T interface {
 	Fail()
 	FailNow()
@@ -278,6 +286,9 @@ func (is *I) True(ok bool) {
 		extended  = "type extended interface {\n\tasserter\n\tExtra()\n}\n\nfunc (safe) Extra() {}\n"
 		withCheck = "func check(t *testing.T, err error) { if err != nil { t.Fatal(err) } }\n"
 	)
+	const helper = "func checkErr(a asserter, err error) { a.NoError(err) }\n"
+	const otherImport = "\n\t\"example.com/demo/other\""
+	const osImport = "\n\t\"os\""
 	const isNil = "func isNil(v any) bool { return v == nil }\n"
 	leakIn := func(name, check string) string {
 		return "func " + name + "(t *testing.T, a asserter, e extended, name string) {\n\tr, err := http.Get(name)\n\t" + check + "\n\t_, _ = r, err\n}\n"
@@ -296,7 +307,7 @@ func (is *I) True(ok bool) {
 		{"method that returns", safe, "a.IsTrue(err != nil)", "a.NoError(err)", true, ""},
 		{"no failure as argument", "", "a.IsTrue(name == x)", "a.IsTrue(name == x)", true, ""},
 		{"no error", "", "a.NoError(nil)", "a.NoError(nil)", true, ""},
-		{"message about the error", "", "j.Log(err.Error())", "j.Log(err.Error())", true, ""},
+		{"message about the error", "func text(err error) string { return fmt.Sprint(err) }\n", "j.Log(text(err))", "j.Log(text(err))", true, ""},
 		{"checked argument", withCheck, "check(t, err)", "", true, ""},
 
 		{"not", "", "a.IsTrue(!(err != nil))", "", false, ""},
@@ -317,13 +328,53 @@ func (is *I) True(ok bool) {
 		{"method with a result that ends the test", "type checker struct {\n\tjudge\n\tt *testing.T\n}\n\nfunc (c checker) Check(err error) bool { if err != nil { c.t.FailNow() }; return true }\n",
 			"j.Check(err)", "j.Check(err)", false, ""},
 		{"method of an embedded interface", "type wrapper struct{ asserter }\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, ""},
-		{"type with a different name", safe + "var _ other.Alias\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, "\n\t\"example.com/demo/other\""},
+		{"comparison with an error", "", "is.Equal(t, io.EOF, err)", "is.Equal(t, nil, err)", false, ""},
+		{"comparison without an error", "", "is.Equal(t, name, x)", "", true, ""},
+		{"text of the error", "", "is.Equal(t, name, err.Error())", "", false, ""},
+		{"text of an examined error", "", "if err != nil { fmt.Println(err.Error()) }", "if err != nil { fmt.Println(err.Error()) }", true, ""},
+
+		{"text before the check", "", "fmt.Println(err.Error()); if err != nil { return }", "", false, ""},
+		{"text of a copy before the check", "", "e := err; fmt.Println(e.Error()); if err != nil { return }", "", false, ""},
+		{"text of a copy after the check", "", "if e := err; e != nil { fmt.Println(err.Error()); return }", "", true, ""},
+		{"text on the wrong side of the check", "", "if err == nil { fmt.Println(err.Error()) }", "", false, ""},
+		{"text after the end of the check", "", "if err != nil { fmt.Println(ok) }; fmt.Println(err.Error())", "", false, ""},
+		{"text of a captured error", "", "func() { _, err = fmt.Println() }(); if err == nil { select {} }; fmt.Println(err.Error())", "", true, ""},
+		{"text of a changed error", "", "func() { _, err = fmt.Println() }(); if err == nil { select {} }; _, err = fmt.Println(); fmt.Println(err.Error())", "", false, ""},
+
+		{"helper that stops for a different reason", "func note(err error) { if len(os.Args) > 9 { os.Exit(1) }; fmt.Println(err) }\n", "note(err)", "", true, osImport},
+		{"helper with a condition after the stop", "func note(err error) { if len(os.Args) > 9 { os.Exit(1) }; if err != nil { fmt.Println(err) } }\n", "note(err)", "", true, osImport},
+		{"helper before the helper that it calls", "func caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\nfunc callee(err error) { if len(os.Args) > 8 { os.Exit(1) }; fmt.Println(err) }\n", "caller(err)", "", true, osImport},
+		{"helper after the helper that it calls", "func callee(err error) { if len(os.Args) > 8 { os.Exit(1) }; fmt.Println(err) }\nfunc caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\n", "caller(err)", "", true, osImport},
+		{"helpers that call each other", "func caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\nfunc callee(err error) { if len(os.Args) > 8 { caller(err) }; fmt.Println(err) }\n", "caller(err)", "", true, osImport},
+		{"helpers that call each other, in the other order", "func callee(err error) { if len(os.Args) > 8 { caller(err) }; fmt.Println(err) }\nfunc caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\n", "callee(err)", "", true, osImport},
+		{"helper that stops in a deferred call", "func check(err error) { defer func() { if err == nil { os.Exit(1) } }() }\n", "check(err)", "", false, osImport},
+		{"helper of a different package that stops in a deferred call", "", "other.DeferExit(err)", "", false, otherImport},
+		{"helper that defers a helper that stops", "func check(err error) { defer end(err, len(os.Args)) }\nfunc end(err error, n int) { if n > 8 && err == nil { os.Exit(1) } }\n", "check(err)", "", false, osImport},
+		{"text of an error that a call changes", "func clear(err *error) { *err = nil }\n", "func() { _, err = fmt.Println() }(); if err == nil { select {} }; clear(&err); fmt.Println(err.Error())", "", false, ""},
+		{"text of an error that a condition changes", "func reset(err *error) bool { *err = nil; return false }\n",
+			"func() { _, err = fmt.Println() }(); if err == nil || reset(&err) { select {} }; fmt.Println(err.Error())", "", false, ""},
+		{"helper that stops for one of two reasons", "func check(err error) { if len(os.Args) > 9 || err != nil && len(os.Args) > 8 { os.Exit(1) } }\n", "check(err)", "check(err)", false, osImport},
+		{"helper that stops after two conditions", "func check(err error) { if len(os.Args) > 9 { if err != nil { os.Exit(1) } } }\n", "check(err)", "check(err)", false, osImport},
+		{"helper with a variable", "type state struct{ err error }\n\nfunc (s *state) check(err error) { s.err = err; if s.err != nil && len(os.Args) > 9 { os.Exit(1) } }\n",
+			"new(state).check(err)", "new(state).check(err)", false, osImport},
+		{"helper that gives the error to one that stops", "func check(err error) { if len(os.Args) > 9 { log.Fatal(\"end\") }; end(err) }\nfunc end(err error) { if err != nil && len(os.Args) > 9 { os.Exit(1) } }\n",
+			"check(err)", "check(err)", false, osImport + "\n\t\"log\""},
+		{"helper of a different package that stops for a different reason", "", "other.Note(err)", "", true, otherImport},
+		{"helper that calls a method", helper, "checkErr(a, err)", "checkErr(a, err)", false, ""},
+		{"helper that gives a condition", "func check(a asserter, err error) { a.IsTrue(err != nil) }\n", "check(a, err)", "check(a, err)", false, ""},
+		{"helper of a helper", "func fails(a asserter, err error) { check(a, err != nil) }\nfunc check(a asserter, ok bool) { a.IsTrue(ok) }\n", "fails(a, err)", "fails(a, err)", false, ""},
+		{"helper with a parameter of type any", "func check(j judge, v any) { j.IsNil(v) }\n", "check(j, err)", "check(j, err)", false, ""},
+		{"helper with a different condition", "func check(t *testing.T, err error, ends bool) { if ends { t.FailNow() }; fmt.Println(err) }\n", "check(t, err, ok)", "", true, ""},
+		{"helper of a different package", "", "other.Check(a, err)", "other.Check(a, err)", false, otherImport},
+		{"helper with a method that returns", safe + helper, "checkErr(a, err)", "checkErr(a, err)", true, ""},
+		{"helper that does not give the error", "func note(a asserter, err error) { fmt.Println(err); a.IsTrue(true) }\n", "note(a, err)", "note(a, err)", true, ""},
+		{"type with a different name", safe + "var _ other.Alias\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, otherImport},
 	}
 	files := map[string]string{
 		"go.mod":         "module example.com/demo\n\ngo 1.24\n",
 		"is/is.go":       isLibrary,
 		"fatal/fatal.go": "package fatal\n\nimport \"testing\"\n\n" + strings.ReplaceAll(fatal, "fatal", "Fatal"),
-		"other/other.go": "package other\n\nimport \"example.com/demo/fatal\"\n\ntype Alias = fatal.Fatal\n",
+		"other/other.go": "package other\n\nimport (\n\t\"os\"\n\n\t\"example.com/demo/fatal\"\n)\n\ntype Alias = fatal.Fatal\n\nfunc DeferExit(err error) {\n\tdefer func() {\n\t\tif err == nil {\n\t\t\tos.Exit(1)\n\t\t}\n\t}()\n}\n\nfunc Note(err error) {\n\tif len(os.Args) > 9 {\n\t\tos.Exit(1)\n\t}\n}\n\nfunc Check(a interface{ NoError(error) }, err error) { a.NoError(err) }\n",
 	}
 	// The same method of two interfaces, in both orders: only the types that have the larger interface always return.
 	for name, functions := range map[string]string{
@@ -435,5 +486,96 @@ func replaceCalls(code, name, form string) string {
 			}
 		}
 		code = before + strings.ReplaceAll(form, "X", after[:end-1]) + after[end:]
+	}
+}
+
+// TestLeakWithoutReturn tests the proof that a function leaves a goroutine if a call before its return statement possibly stops. Only the end of
+// the process also ends the goroutine.
+func TestLeakWithoutReturn(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, helper string
+		isProven     bool
+	}{
+		{"test", "if err != nil && len(os.Args) > 9 { t.FailNow() }", true},
+		{"panic", "if err != nil && len(os.Args) > 9 { panic(err) }", true},
+		{"text", "", true},
+		{"process", "if err != nil && len(os.Args) > 9 { os.Exit(1) }", false},
+		{"both", "if err != nil && len(os.Args) > 9 { if len(os.Args) > 10 { log.Fatal(err) }; t.FailNow() }", false},
+		{"logger", "if err != nil && len(os.Args) > 9 { l.Fatal(err) }", false},
+		{"unknown function that gets one that panics", "if err != nil && len(os.Args) > 9 { f(func() { panic(1) }) }", false},
+		{"known function that gets one that panics", "if err != nil && len(os.Args) > 9 { run(func() { panic(1) }) }", true},
+		{"method Panic", "if err != nil && len(os.Args) > 9 { p.Panic(err) }", false},
+		{"interface that looks like a test", "if err != nil && len(os.Args) > 9 { s.Fatal(err) }", false},
+		{"helper of a method that looks like a test", "if err != nil && len(os.Args) > 9 { end(s, err) }", false},
+		{"method value", "g := s.Fatal; if len(os.Args) > 8 { g = p.print }; if err != nil && len(os.Args) > 9 { g(err) }", false},
+		{"interface that embeds a test", "if err != nil && len(os.Args) > 9 { e.Fatal(err) }", true},
+		{"interface of a test", "if err != nil && len(os.Args) > 9 { tb.Fatal(err) }", true},
+	}
+	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.24\n"}
+	for i, tc := range cases {
+		call := "check(t, tb, l, p, s, e, f, err)"
+		if tc.helper == "" {
+			call = "_ = err.Error()"
+		}
+		files[fmt.Sprintf("p%d/p.go", i)] = `package p
+
+import (
+	"log"
+	"os"
+	"testing"
+)
+
+var _ = log.Fatal
+
+type logger interface{ Fatal(...any) }
+
+type panicker interface {
+	Panic(any)
+	print(...any)
+}
+
+type similar interface {
+	FailNow()
+	Fatal(...any)
+}
+
+type embeds interface{ testing.TB }
+
+func run(f func()) {
+	if len(os.Args) > 11 {
+		panic(1)
+	}
+	f()
+}
+
+func end(s similar, err error) { s.Fatal(err) }
+
+func check(t *testing.T, tb testing.TB, l logger, p panicker, s similar, e embeds, f func(func()), err error) { ` + tc.helper + ` }
+
+func Leak(t *testing.T, tb testing.TB, l logger, p panicker, s similar, e embeds, f func(func()), run func() error, name string) {
+	ch := make(chan error)
+	go func() { ch <- run() }()
+	_, err := os.Stat(name)
+	` + call + `
+	if err != nil {
+		return
+	}
+	<-ch
+}
+`
+	}
+	rep := clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=goroutine-leak", "--confidence=unsupported", "./...")
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := fmt.Sprintf("example.com/demo/p%d", i)
+			at := slices.IndexFunc(rep.Findings, func(f report.Finding) bool { return f.Package == pkg })
+			if at < 0 {
+				t.Fatal("no finding")
+			}
+			if f := rep.Findings[at]; (f.Confidence == report.ConfidenceProven) != tc.isProven {
+				t.Errorf("%s with the assumptions %q, want proven %v", f.Confidence, f.Assumptions, tc.isProven)
+			}
+		})
 	}
 }
