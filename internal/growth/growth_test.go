@@ -62,7 +62,7 @@ var functions = []program{
 	{name: "contexts", n: 50, growth: 12.1, work: 50600, source: func(n int) string {
 		return "func run(ctx context.Context) {\n" + each(n, "c#, cancel# := context.WithCancel(ctx); defer cancel#(); go func() { <-c#.Done() }()") + "}\n"
 	}},
-	{name: "deferred calls", n: 50, growth: 29.6, work: 182600, source: func(n int) string {
+	{name: "deferred calls", n: 50, growth: 12.6, work: 51100, source: func(n int) string {
 		return "func run(name string) error {\n" + each(n, "f#, err := os.Open(name); if err != nil { return err }; defer f#.Close()") + "return nil\n}\n"
 	}},
 	{name: "locks", n: 75, growth: 10.0, work: 45400, source: func(n int) string {
