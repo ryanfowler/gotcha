@@ -14,10 +14,13 @@ func TestServing(t *testing.T) {
 	const main = `package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 )
+
+var l net.Listener
 
 var (
 	_ = cgi.Serve
@@ -47,6 +50,15 @@ func main() {
 		{"nil", `http.ListenAndServe(":80", nil)`, report.ConfidenceProven, report.ConfidenceProven},
 		{"default mux", `http.ListenAndServe(":80", http.DefaultServeMux)`, report.ConfidenceProven, report.ConfidenceProven},
 		{"server", `s := &http.Server{Addr: ":80"}; s.ListenAndServe()`, report.ConfidenceProven, report.ConfidenceProven},
+		{"default mux with TLS", `http.ListenAndServeTLS(":80", "cert", "key", nil)`, report.ConfidenceProven, report.ConfidenceProven},
+		{"listener", `http.Serve(l, nil)`, report.ConfidenceProven, report.ConfidenceProven},
+		{"listener with TLS", `http.ServeTLS(l, nil, "cert", "key")`, report.ConfidenceProven, report.ConfidenceProven},
+		{"default mux for a listener with TLS", `http.ServeTLS(l, http.DefaultServeMux, "cert", "key")`, report.ConfidenceProven, report.ConfidenceProven},
+		{"other mux for a listener with TLS", `http.ServeTLS(l, mux, "cert", "key")`, report.ConfidenceLikely, report.ConfidenceProven},
+		{"no listener", `http.ServeTLS(nil, mux, "cert", "key")`, report.ConfidenceLikely, report.ConfidenceProven},
+		{"server with TLS", `s := &http.Server{}; s.ServeTLS(l, "cert", "key")`, report.ConfidenceProven, report.ConfidenceProven},
+		{"server with TLS and other mux", `s := &http.Server{}; s.Handler = mux; s.ListenAndServeTLS("cert", "key")`, report.ConfidenceLikely, report.ConfidenceProven},
+		{"server value", `var s http.Server; s.Serve(l)`, report.ConfidenceProven, report.ConfidenceProven},
 		{"other mux", `http.ListenAndServe(":80", mux)`, report.ConfidenceLikely, report.ConfidenceProven},
 		{"server with other mux", `s := &http.Server{Addr: ":80", Handler: mux}; s.ListenAndServe()`, report.ConfidenceLikely, report.ConfidenceProven},
 		{"cgi", `cgi.Serve(mux)`, report.ConfidenceLikely, report.ConfidenceLikely},

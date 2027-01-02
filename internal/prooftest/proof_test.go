@@ -677,6 +677,28 @@ func routes() []string {
 	return []string{"/hits"}
 }
 `},
+	// The lock is around the code that registers the handler, and not around the handler.
+	{name: "lockaroundstart", doubt: report.RuleRequestRace, shows: "race", code: `
+type counter struct{ n int }
+
+func (c *counter) serve(w http.ResponseWriter, r *http.Request) { c.n++ }
+
+type config struct{ handler http.HandlerFunc }
+
+func (c *config) run() { http.HandleFunc("/count", c.handler) }
+
+type runner interface{ run() }
+
+var mu sync.Mutex
+
+func routes() []string {
+	var r runner = &config{handler: (&counter{}).serve}
+	mu.Lock()
+	r.run()
+	mu.Unlock()
+	return []string{"/count"}
+}
+`},
 	// A request replaces the token only if it is not usable any more.
 	{name: "usabletoken", rule: report.RuleRequestRace, code: tokens + `
 func routes() []string {

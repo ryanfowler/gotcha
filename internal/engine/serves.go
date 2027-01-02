@@ -34,8 +34,7 @@ func (p *Program) Serving() (s Serving) {
 				callee := x.Common().StaticCallee()
 				if startsServer.HasSSAFunc(callee) {
 					parallel = true
-					last := x.Common().Args[len(x.Common().Args)-1]
-					s.Default = s.Default || isDefaultHandler(last)
+					s.Default = s.Default || slices.ContainsFunc(x.Common().Args, isDefaultHandler)
 				}
 				s.InTurn = s.InTurn || servesInTurn.HasSSAFunc(callee)
 			}

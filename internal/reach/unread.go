@@ -97,7 +97,7 @@ func (u *Unread) find() {
 	}
 	packages := make(map[string]string) // by directory
 	for path, pkg := range u.Read {
-		packages[filepath.Dir(path)] = packageOfFunc(strings.TrimSuffix(pkg, "_test"))
+		packages[filepath.Dir(path)] = strings.TrimSuffix(pkg, "_test")
 	}
 	var links, files []string
 	visit := func(path string, entry fs.DirEntry, err error) error {

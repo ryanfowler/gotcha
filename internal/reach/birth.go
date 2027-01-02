@@ -86,7 +86,7 @@ func (b *births) object(object *ssa.Alloc) {
 		b.zero(t)
 		return
 	}
-	set := make([]bool, st.NumFields())
+	stores := make([][]*ssa.BasicBlock, st.NumFields()) // the blocks that set each field
 	for _, ref := range *object.Referrers() {
 		switch x := ref.(type) {
 		case *ssa.Store:
@@ -94,11 +94,16 @@ func (b *births) object(object *ssa.Alloc) {
 				return // a copy of another object
 			}
 		case *ssa.FieldAddr:
-			set[x.Field] = set[x.Field] || slices.ContainsFunc(*x.Referrers(), func(use ssa.Instruction) bool {
-				store, ok := use.(*ssa.Store)
-				return ok && store.Addr == x && beforeUse(object, store.Block())
-			})
+			for _, use := range *x.Referrers() {
+				if store, ok := use.(*ssa.Store); ok && store.Addr == x {
+					stores[x.Field] = append(stores[x.Field], store.Block())
+				}
+			}
 		}
+	}
+	set := make([]bool, st.NumFields())
+	for i := range set {
+		set[i] = beforeUse(object, stores[i])
 	}
 	if named.Obj().Pkg() != b.pkg && !slices.Contains(set, true) {
 		b.zero(t)
@@ -114,15 +119,39 @@ func (b *births) object(object *ssa.Alloc) {
 	}
 }
 
-// beforeUse reports whether block runs before other code can keep the object or get it from the function. A call during the
-// construction, such as one of a method that reads a file, does not count.
-func beforeUse(object *ssa.Alloc, block *ssa.BasicBlock) bool {
-	return block == object.Block() || !slices.ContainsFunc(*object.Referrers(), func(ref ssa.Instruction) bool {
+// beforeUse reports whether one of the blocks stores runs before other code can keep the object or get it from the function. A call during
+// the construction, such as one of a method that reads a file, does not count. The construction ends when no store can follow:
+//
+//	s := &server{}
+//	if preload {
+//		s.cache = load()
+//	}
+//	s.start() // possibly without a cache
+//
+// A call on a way that never has a store does not count either, because it is often s.Close() after an error.
+func beforeUse(object *ssa.Alloc, stores []*ssa.BasicBlock) bool {
+	made := object.Block()
+	if len(stores) == 0 || slices.Contains(stores, made) {
+		return len(stores) > 0
+	}
+	var without, after map[*ssa.BasicBlock]bool // the blocks that can run without a store, and after one
+	return !slices.ContainsFunc(*object.Referrers(), func(ref ssa.Instruction) bool {
+		_, isCall := ref.(*ssa.Call)
 		switch ref.(type) {
-		case *ssa.FieldAddr, *ssa.Call, *ssa.DebugRef:
+		case *ssa.FieldAddr, *ssa.DebugRef:
 			return false
 		}
-		return !block.Dominates(ref.Block())
+		if without == nil {
+			without = walk([]*ssa.BasicBlock{made}, nil, func(b *ssa.BasicBlock) []*ssa.BasicBlock {
+				return slices.DeleteFunc(slices.Clone(b.Succs), func(next *ssa.BasicBlock) bool { return slices.Contains(stores, next) })
+			})
+			after = reachable(stores, made)
+		}
+		if !isCall || !without[ref.Block()] {
+			return without[ref.Block()]
+		}
+		next := reachable(ref.Block().Succs, made)
+		return after[ref.Block()] && !slices.ContainsFunc(stores, func(store *ssa.BasicBlock) bool { return next[store] })
 	})
 }
 
