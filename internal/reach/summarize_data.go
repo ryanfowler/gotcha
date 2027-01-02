@@ -512,10 +512,19 @@ func (d *data) givesValue(store *ssa.Store) bool {
 
 // hasPathAround reports whether a path of the function goes around block and then does the same as a path with block.
 func hasPathAround(block *ssa.BasicBlock) bool {
+	if len(block.Succs) == 0 {
+		return false
+	}
 	var others []*ssa.BasicBlock // the first blocks of the paths around block
 	for b := block; b.Idom() != nil; b = b.Idom() {
 		for _, other := range b.Idom().Succs {
 			if other != b && !other.Dominates(block) {
+				// Usually the paths meet again at once, as after an if statement. This needs no search through the function.
+				if slices.Contains(block.Succs, other) || slices.ContainsFunc(other.Succs, func(next *ssa.BasicBlock) bool {
+					return next != block && slices.Contains(block.Succs, next)
+				}) {
+					return true
+				}
 				others = append(others, other)
 			}
 		}
