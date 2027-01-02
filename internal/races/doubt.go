@@ -37,6 +37,9 @@ func (c *checker) doubtOf(step *accessStep, around ...ssa.Instruction) *doubt {
 	if step == nil {
 		return nil
 	}
+	if c.neverGiven(step, around) {
+		return neverRuns
+	}
 	inner := c.doubtOf(step.inner, append(slices.Clip(around), step.at)...)
 	switch {
 	case inner == neverRuns:
@@ -103,6 +106,11 @@ func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *d
 	if asked, _ := c.asksFor(needs, args, call); asked == asksNot {
 		return neverRuns
 	}
+	if step.inner.at.Block().Index != 0 {
+		if _, possible := c.outcomes.WayThrough(append(slices.Clone(around), call, step.inner.at)...); !possible {
+			return neverRuns
+		}
+	}
 	needs = slices.DeleteFunc(needs, func(need facts.RaceNeed) bool { return isContext(args[need.Param].Type()) })
 	if len(needs) == 0 {
 		return nil
@@ -118,6 +126,44 @@ func (c *checker) doubtOfCallback(step *accessStep, around []ssa.Instruction) *d
 		return &doubt{open}
 	}
 	return nil
+}
+
+// neverGiven reports whether no call gives the function of step to the last instruction of around, which runs a parameter, and then also gets
+// to this instruction:
+//
+//	run(nil, func() { n++ })
+//
+//	func run(list []int, fn func()) {
+//		for range list {
+//			go fn()
+//		}
+//	}
+//
+// A call with a different function can have a list with elements.
+func (c *checker) neverGiven(step *accessStep, around []ssa.Instruction) bool {
+	if step.at == nil || len(around) == 0 {
+		return false
+	}
+	start, ok := around[len(around)-1].(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	param, ok := engine.Origin(start.Common().Value).(*ssa.Parameter)
+	if !ok || param.Parent() != start.Parent() || step.at.Parent() == start.Parent() {
+		return false
+	}
+	calls, known := c.prog.CallsOf(param.Parent())
+	return known && !slices.ContainsFunc(calls, func(call ssa.CallInstruction) bool {
+		if !callsStatic(call, param.Parent()) {
+			return true // possibly
+		}
+		given := engine.FuncValue(engine.Origin(call.Common().Args[slices.Index(param.Parent().Params, param)]))
+		if given != nil && given != step.at.Parent() {
+			return false
+		}
+		_, possible := c.outcomes.WayThrough(call, start)
+		return possible
+	})
 }
 
 // argumentFrom follows v, if it is a parameter, through the calls in around to the argument for it. first is the index of the call that gives

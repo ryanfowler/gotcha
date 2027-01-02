@@ -52,6 +52,21 @@ func TestExcludedSteps(t *testing.T) {
 		{"ClosedOther", twice(made+"other := make(chan int); close(other); ", listen), proven},
 		{"ClosedArgumentLater", made + "listen(ch, " + set + "; close(ch)", proven},
 
+		// A loop that has no iteration for this call.
+		{"Nil", "each(nil, " + set, never},
+		{"Empty", "each([]int{}, " + set, never},
+		{"GoNil", "go eachCall(nil, " + set, never},
+		{"NilMap", "eachKey(nil, " + set, never},
+		{"NoText", "eachByte(\"\", " + set, never},
+		{"NoArguments", "eachOf(" + set, never},
+		{"List", "each([]int{1}, " + set, proven},
+		{"Unknown", "each(list, " + set, proven},
+		{"GoList", "go eachCall([]int{1}, " + set, proven},
+		{"Map", "eachKey(map[int]int{1: 1}, " + set, proven},
+		{"Text", "eachByte(\"a\", " + set, proven},
+		{"Arguments", "eachOf(" + set[:len(set)-1] + ", 1)", proven},
+		{"NilAndList", "each(nil, func() { on = true }); each([]int{1}, " + set, proven},
+
 		// Callbacks with one result.
 		{"Either", "either(" + no + ", " + no + ", " + set, never},
 		{"EitherFirst", "either(" + yes + ", " + no + ", " + set, proven},
@@ -78,13 +93,19 @@ func help(ctx context.Context, n *int) { if ctx.Err() != nil { return }; *n = 1 
 func listen(ch chan int, fn func()) { select { case <-ch: return; default: go fn(); go fn() } }
 func listenTwo(a, b chan int, fn func()) { select { case <-a: case <-b: default: go fn(); go fn() } }
 
+func each(list []int, fn func())       { for range list { go fn() } }
+func eachCall(list []int, fn func())   { for range list { fn() } }
+func eachKey(list map[int]int, fn func()) { for range list { go fn() } }
+func eachByte(text string, fn func())  { for range text { go fn() } }
+func eachOf(fn func(), list ...int)    { for range list { go fn() } }
+
 func either(a, b func() bool, fn func())    { if a() || b() { go fn() } }
 func succeeds(a, b func() error, fn func()) { if a() == nil || b() == nil { go fn() } }
 func waits(check func() bool, fn func())    { for !check() {}; go fn() }
 func fails() error { return errors.New("no") }
 func works() error { return nil }
 
-func Test(on bool) int { x := 0; %s; return x }
+func Test(on bool, list []int) int { x := 0; %s; return x }
 `, tc.name, tc.code)
 	}
 	analyzer := races.NewAnalyzer(races.Config{Rules: map[string]bool{report.RuleGoroutineRace: true}})

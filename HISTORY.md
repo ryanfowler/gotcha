@@ -3971,9 +3971,11 @@ Known gaps, all without a finding:
 - Two goroutines write only for `ctx.Err() == nil`, and both start after the call of `cancel`. The same is true for the default case of a `select`
   statement with a canceled context or a closed channel.
 - `a() == nil || b() == nil` with two callbacks that always fail, and `for !check() {}` with a callback that always gives false.
+- A loop in a called function, if the list of this call is nil or has no element.
 
 gotcha now removes each edge with such a condition. If no path to the access or to the start of its goroutine is left, there is no finding. The signal
-must come on each path to the start, and in the function that starts the goroutine, or in one that calls it.
+must come on each path to the start, and in the function that starts the goroutine, or in one that calls it. A loop over a list that gotcha does not
+know still has an iteration.
 
 On nats-server, moby, consul and syncthing, no finding changed.
 
