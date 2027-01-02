@@ -302,6 +302,68 @@ type speakerKey struct {
 	starter bool
 }
 
+type relayGroup struct {
+	ops        []engine.Signal
+	spawnAt    ssa.Instruction // non-nil if at least one spawn has ops
+	multiSpawn bool            // true if >= 2 distinct spawn call sites have ops
+	funcs      []*ssa.Function // non-starter functions in the same frame with ops
+}
+
+func (c *checker) relayGroups(s *summary) []relayGroup {
+	if groups, ok := c.namedGroups[s]; ok {
+		return groups
+	}
+	ops := c.operations()
+	if c.frameFuncs == nil {
+		c.frameFuncs = make(map[*ssa.Function][]*ssa.Function)
+		for _, fn := range c.prog.Funcs {
+			frame := engine.Frame(fn)
+			c.frameFuncs[frame] = append(c.frameFuncs[frame], fn)
+		}
+	}
+	var groups []relayGroup
+	byFirst := make(map[engine.Signal][]int)
+	findOrAdd := func(r []engine.Signal) int {
+		for _, idx := range byFirst[r[0]] {
+			if slices.Equal(groups[idx].ops, r) {
+				return idx
+			}
+		}
+		idx := len(groups)
+		groups = append(groups, relayGroup{ops: r})
+		byFirst[r[0]] = append(byFirst[r[0]], idx)
+		return idx
+	}
+	for _, h := range s.spawns {
+		r := ops.At(h.at)
+		if len(r) == 0 {
+			continue
+		}
+		grp := &groups[findOrAdd(r)]
+		if grp.spawnAt == nil {
+			grp.spawnAt = h.at
+		} else if grp.spawnAt != h.at {
+			grp.multiSpawn = true
+		}
+	}
+	for _, fn := range c.frameFuncs[engine.Frame(s.fn)] {
+		if fn == s.fn {
+			continue
+		}
+		r := ops.Of(fn)
+		if len(r) == 0 {
+			continue
+		}
+		grp := &groups[findOrAdd(r)]
+		grp.funcs = append(grp.funcs, fn)
+	}
+	if c.namedGroups == nil {
+		c.namedGroups = make(map[*summary][]relayGroup)
+	}
+	c.namedGroups[s] = groups
+	return groups
+}
+
 // spokenAfter returns what the goroutine g of s tells after the access to which the steps lead. An other goroutine of s, or a function
 // literal, can hear one of the operations and then signal too. So can the function of s, if starter is true.
 func (c *checker) spokenAfter(s *summary, g *spawn, to *accessStep, starter bool) *spoken {
@@ -317,17 +379,15 @@ func (c *checker) spokenAfter(s *summary, g *spawn, to *accessStep, starter bool
 	}
 	var relays [][]engine.Signal
 	if starter {
-		relays = append(relays, c.operationsAfter(g.at))
-	}
-	for _, h := range s.spawns {
-		if h.at != g.at {
-			relays = append(relays, ops.At(h.at))
+		if r := c.operationsAfter(g.at); len(r) > 0 {
+			relays = append(relays, r)
 		}
 	}
 	runs := c.runs(*g)
-	for _, fn := range c.prog.Funcs {
-		if fn != s.fn && engine.Frame(fn) == engine.Frame(s.fn) && !runs[fn] {
-			relays = append(relays, ops.Of(fn))
+	for _, grp := range c.relayGroups(s) {
+		if grp.multiSpawn || (grp.spawnAt != nil && grp.spawnAt != g.at) ||
+			len(grp.funcs) > len(runs) || slices.ContainsFunc(grp.funcs, func(fn *ssa.Function) bool { return !runs[fn] }) {
+			relays = append(relays, grp.ops)
 		}
 	}
 	if c.namedSpeakers == nil {
