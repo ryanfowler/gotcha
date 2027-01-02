@@ -9,8 +9,12 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
+
+	"github.com/ryanfowler/gotcha/internal/analyzertest"
+	"github.com/ryanfowler/gotcha/internal/engine"
 )
 
 // namedNode is a Node with names for the next nodes.
@@ -119,4 +123,97 @@ func parameter(k *key) { use(k.data[:]) }
 			}
 		}
 	}
+}
+
+func TestWayToReturn(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+func start()
+func stop()
+
+func forcedMany(flags []bool) {
+	if flags[0] {
+		return
+	}
+	start()
+	if flags[1] {
+		return
+	}
+	if flags[2] {
+		return
+	}
+}
+
+func SingleParam(flags []bool) {
+	start()
+	if flags[0] {
+		return
+	}
+	if flags[1] {
+		return
+	}
+}
+
+func impossible(x *int) {
+	if x == nil {
+		return
+	}
+	start()
+	if x == nil {
+		return
+	}
+}
+
+func stopped() {
+	start()
+	stop()
+}
+`
+	dir := analyzertest.WriteFiles(t, map[string]string{"p/p.go": src, "p/p.s": ""})
+	want := map[string]struct {
+		n    int
+		sure bool
+	}{
+		"forcedMany":  {n: 3, sure: true},
+		"SingleParam": {n: 1, sure: true},
+		"impossible":  {n: 1, sure: true},
+		"stopped":     {n: 0, sure: false},
+	}
+	analyzertest.Run(t, dir, &analysis.Analyzer{
+		Name:     "testwaytoreturn",
+		Doc:      "checks WayToReturn",
+		Requires: []*analysis.Analyzer{engine.Analyzer, Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			prog := pass.ResultOf[engine.Analyzer].(*engine.Program)
+			res := pass.ResultOf[Analyzer].(*Results)
+			for _, fn := range prog.Funcs {
+				w, ok := want[fn.Name()]
+				if !ok {
+					continue
+				}
+				var from ssa.Instruction
+				var rets []*ssa.Return
+				for _, b := range fn.Blocks {
+					for _, instr := range b.Instrs {
+						if call, ok := instr.(*ssa.Call); ok && call.Call.StaticCallee() != nil && call.Call.StaticCallee().Name() == "start" {
+							from = call
+						}
+						if ret, ok := instr.(*ssa.Return); ok {
+							rets = append(rets, ret)
+						}
+					}
+				}
+				isStop := func(instr ssa.Instruction) bool {
+					call, ok := instr.(*ssa.Call)
+					return ok && call.Call.StaticCallee() != nil && call.Call.StaticCallee().Name() == "stop"
+				}
+				got, open := res.WayToReturn(from, rets, isStop, nil)
+				if len(got) != w.n || (len(got) > 0 && (open == nil) != w.sure) {
+					t.Errorf("%s: got %d returns (open=%v), want %d (sure=%v)", fn.Name(), len(got), open, w.n, w.sure)
+				}
+			}
+			return nil, nil
+		},
+	}, "p")
 }

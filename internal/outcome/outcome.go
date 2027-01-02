@@ -240,7 +240,49 @@ func (r *Results) kindOf(d *draft, branch *ssa.If, q question) (kind Kind, first
 // Then reached has only the statements of which the run surely gets to one, and open is nil. Otherwise it has the first statement with a way. It
 // is empty if there is no way.
 func (r *Results) WayToReturn(from ssa.Instruction, rets []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (reached []*ssa.Return, open *Open) {
-	for _, ret := range rets {
+	cand := reachableReturns(from, rets, stop, blocked)
+	if len(cand) == 0 {
+		return nil, nil
+	}
+	if len(cand) == 1 {
+		step, found := r.WayPast(from, cand[0], stop, blocked)
+		if !found {
+			return nil, nil
+		}
+		return cand[:1], step
+	}
+	fn := from.Parent()
+	inSet := func(list []*ssa.Return) func(ssa.Instruction) bool {
+		blocks := make([]bool, len(fn.Blocks))
+		for _, ret := range list {
+			blocks[ret.Block().Index] = true
+		}
+		return func(instr ssa.Instruction) bool {
+			if !blocks[instr.Block().Index] {
+				return false
+			}
+			_, ok := instr.(*ssa.Return)
+			return ok
+		}
+	}
+	isSure := func(list []*ssa.Return) bool {
+		step, found := r.wayPast(from, inSet(list), stop, blocked)
+		return found && step == nil
+	}
+	stepAll, foundAll := r.wayPast(from, inSet(cand), stop, blocked)
+	if !foundAll {
+		return nil, nil
+	}
+	var forced map[*ssa.Return]bool
+	if stepAll == nil {
+		if hit, f, ok := r.forcedReturns(from, cand, stop, blocked); ok {
+			if len(hit) >= 2 && len(f) == len(hit) {
+				return hit, nil
+			}
+			forced = f
+		}
+	}
+	for _, ret := range cand {
 		step, found := r.WayPast(from, ret, stop, blocked)
 		if !found {
 			continue
@@ -252,23 +294,181 @@ func (r *Results) WayToReturn(from ssa.Instruction, rets []*ssa.Return, stop fun
 			open = step
 		}
 	}
-	isSure := func(rets []*ssa.Return) bool {
-		step, found := r.wayPast(from, func(instr ssa.Instruction) bool {
-			ret, ok := instr.(*ssa.Return)
-			return ok && slices.Contains(rets, ret)
-		}, stop, blocked)
-		return found && step == nil
-	}
 	if len(reached) < 2 || !isSure(reached) {
 		return reached[:min(1, len(reached))], open
 	}
 	for _, ret := range slices.Clone(reached) {
+		if forced[ret] {
+			continue
+		}
 		others := slices.DeleteFunc(slices.Clone(reached), func(other *ssa.Return) bool { return other == ret })
 		if isSure(others) {
 			reached = others
 		}
 	}
 	return reached, nil
+}
+
+// reachableReturns returns the subset of rets (in their original order) that a
+// CFG path from after from can reach without passing stop or a blocked edge.
+func reachableReturns(from ssa.Instruction, rets []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) []*ssa.Return {
+	if len(rets) == 0 {
+		return nil
+	}
+	fn := from.Parent()
+	want := make([]bool, len(fn.Blocks))
+	for _, ret := range rets {
+		want[ret.Block().Index] = true
+	}
+	seen := make([]bool, len(fn.Blocks))
+	reached := make([]bool, len(fn.Blocks))
+	var work []*ssa.BasicBlock
+
+	scan := func(b *ssa.BasicBlock, start int) {
+		for _, instr := range b.Instrs[start:] {
+			if want[b.Index] {
+				if _, ok := instr.(*ssa.Return); ok {
+					reached[b.Index] = true
+					return
+				}
+			}
+			if stop != nil && stop(instr) {
+				return
+			}
+		}
+		for _, succ := range b.Succs {
+			if !seen[succ.Index] && (blocked == nil || !blocked(b, succ)) {
+				seen[succ.Index] = true
+				work = append(work, succ)
+			}
+		}
+	}
+
+	p := After(from)
+	scan(p.Block, p.Index)
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		scan(b, 0)
+	}
+
+	var out []*ssa.Return
+	for _, ret := range rets {
+		if reached[ret.Block().Index] {
+			out = append(out, ret)
+		}
+	}
+	return out
+}
+
+// forcedReturns runs one walk to all returns in cand and reports which returns
+// are reached (in cand order) and which of them cannot be removed without
+// breaking the sureness of the walk. ok is false if the walk hit its node limit
+// or did not prove sureness.
+func (r *Results) forcedReturns(from ssa.Instruction, cand []*ssa.Return, stop func(ssa.Instruction) bool, blocked func(from, to *ssa.BasicBlock) bool) (hit []*ssa.Return, forced map[*ssa.Return]bool, ok bool) {
+	fn := from.Parent()
+	inCand := make([]bool, len(fn.Blocks))
+	for _, ret := range cand {
+		inCand[ret.Block().Index] = true
+	}
+	w := Way{
+		Start:   After(from),
+		Stop:    stop,
+		Blocked: blocked,
+		sources: r.sourcesFor(fn),
+		leads:   leading(fn, func(b *ssa.BasicBlock) bool { return inCand[b.Index] }),
+	}
+	steps := Steps[struct{}]{Visit: func(instr ssa.Instruction, at struct{}) (struct{}, Verdict) {
+		if inCand[instr.Block().Index] {
+			if _, isRet := instr.(*ssa.Return); isRet {
+				return at, Occurs
+			}
+		}
+		if stop != nil && stop(instr) {
+			return at, Prevented
+		}
+		return at, Continues
+	}}
+	k := newWalk(r, w, steps)
+	k.run(struct{}{})
+	if k.memory != nil {
+		r.keepMemory(k.memory)
+	}
+	if k.limited {
+		w.blind, w.sources = true, nil
+		k = newWalk(r, w, steps)
+		k.run(struct{}{})
+		if k.limited {
+			return nil, nil, false
+		}
+	}
+	if len(k.ends) == 0 {
+		return nil, nil, false
+	}
+	sure := k.sure()
+	if !sure[0] && (len(k.first) == 0 || slices.ContainsFunc(k.first, func(id int) bool { return !sure[id] })) {
+		return nil, nil, false
+	}
+	seen := make(map[*ssa.Return]bool, len(cand))
+	for _, instr := range k.at {
+		if ret, isRet := instr.(*ssa.Return); isRet {
+			seen[ret] = true
+		}
+	}
+	for _, ret := range cand {
+		if seen[ret] {
+			hit = append(hit, ret)
+		}
+	}
+	forcedNodes := func(roots ...int) []bool {
+		f := make([]bool, len(k.nodes))
+		work := make([]int, 0, len(roots))
+		for _, id := range roots {
+			if !f[id] {
+				f[id] = true
+				work = append(work, id)
+			}
+		}
+		for len(work) > 0 {
+			u := work[len(work)-1]
+			work = work[:len(work)-1]
+			node := &k.nodes[u]
+			if node.End || len(node.Next) == 0 {
+				continue
+			}
+			switch {
+			case len(node.Next) == 1 || node.Kind == All || node.Kind == Ends:
+				for _, next := range node.Next {
+					if !f[next] {
+						f[next] = true
+						work = append(work, next)
+					}
+				}
+			case node.Kind == First && len(node.Next) == 2:
+				if next := node.Next[0]; !f[next] {
+					f[next] = true
+					work = append(work, next)
+				}
+			}
+		}
+		return f
+	}
+	var f0, fFirst []bool
+	if sure[0] {
+		f0 = forcedNodes(0)
+	}
+	if len(k.first) > 0 {
+		fFirst = forcedNodes(k.first...)
+	}
+	forced = make(map[*ssa.Return]bool, len(hit))
+	for i, end := range k.ends {
+		if (f0 == nil || f0[end]) && (fFirst == nil || fFirst[end]) {
+			if ret, isRet := k.at[i].(*ssa.Return); isRet {
+				forced[ret] = true
+			}
+		}
+	}
+	return hit, forced, true
 }
 
 // WayPast looks for a run that gets from the instruction after from to the instruction to of the same function, and that runs no instruction for
