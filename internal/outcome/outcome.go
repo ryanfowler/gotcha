@@ -46,12 +46,14 @@ var Analyzer = &analysis.Analyzer{
 // Results answers questions about the branches of the functions of a package. Several goroutines can use it at the same
 // time.
 type Results struct {
-	pass            *analysis.Pass
-	prog            *engine.Program
-	stoppingMethods sync.Map // *types.Func to bool; see hasStoppingMethod
-	failures        failures // complete after the run of the analyzer
-	never           neverFailing
-	stops           map[*ssa.Function]*facts.MayStop
+	pass        *analysis.Pass
+	prog        *engine.Program
+	judges      sync.Map         // interfaceMethod to bool; see methodJudges
+	visible     []*types.Pointer // see visibleTypes
+	visibleOnce sync.Once
+	failures    failures // complete after the run of the analyzer
+	never       neverFailing
+	stops       map[*ssa.Function]*facts.MayStop
 
 	shapes   sync.Map                         // *ssa.Function to *shape
 	branches sync.Map                         // *ssa.If to *branchInfo

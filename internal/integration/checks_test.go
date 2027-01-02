@@ -246,51 +246,109 @@ func (is *I) True(ok bool) {
 	}
 }
 `
-	const stops, returns = "if err != nil { t.T.Fatal(err) }", "if err != nil { fmt.Println(err) }"
-	for _, tc := range []struct {
-		name, declarations, call, condition string
-		isProven                            bool
+	const (
+		fatal = "type fatal struct{ *testing.T }\n\nfunc (f fatal) NoError(err error) { if err != nil { f.T.Fatal(err) } }\nfunc (f fatal) IsTrue(ok bool) { if !ok { f.T.FailNow() } }\n"
+		safe  = "type safe struct{}\n\nfunc (safe) NoError(err error) { if err != nil { fmt.Println(err) } }\nfunc (safe) IsTrue(ok bool) { fmt.Println(ok) }\n"
+
+		extended  = "type extended interface {\n\tasserter\n\tExtra()\n}\n\nfunc (safe) Extra() {}\n"
+		withCheck = "func check(t *testing.T, err error) { if err != nil { t.Fatal(err) } }\n"
+	)
+	const isNil = "func isNil(v any) bool { return v == nil }\n"
+	leakIn := func(name, check string) string {
+		return "func " + name + "(t *testing.T, a asserter, e extended, name string) {\n\tr, err := http.Get(name)\n\t" + check + "\n\t_, _ = r, err\n}\n"
+	}
+	cases := []struct {
+		name, declarations string
+		condition          string // in Leak
+		call               string // in Race, or empty
+		isProven           bool
+		imports            string
 	}{
-		{"function in a field", "", "is.New(t).NoErr(err)", "is.New(t).True(err != nil)", false},
-		{"unknown method", "", "a.NoError(err)", "a.IsTrue(err != nil)", false},
-		{"method that ends the test", "type impl struct{ *testing.T }\n\nfunc (t impl) NoError(err error) { " + stops + " }\nfunc (t impl) IsTrue(ok bool) { if !ok { t.T.FailNow() } }",
-			"a.NoError(err)", "a.IsTrue(err != nil)", false},
-		{"method that returns", "type impl struct{ *testing.T }\n\nfunc (t impl) NoError(err error) { " + returns + " }\nfunc (t impl) IsTrue(ok bool) { fmt.Println(ok) }",
-			"a.NoError(err)", "a.IsTrue(err != nil)", true},
-		{"no failure as argument", "", "a.IsTrue(name == x)", "a.IsTrue(name == x)", true},
+		{"function in a field", "", "is.New(t).True(err != nil)", "is.New(t).NoErr(err)", false, ""},
+		{"function in a field, with an error", "", "is.New(t).NoErr(err)", "", false, ""},
+		{"unknown method", "", "a.IsTrue(err != nil)", "a.NoError(err)", false, ""},
+		{"method that ends the test", fatal, "a.IsTrue(err != nil)", "a.NoError(err)", false, ""},
+		{"method that returns", safe, "a.IsTrue(err != nil)", "a.NoError(err)", true, ""},
+		{"no failure as argument", "", "a.IsTrue(name == x)", "a.IsTrue(name == x)", true, ""},
+		{"no error", "", "a.NoError(nil)", "a.NoError(nil)", true, ""},
+		{"message about the error", "", "j.Log(err.Error())", "j.Log(err.Error())", true, ""},
+		{"checked argument", withCheck, "check(t, err)", "", true, ""},
+
+		{"not", "", "a.IsTrue(!(err != nil))", "", false, ""},
+		{"and", "", "a.IsTrue(err == nil && ok)", "", false, ""},
+		{"or", "", "a.IsTrue(err == nil || ok)", "", false, ""},
+		{"or not", "", "a.IsTrue(ok || !(err != nil))", "", false, ""},
+		{"and without an error", "", "a.IsTrue(name == x && ok)", "", true, ""},
+		{"earlier condition", "", "if err != nil { fmt.Println(err) }; a.IsTrue(name == x && ok)", "", true, ""},
+		{"assignment under a condition", "", "good := false; if name == x || err == nil { good = true }; a.IsTrue(good)", "", false, ""},
+		{"call that gets the error", "", "a.IsTrue(errors.Is(err, io.EOF))", "", false, ""},
+		{"call that gets the error as any", isNil, "a.IsTrue(isNil(err))", "", false, ""},
+		{"call that gets a bool as any", isNil, "a.IsTrue(isNil(err == nil))", "", false, ""},
+		{"type of the error", "", "_, isURL := err.(*url.Error); a.IsTrue(isURL)", "", false, ""},
+		{"error as any", "", "j.IsNil(err)", "j.IsNil(err)", false, ""},
+		{"bool as any", "", "j.IsNil(err == nil)", "", false, ""},
+
+		{"unknown method with a result", "", "j.Check(err)", "j.Check(err)", true, ""},
+		{"method with a result that ends the test", "type checker struct {\n\tjudge\n\tt *testing.T\n}\n\nfunc (c checker) Check(err error) bool { if err != nil { c.t.FailNow() }; return true }\n",
+			"j.Check(err)", "j.Check(err)", false, ""},
+		{"method of an embedded interface", "type wrapper struct{ asserter }\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, ""},
+		{"type with a different name", safe + "var _ other.Alias\n", "a.IsTrue(err != nil)", "a.NoError(err)", false, "\n\t\"example.com/demo/other\""},
+	}
+	files := map[string]string{
+		"go.mod":         "module example.com/demo\n\ngo 1.24\n",
+		"is/is.go":       isLibrary,
+		"fatal/fatal.go": "package fatal\n\nimport \"testing\"\n\n" + strings.ReplaceAll(fatal, "fatal", "Fatal"),
+		"other/other.go": "package other\n\nimport \"example.com/demo/fatal\"\n\ntype Alias = fatal.Fatal\n",
+	}
+	// The same method of two interfaces, in both orders: only the types that have the larger interface always return.
+	for name, functions := range map[string]string{
+		"first": leakIn("Base", "a.NoError(err)") + leakIn("Extended", "e.NoError(err)"),
+		"last":  leakIn("Extended", "e.NoError(err)") + leakIn("Base", "a.NoError(err)"),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rep := clitest.JSONReportIn(t, clitest.WriteModule(t, map[string]string{
-				"go.mod":   "module example.com/demo\n\ngo 1.24\n",
-				"is/is.go": isLibrary,
-				"p/p.go": `package p
+		files[name+"/p.go"] = "package p\n\nimport (\n\"fmt\"\n\"net/http\"\n\"testing\"\n)\n\ntype asserter interface {\n\tNoError(err error)\n\tIsTrue(ok bool)\n}\n\n" + fatal + safe + extended + functions
+	}
+	for i, tc := range cases {
+		files[fmt.Sprintf("p%d/p.go", i)] = `package p
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"testing"
 
-	"example.com/demo/is"
+	"example.com/demo/is"` + tc.imports + `
 )
 
-var _ = is.New
+var (
+	_ = is.New
+	_ = errors.Is
+	_ = io.EOF
+	_ url.Error
+)
 
 type asserter interface {
 	NoError(err error)
 	IsTrue(ok bool)
 }
 
+type judge interface {
+	IsNil(v any)
+	Check(err error) bool
+	Log(text string)
+}
+
 ` + tc.declarations + `
 
-func Leak(t *testing.T, a asserter, name, x string) {
+func Leak(t *testing.T, a asserter, j judge, name, x string, ok bool) {
 	r, err := http.Get(name)
 	` + tc.condition + `
 	_, _ = r, err
 }
 
-func Race(ctx context.Context, t *testing.T, a asserter, name, x string) {
+func Race(ctx context.Context, t *testing.T, a asserter, j judge, name, x string) {
 	n := 0
 	ch := make(chan error, 1)
 	go func() { n++; ch <- nil }()
@@ -304,16 +362,33 @@ func Race(ctx context.Context, t *testing.T, a asserter, name, x string) {
 	_ = err
 	fmt.Println(n)
 }
-`}), "--enable=all", "--confidence=unsupported", "--include-tests", "./...")
-			got := make(map[string]bool)
-			for _, f := range rep.Findings {
-				got[f.Rule] = f.Confidence == report.ConfidenceProven
-			}
-			for _, rule := range []string{report.RuleHTTPBodyLeak, report.RuleGoroutineRace} {
-				if isProven, ok := got[rule]; !ok || isProven != tc.isProven {
-					t.Errorf("%s: finding %t, proven %t, want %t", rule, ok, isProven, tc.isProven)
+`
+	}
+	rep := clitest.JSONReportIn(t, clitest.WriteModule(t, files), "--enable=all", "--confidence=unsupported", "--include-tests", "./...")
+	check := func(t *testing.T, pkg, rule, symbol string, want bool) {
+		t.Helper()
+		for _, f := range rep.Findings {
+			if f.Package == "example.com/demo/"+pkg && f.Rule == rule && (f.Struct == symbol || f.Symbol == symbol) {
+				if isProven := f.Confidence == report.ConfidenceProven; isProven != want {
+					t.Errorf("%s: proven %t, want %t", rule, isProven, want)
 				}
+				return
 			}
+		}
+		t.Errorf("no finding of %s for %s", rule, symbol)
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, fmt.Sprintf("p%d", i), report.RuleHTTPBodyLeak, "Leak", tc.isProven)
+			if tc.call != "" {
+				check(t, fmt.Sprintf("p%d", i), report.RuleGoroutineRace, "Race:n", tc.isProven)
+			}
+		})
+	}
+	for _, pkg := range []string{"first", "last"} {
+		t.Run("two interfaces, base "+pkg, func(t *testing.T) {
+			check(t, pkg, report.RuleHTTPBodyLeak, "Base", false)
+			check(t, pkg, report.RuleHTTPBodyLeak, "Extended", true)
 		})
 	}
 }

@@ -3506,11 +3506,19 @@ examines each call one time. Also, a search for a run does not ask if a checked 
 - Accepted cost: the tests of `tsdb`, with a check after most calls, need about 7 % more processor time than before the fact. Other packages need 0 to 5 % more.
 
 Two forms have no such fact: a method of an interface, and a helper that stops through a function in a field (`is.New` gives `t.FailNow`, `is.NewRelaxed` gives
-`t.Fail`). gotcha does not know if the run ends. Thus a finding has no proof if its way has such a call that gets an error, or a condition about an
-error. For a method, this needs a visible type whose method possibly stops, or no visible type with the method. A type is visible if it is in the package or in one that
-it imports. This lowers also some real findings, such as a second lock after `a.NoErr(err)`, but none of the 56 proven findings in the tests and the code of eight projects.
+`t.Fail`). gotcha does not know if the run ends. Thus a finding has no proof if its way has such a call that gets an error, or a bool that the code
+calculates from one. This includes operators, calls, and the conditions that select a value, as in `is.True(err == nil && ok)`.
 
-Known gaps: a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface.
+For a method, this needs a visible type whose method possibly stops. A type is visible if the package, or one that it imports, gives it a name. Without a
+visible type, only a method without a result loses the proof: a method with a result usually returns. This lowers also some real findings, such as a second lock after
+`a.NoErr(err)`. But it lowers none of the 61 proven findings of eight projects with their tests, and there no search met an interface method like this.
+
+Known gaps:
+
+- a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
+- a helper that only calls a method of an interface, as in `func checkErr(a asserter, err error) { a.NoErr(err) }`; this needs a new fact about each function
+- a method value, as in `check := is.NoErr`
+- a type that ends the run, in a package that the package does not import directly
 
 ## Values that a run does not have
 
