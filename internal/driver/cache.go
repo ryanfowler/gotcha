@@ -285,11 +285,11 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	}
 }
 
-// factSchemaFingerprint hashes the structural layout of every fact type
-// reachable from s.Analyzers and s.DepAnalyzers, so changes to any exported
-// fact struct automatically invalidate cached .facts files.
+// factSchemaFingerprint hashes the structural layout of gobFact and of every
+// fact type reachable from s.Analyzers and s.DepAnalyzers, so changes to any
+// of them automatically invalidate cached .facts files.
 func factSchemaFingerprint(s *suite.Suite) string {
-	var types []reflect.Type
+	types := []reflect.Type{reflect.TypeFor[gobFact]()}
 	seen := make(map[reflect.Type]bool)
 	for a := range newActions(slices.Concat(s.Analyzers, s.DepAnalyzers)) {
 		for _, f := range a.FactTypes {
