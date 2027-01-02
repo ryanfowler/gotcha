@@ -43,16 +43,22 @@ func platforms32() []string {
 // platform: the package does not compile, or the field is aligned. To see this, decide32 loads the packages of these findings again, with
 // the commands of analyzed that use them. It does nothing without such a finding, and a load that fails changes no finding.
 func decide32(ctx context.Context, dir, tags string, jobs int, analyzed []*packages.Package, findings []report.Finding, progress Progress) []report.Finding {
-	commands := make(map[string][]string)
+	isOpen := func(f report.Finding) bool {
+		return slices.Contains(f.Assumptions, report.Assumes32Bit) && f.Confidence != report.ConfidenceUnsupported
+	}
+	asked := make(map[string]bool) // the packages with such a finding
+	for _, f := range findings {
+		if isOpen(f) {
+			asked[f.Package] = true
+		}
+	}
+	commands := commandsOf(asked, analyzed)
 	wrong := make([]bool, len(findings)) // no platform until now has the defect
 	for i, platform := range platforms32() {
 		open := make(map[string][]int) // package -> its findings without an answer
 		wantTypes := make(map[string]bool)
 		for j, f := range findings {
-			if slices.Contains(f.Assumptions, report.Assumes32Bit) && f.Confidence != report.ConfidenceUnsupported {
-				if _, known := commands[f.Package]; !known {
-					commands[f.Package] = commandsOf(f.Package, analyzed)
-				}
+			if isOpen(f) {
 				open[f.Package] = append(open[f.Package], j)
 				wantTypes[f.Package] = true
 				if f.Field != nil && f.Field.Package != "" {
@@ -85,21 +91,26 @@ func decide32(ctx context.Context, dir, tags string, jobs int, analyzed []*packa
 	return kept
 }
 
-// commandsOf returns the commands of analyzed that use the package path, if only code of its module can use it. For a package that other
-// modules can import, it returns nil.
-func commandsOf(path string, analyzed []*packages.Package) []string {
-	if !slices.Contains(strings.Split(path, "/"), "internal") {
-		return nil
+// commandsOf returns, for each of the packages that only code of its module can use, the commands of analyzed that use it. It has no entry
+// for a package that other modules can import.
+func commandsOf(paths map[string]bool, analyzed []*packages.Package) map[string][]string {
+	internal := make(map[string]bool)
+	for path := range paths {
+		if slices.Contains(strings.Split(path, "/"), "internal") {
+			internal[path] = true
+		}
 	}
-	var commands []string
+	commands := make(map[string][]string)
+	if len(internal) == 0 {
+		return commands
+	}
 	for _, pkg := range analyzed {
-		uses := false
-		packages.Visit([]*packages.Package{pkg}, func(p *packages.Package) bool {
-			uses = uses || p.PkgPath == path
-			return !uses && pkg.Name == "main"
-		}, nil)
-		if uses && pkg.Name == "main" {
-			commands = append(commands, pkg.PkgPath)
+		if pkg.Name == "main" {
+			packages.Visit([]*packages.Package{pkg}, nil, func(p *packages.Package) {
+				if internal[p.PkgPath] {
+					commands[p.PkgPath] = append(commands[p.PkgPath], pkg.PkgPath)
+				}
+			})
 		}
 	}
 	return commands
