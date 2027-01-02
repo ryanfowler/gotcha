@@ -15,7 +15,7 @@ import (
 	"github.com/ryanfowler/gotcha/internal/facts"
 )
 
-func loadSource(t *testing.T, pkgPath, src string) func(*analysis.Analyzer) *analysis.Pass {
+func loadSource(t testing.TB, pkgPath, src string) func(*analysis.Analyzer) *analysis.Pass {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)

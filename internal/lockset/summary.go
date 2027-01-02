@@ -182,23 +182,57 @@ func (a *pkgAnalysis) neverNil(g *ssa.Global) bool {
 	if g.Pkg != a.prog.SSA.Pkg {
 		return false
 	}
-	start := g.Pkg.Func("init")
-	set := false
-	changes := func(fn *ssa.Function) bool {
-		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			if load, ok := instr.(*ssa.UnOp); ok && load.X == g {
+	if a.neverNilGlobals == nil {
+		a.neverNilGlobals = a.findNeverNilGlobals()
+	}
+	return a.neverNilGlobals[g]
+}
+
+// findNeverNilGlobals returns the package variables for which neverNil is true. It reads the package one time for all of them.
+func (a *pkgAnalysis) findNeverNilGlobals() map[*ssa.Global]bool {
+	fixed := make(map[*ssa.Global]bool)
+	start := a.prog.SSA.Pkg.Func("init")
+	if start == nil {
+		return fixed
+	}
+	first := make(map[*ssa.Global]*ssa.Store) // the first store of start
+	changed := make(map[*ssa.Global]bool)     // a different instruction possibly changes it
+	var buf [10]*ssa.Value
+	scan := func(fn *ssa.Function) {
+		engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+			if _, isLoad := instr.(*ssa.UnOp); isLoad {
 				return false
 			}
-			if store, ok := instr.(*ssa.Store); ok && store.Addr == g && store.Val != g && fn == start {
-				_, made := store.Val.(*ssa.MakeInterface)
-				again := set
-				set = made || engine.NeverNil(store.Val, store)
-				return again || !set
+			used := instr.Operands(buf[:0])
+			if store, ok := instr.(*ssa.Store); ok && fn == start {
+				if g, ok := store.Addr.(*ssa.Global); ok && first[g] == nil {
+					first[g], used = store, []*ssa.Value{&store.Val}
+				}
 			}
-			return slices.ContainsFunc(instr.Operands(nil), func(op *ssa.Value) bool { return *op == g })
+			for _, v := range used {
+				if g, ok := (*v).(*ssa.Global); ok {
+					changed[g] = true
+				}
+			}
+			return false
 		})
 	}
-	return start != nil && !changes(start) && set && !slices.ContainsFunc(a.prog.Funcs, func(fn *ssa.Function) bool { return fn != start && changes(fn) })
+	scan(start)
+	for g, store := range first {
+		if _, made := store.Val.(*ssa.MakeInterface); !changed[g] && (made || engine.NeverNil(store.Val, store)) {
+			fixed[g] = true
+		}
+	}
+	if len(fixed) == 0 {
+		return fixed
+	}
+	for _, fn := range a.prog.Funcs {
+		if fn != start {
+			scan(fn)
+		}
+	}
+	maps.DeleteFunc(fixed, func(g *ssa.Global, _ bool) bool { return changed[g] })
+	return fixed
 }
 
 // isDirect reports whether k is a lock in a package variable, with no pointer between them; see facts.LockSummary.
