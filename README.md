@@ -291,7 +291,10 @@ so repeated runs skip unchanged packages. Persist this directory in CI for
 faster builds.
 
 On macOS, Linux, and the BSD systems, a later run does not open a source file whose
-size, modification time, change time, and inode are the same.
+size, modification time, change time, and inode are the same. For patterns that are
+directories, such as `./...`, it also uses the package list of the earlier run. It
+makes a new list if a source file is new or missing, or if an import, a build
+constraint, a file such as `go.mod`, or a setting of the Go command changed.
 
 - Configure the cache directory with `--cache-dir=path`, `GOTCHA_CACHE=path`,
   or `cache_dir` in `.gotcha.json` (precedence: flags > `GOTCHA_CACHE` >

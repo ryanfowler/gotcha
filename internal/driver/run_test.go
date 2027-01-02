@@ -372,7 +372,7 @@ func TestRunReleasesFiles(t *testing.T) {
 		"broken/broken.go": "package broken\n\nimport \"example.com/m/dep\"\n\nvar X int = dep.Spawn\n",
 	})
 	s := testSuite(t, report.RuleGoroutineRace)
-	l, err := load(t.Context(), "", []string{"./dep", "./app"}, false, "")
+	l, err := load(t.Context(), listQuery{dir: "", patterns: []string{"./dep", "./app"}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestRunReleasesPackages(t *testing.T) {
 			return nil, nil
 		}}
 		s.Analyzers = append(s.Analyzers, watch)
-		l, err := load(t.Context(), "", []string{"./..."}, false, "")
+		l, err := load(t.Context(), listQuery{patterns: []string{"./..."}}, "", time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -771,7 +771,7 @@ func main() {
 func TestInternalErrorInSecondAnalysis(t *testing.T) {
 	testModule(t, map[string]string{"dep/dep.go": racyDep, "app/app.go": depUser})
 	s := testSuite(t, report.RuleGoroutineRace)
-	l, err := load(t.Context(), "", []string{"./dep", "./app"}, false, "")
+	l, err := load(t.Context(), listQuery{dir: "", patterns: []string{"./dep", "./app"}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -967,7 +967,7 @@ func TestParseOrderDeterministic(t *testing.T) {
 	}
 	testModule(t, files)
 
-	l, err := load(t.Context(), "", []string{"./p"}, false, "")
+	l, err := load(t.Context(), listQuery{dir: "", patterns: []string{"./p"}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1409,7 +1409,7 @@ func TestLoadImportsFacts(t *testing.T) {
 		"r2/r2.go":       "package r2\n\nimport \"example.com/m/other\"\n\nfunc Start() { other.Exit() }\n",
 	})
 	s := testSuite(t, report.RuleRequestRace)
-	l, err := load(t.Context(), ".", []string{"./..."}, false, "")
+	l, err := load(t.Context(), listQuery{dir: ".", patterns: []string{"./..."}}, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

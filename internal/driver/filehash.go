@@ -1,9 +1,7 @@
 package driver
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/gob"
 	"encoding/hex"
 	"io/fs"
 	"os"
@@ -140,13 +138,10 @@ func (c *diskCache) hashesPath() string {
 
 // readHashes returns the hashes that earlier runs wrote for the source root, by path. A file that is damaged has no hashes.
 func (c *diskCache) readHashes() map[string]fileHash {
-	path := c.hashesPath()
-	data, ok := c.getFramed(path, hashesFileMagic)
 	hashes := make(map[string]fileHash)
-	if !ok || gob.NewDecoder(bytes.NewReader(data)).Decode(&hashes) != nil {
+	if !readGob(c.hashesPath(), hashesFileMagic, &hashes) {
 		return make(map[string]fileHash)
 	}
-	markUsed(path, time.Now())
 	return hashes
 }
 
@@ -158,8 +153,5 @@ func (c *diskCache) writeHashes(hashes map[string]fileHash, now int64) {
 			delete(hashes, path)
 		}
 	}
-	var buf bytes.Buffer
-	if gob.NewEncoder(&buf).Encode(hashes) == nil {
-		c.putFramed(c.hashesPath(), hashesFileMagic, buf.Bytes())
-	}
+	writeGob(c.hashesPath(), hashesFileMagic, hashes)
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/tools/go/packages"
@@ -41,21 +42,18 @@ func tagFlags(tags string) []string {
 	return []string{"-tags=" + tags}
 }
 
-// load asks the go command for the packages and their dependencies. The text tags
-// is a result of normalTags.
-func load(ctx context.Context, dir string, patterns []string, tests bool, tags string) (*loaded, error) {
-	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-		packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	all, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Mode: mode, Env: goListEnv(), BuildFlags: tagFlags(tags), Tests: tests}, patterns...)
+// load returns the packages of the query and their dependencies. cacheDir and start are those of listPackages.
+func load(ctx context.Context, q listQuery, cacheDir string, start time.Time) (*loaded, error) {
+	all, err := listPackages(ctx, q, cacheDir, start)
 	if err != nil {
 		return nil, err
 	}
 	if len(all) == 0 {
-		hintDir := dir
+		hintDir := q.dir
 		if hintDir == "" {
 			hintDir = "."
 		}
-		return nil, fmt.Errorf("no packages match %s%s", strings.Join(patterns, " "), moduleHint(hintDir))
+		return nil, fmt.Errorf("no packages match %s%s", strings.Join(q.patterns, " "), moduleHint(hintDir))
 	}
 
 	// With tests, the loader gives a package p two times: alone, and
