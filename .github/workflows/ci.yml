@@ -11,19 +11,26 @@ on:
 permissions:
   contents: read
 
+# A new commit in a pull request stops the run of the old one. Each commit of main has its own run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # One version, so that a new release of Go cannot break a pull request. The ledger has the same version for the module std.
+  # The weekly run uses the newest release, to show what an update needs.
+  GO_VERSION: ${{ github.event_name == 'schedule' && 'stable' || '1.27.5' }}
+  GOTOOLCHAIN: local
 
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
         with:
-          go-version: stable
+          version: ${{ env.GO_VERSION }}
       - run: |
           unformatted=$(gofmt -l . | grep -vE '(^|/)testdata/' || true)
           if [ -n "$unformatted" ]; then
@@ -34,46 +41,57 @@ jobs:
         shell: bash
       - run: go vet ./...
       - run: go build -o /dev/null .
-      # The jobs test-command and test-proof run the CLI, integration, eval, and proof suites.
+      # Other jobs run the packages that this step leaves out.
       - run: |
           packages=$(go list ./... | grep -Ev '/internal/(cli|integration|prooftest|eval)$')
-          go test -vet=off -timeout 10m $packages
+          go test -vet=off -count=1 -timeout 10m $packages
         shell: bash # with pipefail, so that an error of go list stops the step
 
-  # Run the CLI, integration, and eval suites in parallel.
   test-command:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
         with:
-          go-version: stable
+          version: ${{ env.GO_VERSION }}
       - run: |
           export GOTCHA_TEST_CACHE="$RUNNER_TEMP/gotcha-test-cache"
           mkdir -p "$GOTCHA_TEST_CACHE"
-          go test -vet=off -short -timeout 15m ./internal/cli ./internal/integration ./internal/eval
+          go test -vet=off -count=1 -timeout 15m ./internal/cli ./internal/eval
         shell: bash
 
-  # Compare the proven findings with runs of small programs. These tests are not short.
+  test-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
+        with:
+          version: ${{ env.GO_VERSION }}
+      - run: .github/test-shard.sh ./internal/integration ${{ matrix.part }} 2
+
+  # Compare the proven findings with runs of small programs.
   test-proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
         with:
-          go-version: stable
-      - run: |
-          export GOTCHA_TEST_CACHE="$RUNNER_TEMP/gotcha-test-cache"
-          mkdir -p "$GOTCHA_TEST_CACHE"
-          go test -vet=off -timeout 20m ./internal/prooftest
-        shell: bash
+          version: ${{ env.GO_VERSION }}
+      - run: .github/test-shard.sh ./internal/prooftest ${{ matrix.part }} 3
 
   # Compare the findings in the complete corpus with the reviewed findings of the ledgers. Each group of modules has its own runner.
-  # A push to main does not need this job, because its pull request ran it.
   precision:
-    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -81,9 +99,8 @@ jobs:
       matrix:
         modules:
           - vault
-          - minio
           - consul
-          - kubernetes
+          - kubernetes minio
           - go-sqlite3 traefik
           - nats-server tailscale
           - VictoriaMetrics prometheus pebble
@@ -92,18 +109,78 @@ jobs:
     env:
       MODULES: ${{ matrix.modules }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go
         with:
-          go-version: stable
-          # The dependencies of the corpus are not worth a cache.
-          cache: false
-      - run: internal/eval/testdata/corpus.sh "$RUNNER_TEMP/corpus" ${MODULES#std }
+          version: ${{ env.GO_VERSION }}
+      # The key changes if corpus.sh changes, or if the ledger has an other commit for one of the modules.
+      - id: corpus
+        run: |
+          cd internal/eval/testdata
+          modules=$(jq -c '$ARGS.positional[] as $m | [$m, .[$m].url, .[$m].commit, .[$m].setup]' precision.json --args ${MODULES#std })
+          key=$(cat - corpus.sh <<<"$modules" | sha256sum | cut -c1-32)
+          echo "key=corpus-$key" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - id: cached
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: ${{ steps.corpus.outputs.key }}
+      - if: steps.cached.outputs.cache-hit != 'true'
+        run: internal/eval/testdata/corpus.sh "$RUNNER_TEMP/corpus" ${MODULES#std }
+      # A cache of a pull request is of no use for other pull requests.
+      - if: steps.cached.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: ${{ steps.corpus.outputs.key }}
+      # TestPrecision also fails if a reviewed finding of a rule on request is missing. TestPrecisionOptIn analyzes each module again, to
+      # measure these rules. Thus it does not run for a pull request.
       - run: |
+          tests='TestPrecision(OptIn)?'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            tests=TestPrecision
+          fi
           export GOTCHA_CORPUS="$RUNNER_TEMP/corpus"
-          go test -run "TestPrecision(OptIn)?\$/^(${MODULES// /|})\$" -v -timeout 35m ./internal/eval | tee "$RUNNER_TEMP/log"
+          go test -vet=off -run "^$tests\$/^(${MODULES// /|})\$" -v -timeout 35m ./internal/eval | tee "$RUNNER_TEMP/log"
           # A module that the test does not find gives no failure.
           for module in $MODULES; do
             grep -q -e "--- PASS: TestPrecision/$module " "$RUNNER_TEMP/log" || { echo "no result for $module"; exit 1; }
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$module" != std ]; then
+              grep -qE -e "--- (PASS|SKIP): TestPrecisionOptIn/$module " "$RUNNER_TEMP/log" || { echo "no opt-in result for $module"; exit 1; }
+            fi
           done
         shell: bash # with pipefail
+
+  # The rules of the repository require only this job. Add each new job that must pass to its list.
+  ci-ok:
+    if: always()
+    needs: [test, test-command, test-integration, test-proof, precision]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS" > /dev/null
+        shell: bash
+
+  # Save the build cache for the next runs. The cache starts empty, so that it does not become larger with each commit.
+  save-cache:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: go vet ./... && go build -o /dev/null . && go test -vet=off -run '^$' ./...
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
