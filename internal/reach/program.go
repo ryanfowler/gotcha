@@ -71,6 +71,7 @@ type Program struct {
 	shared map[symID]map[binding]origin
 	// arrived keeps the results of arrivals.
 	arrived   map[claim.Place][]arrival
+	testsAt   map[reached]engine.FieldTests // the results of testsTo
 	data      []packageDatum
 	lockEdges []packageLockEdge
 	lockAcqs  map[string][]packageLockAcq
@@ -94,7 +95,9 @@ type Program struct {
 	passed map[string]bool
 	// makes and once tell how many objects of a type exist; see instances.go.
 	makes    map[string][]making
-	ways     map[startKey][]way           // see Program.waysTo
+	single   map[string]bool              // the results of oneObject
+	ways     map[startKey]waysOfStart     // see Program.waysTo
+	both     map[[2]symID]bothStart       // the results of startsBoth, by the two waysOfStart.id
 	opposed  map[string][]opposite        // see Summary.Opposed
 	runBy    map[string]commandSet        // see Program.commandsOf
 	reflects bool                         // see Summary.Reflects
@@ -148,7 +151,7 @@ type origin struct {
 	doubt   symID // the assumption with which the run comes to the function, or 0; see binding.doubtful
 	// ofGift is true if doubt is about the gift of the handler to a server; see summarizer.noteGift. A doubt about the run itself tells more.
 	ofGift bool
-	tests  engine.FieldTests // caller needs these results to make the call; see Program.testsOf
+	tests  engine.FieldTests // caller needs these results to make the call; see Program.testsTo
 }
 
 // binding tells that parameter param of a function is the object at path from
@@ -178,6 +181,12 @@ type binding struct {
 	assumed bool
 	// doubtful is true if a condition on the way to the function possibly never has the necessary result.
 	doubtful bool
+}
+
+// reached is a function with one of its bindings.
+type reached struct {
+	fn symID
+	binding
 }
 
 // loop names the goroutine that makes a run, with the function that starts it.
@@ -225,12 +234,15 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		registrars: make(map[string]bool),
 		setup:      make(map[string]bool),
 		arrived:    make(map[claim.Place][]arrival),
+		testsAt:    make(map[reached]engine.FieldTests),
 		lockAcqs:   make(map[string][]packageLockAcq),
 		funcPkg:    make(map[string]string),
 		values:     make(map[string]bool),
 		passed:     make(map[string]bool),
 		makes:      make(map[string][]making),
-		ways:       make(map[startKey][]way),
+		single:     make(map[string]bool),
+		ways:       make(map[startKey]waysOfStart),
+		both:       make(map[[2]symID]bothStart),
 		opposed:    make(map[string][]opposite),
 		once:       make(map[string]bool),
 		initial:    make(map[string]int),
@@ -624,11 +636,11 @@ func (p *Program) findRequests() {
 // findServing finds the functions that work on one request. A function that has a
 // parameter for a request does, and also a function that only such functions call.
 func (p *Program) findServing(summaries []*Summary) {
-	callers := make(map[string][]string)
-	for fn, calls := range p.calls {
+	others := make(map[string]int) // the number of calls of each function for which work did not show that they serve a request
+	for _, calls := range p.calls {
 		for _, c := range calls {
 			callee, _ := p.target(c)
-			callers[callee] = append(callers[callee], fn)
+			others[callee]++
 		}
 	}
 	var work []string
@@ -650,8 +662,9 @@ func (p *Program) findServing(summaries []*Summary) {
 		fn := work[i]
 		for _, c := range p.calls[fn] {
 			callee, _ := p.target(c)
+			others[callee]--
 			// Code that is not known can call a function that is also a value.
-			if !p.values[callee] && !slices.ContainsFunc(callers[callee], func(fn string) bool { return !p.serving[fn] }) {
+			if others[callee] == 0 && !p.values[callee] {
 				visit(callee)
 			}
 		}
@@ -781,20 +794,16 @@ func (p *Program) sharedBy(fn string) map[binding]origin {
 // findShared follows the objects that all the requests share from the handlers
 // to the functions that they call.
 func (p *Program) findShared() {
-	type step struct {
-		fn symID
-		b  binding
-	}
-	var work []step
+	var work []reached
 	bind := func(fn symID, b binding, from origin) {
 		if p.shared[fn] == nil {
 			p.shared[fn] = make(map[binding]origin)
 		}
-		if p.knows(fn, b) || len(p.shared[fn]) >= maxObjects || tooLong(p.syms.str(b.path)) {
+		if len(p.shared[fn]) >= maxObjects || tooLong(p.syms.str(b.path)) || p.knows(fn, b) {
 			return
 		}
 		p.shared[fn][b] = from
-		work = append(work, step{fn, b})
+		work = append(work, reached{fn, b})
 	}
 	for _, e := range p.entries {
 		if p.uncalled(e.In) {
@@ -833,15 +842,18 @@ func (p *Program) findShared() {
 	}
 	for i := 0; i < len(work); i++ {
 		s := work[i]
-		from := origin{handler: p.shared[s.fn][s.b].handler, caller: s.fn, loop: s.b.loop != loop{}, from: s.b, doubt: p.shared[s.fn][s.b].doubt, ofGift: p.shared[s.fn][s.b].ofGift}
-		basePath := p.syms.str(s.b.path)
+		from := origin{handler: p.shared[s.fn][s.binding].handler, caller: s.fn, loop: s.binding.loop != loop{}, from: s.binding, doubt: p.shared[s.fn][s.binding].doubt, ofGift: p.shared[s.fn][s.binding].ofGift}
+		basePath := p.syms.str(s.binding.path)
 		for _, c := range p.calls[p.syms.str(s.fn)] {
 			callee, recv := p.target(c)
 			if callee == "" || c.Last || c.Dead {
 				continue
 			}
 			calleeID := p.syms.id(callee)
-			to := s.b
+			if len(p.shared[calleeID]) >= maxObjects {
+				continue
+			}
+			to := s.binding
 			to.after = max(to.after, c.After)
 			if p.turns[c.Caller] {
 				to.after = max(to.after, engine.MayWait)
@@ -857,8 +869,8 @@ func (p *Program) findShared() {
 				to.first = variableID{}
 			} else if v := c.First; v != nil && v.Global != "" {
 				to.first = p.variable("var "+v.Global, v.Path)
-			} else if v != nil && int32(v.Param) == s.b.param {
-				to.first = p.variable(p.syms.str(s.b.root), claim.Join(basePath, v.Path))
+			} else if v != nil && int32(v.Param) == s.binding.param {
+				to.first = p.variable(p.syms.str(s.binding.root), claim.Join(basePath, v.Path))
 			}
 			from := from
 			from.tests = c.Tests
@@ -882,11 +894,11 @@ func (p *Program) findShared() {
 				if i == 0 {
 					path = claim.Join(path, recv)
 				}
-				if arg.Global != "" && s.b.param == noParam {
+				if arg.Global != "" && s.binding.param == noParam {
 					next := to
 					next.param, next.root, next.path = int32(i), p.syms.id("var "+arg.Global), p.syms.id(path)
 					bind(calleeID, next, from)
-				} else if arg.Global == "" && int32(arg.Param) == s.b.param {
+				} else if arg.Global == "" && int32(arg.Param) == s.binding.param {
 					next := to
 					next.param, next.path = int32(i), p.syms.id(claim.Join(basePath, path))
 					bind(calleeID, next, from)

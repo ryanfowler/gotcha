@@ -58,48 +58,71 @@ func (p *Program) Races(rules map[string]bool) []report.Finding {
 	return out
 }
 
+// clash is a write to a datum, and a use of it at the same time.
+type clash struct {
+	use, change use
+	runs        meeting
+	// assumed has the assumptions of the finding. Their number tells how good the clash is, so they come before the texts of the finding.
+	assumed []string
+}
+
 // race returns a finding of the rule for the first write to d that two requests
 // make at the same time. Such a write competes with itself. The write with the fewest assumptions is the best one.
 func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
-	var best report.Finding
-	found := false
+	best, ok := p.raceOfRequests(d, rule)
+	if !ok {
+		return report.Finding{}, false
+	}
+	w, request := best.change, p.path(best.runs.a)
+	why := fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn))
+	if request.event {
+		why = fmt.Sprintf("connections or messages share it: each one that %s handles can do this at the same time", shortName(request.fn))
+	}
+	f := d.finding(best, trigger(request, request, &claim.Claim{}), why)
+	if request.event {
+		f.Evidence[0].Label = "the goroutine for each connection or message changes it here"
+	}
+	if other, ok := p.otherUse(d, w, best.runs.a); ok {
+		f.Evidence = append(f.Evidence, other)
+	}
+	return f, true
+}
+
+func (p *Program) raceOfRequests(d packageDatum, rule string) (best clash, found bool) {
 	for _, w := range d.Uses {
 		if !w.Write || !w.free() || w.rule() != rule || w.Lazy && (p.early[w.Func] || p.setUp(d)) && !p.resets(d) {
 			continue
 		}
-		for m := range p.meetings(w.Place, w.Place) {
-			if !m.a.free() || !m.a.inRequest() || !m.b.inRequest() {
-				continue
+		own := "" // the assumption about the write
+		if w.Renews && (d.Born || p.early[w.Func] || p.setUp(d)) {
+			own = "A request replaces the value that the program sets at its start."
+		} else if w.NotZero && !p.changes(d) {
+			own = "The old value can satisfy the condition of the write."
+		}
+		requests := only(p.arrivals(w.Place), func(a arrival) bool { return a.inRequest() })
+		for m := range p.pairs(w.Access, w.Access, only(requests, func(a arrival) bool { return a.free() }), requests) {
+			assumed := p.assumed(m, w, w)
+			if own != "" {
+				assumed = append(assumed, own)
 			}
-			request := p.path(m.a)
-			why := fmt.Sprintf("requests share it: each request for the handler %s can do this at the same time", shortName(request.fn))
-			if request.event {
-				why = fmt.Sprintf("connections or messages share it: each one that %s handles can do this at the same time", shortName(request.fn))
+			if !found || len(assumed) < len(best.assumed) {
+				best, found = clash{w, w, m, assumed}, true
 			}
-			f := d.finding(w, trigger(request, request, &claim.Claim{}), why)
-			if request.event {
-				f.Evidence[0].Label = "the goroutine for each connection or message changes it here"
-			}
-			for _, what := range append(p.shown(m, w.Access, w.Access).Open(), p.doubts(m, w.Access, w.Access)...) {
-				f.Assume(what)
-			}
-			if w.Renews && (d.Born || p.early[w.Func] || p.setUp(d)) {
-				f.Assume("A request replaces the value that the program sets at its start.")
-			} else if w.NotZero && !p.changes(d) {
-				f.Assume("The old value can satisfy the condition of the write.")
-			}
-			if other, ok := p.otherUse(d, w, m.a); ok {
-				f.Evidence = append(f.Evidence, other)
-			}
-			if len(f.Assumptions) == 0 {
-				return f, true
-			}
-			if !found || len(f.Assumptions) < len(best.Assumptions) {
-				best, found = f, true
+			if len(assumed) == 0 {
+				return best, true
 			}
 		}
 	}
 	return best, found
+}
+
+// assumed returns the assumptions with which two runs that meet race.
+func (p *Program) assumed(m meeting, use, change use) []string {
+	var out []string
+	if change.Append {
+		out = append(out, "The slice has spare capacity.")
+	}
+	return append(append(out, p.shown(m, use.Access, change.Access).Open()...), p.doubts(m, use.Access, change.Access)...)
 }
 
 // raceWithGoroutine returns a finding for a write to d that a goroutine makes
@@ -107,47 +130,73 @@ func (p *Program) race(d packageDatum, rule string) (report.Finding, bool) {
 // guards of the goroutine do not count: there is one such goroutine. A goroutine
 // that a request starts runs while other requests run, and one write is sufficient.
 func (p *Program) raceWithGoroutine(d packageDatum) (report.Finding, bool) {
-	var best report.Finding
-	found := false
+	best, ok := p.raceOfGoroutine(d)
+	if !ok {
+		return report.Finding{}, false
+	}
+	u, w := best.use, best.change
+	use, change := p.path(best.runs.a), p.path(best.runs.b)
+	change.started = best.runs.b.single
+	why := fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol)
+	if use.event {
+		why = fmt.Sprintf("connections or messages use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
+	}
+	f := d.finding(best, trigger(use, change, &claim.Claim{}), why)
+	f.Evidence[0].Label = "the goroutine changes it here, again and again"
+	if change.started {
+		f.Evidence[0].Label = "the goroutine changes it here"
+	}
+	f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
+		Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
+	return f, true
+}
+
+func (p *Program) raceOfGoroutine(d packageDatum) (best clash, found bool) {
+	requests := make([][]arrival, len(d.Uses)) // for each use
+	for i, u := range d.Uses {
+		if u.free() {
+			requests[i] = only(p.arrivals(u.Place), func(a arrival) bool {
+				return a.free() && a.inRequest() && !claim.HasElement(p.syms.str(a.path))
+			})
+		}
+	}
 	for _, w := range d.Uses {
 		if !w.Write || w.Locked || w.Lazy || w.Append {
 			continue
 		}
-		for _, u := range d.Uses {
-			if !u.free() || (u.Symbol == w.Symbol && u.pkg == w.pkg) {
+		goroutines := only(p.arrivals(w.Place), func(a arrival) bool {
+			return !a.locked() && !a.inRequest() && (a.single || w.Again || a.again)
+		})
+		if len(goroutines) == 0 {
+			continue
+		}
+		for i, u := range d.Uses {
+			if u.Symbol == w.Symbol && u.pkg == w.pkg {
 				continue
 			}
-			for m := range p.meetings(u.Place, w.Place) {
-				again := !m.b.inRequest() && (m.b.single || w.Again || m.b.again)
-				if !m.a.free() || !m.a.inRequest() || m.b.locked() || !again || claim.HasElement(p.syms.str(m.a.path)) {
-					continue
+			for m := range p.pairs(u.Access, w.Access, requests[i], goroutines) {
+				assumed := p.assumed(m, u, w)
+				if !found || len(assumed) < len(best.assumed) {
+					best, found = clash{u, w, m, assumed}, true
 				}
-				use, change := p.path(m.a), p.path(m.b)
-				change.started = m.b.single
-				why := fmt.Sprintf("requests use it at the same time: %s runs in %s, and the handler %s leads to %s", w.Symbol, change, shortName(use.fn), u.Symbol)
-				if use.event {
-					why = fmt.Sprintf("connections or messages use it at the same time: %s runs in %s, and %s leads to %s", w.Symbol, change, use, u.Symbol)
-				}
-				f := d.finding(w, trigger(use, change, &claim.Claim{}), why)
-				for _, what := range append(p.shown(m, u.Access, w.Access).Open(), p.doubts(m, u.Access, w.Access)...) {
-					f.Assume(what)
-				}
-				f.Evidence[0].Label = "the goroutine changes it here, again and again"
-				if m.b.single {
-					f.Evidence[0].Label = "the goroutine changes it here"
-				}
-				f.Evidence = append(f.Evidence, report.EvidenceStep{File: u.File, Line: u.Line, Column: u.Column,
-					Label: u.Symbol + " uses it without a lock", Kind: report.StepConflict})
-				if len(f.Assumptions) == 0 {
-					return f, true
-				}
-				if !found || len(f.Assumptions) < len(best.Assumptions) {
-					best, found = f, true
+				if len(assumed) == 0 {
+					return best, true
 				}
 			}
 		}
 	}
 	return best, found
+}
+
+// only returns the arrivals for which keep is true.
+func only(arrivals []arrival, keep func(arrival) bool) []arrival {
+	var out []arrival
+	for _, a := range arrivals {
+		if keep(a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // setUp reports whether the setup code gives d its value. A lazy write in a request is
@@ -206,18 +255,21 @@ func (p *Program) otherUse(d packageDatum, w use, o arrival) (report.EvidenceSte
 	return report.EvidenceStep{}, false
 }
 
-// finding returns the finding for the write w. The text why tells which other
+// finding returns the finding for a clash about d. The text why tells which other
 // code runs at the same time.
-func (d packageDatum) finding(w use, trigger, why string) report.Finding {
+func (d packageDatum) finding(c clash, trigger, why string) report.Finding {
+	w := c.change
 	rule := w.rule()
 	info, _ := report.LookupRule(rule)
 	impact := info.Impact()
 	impact.Consequence, impact.Exposure = d.Consequence, report.ExposureRequest
 	impact.Trigger = trigger
+	for _, what := range c.assumed {
+		impact.Assume(what)
+	}
 	what := d.Name
 	if w.Append {
 		what = "the memory of the slice " + strings.Split(what, " in ")[0]
-		impact.Assume("The slice has spare capacity.")
 	}
 	if w.Map {
 		impact.Consequence, what = report.ConsequenceCrash, "the map "+d.Name

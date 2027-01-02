@@ -4381,3 +4381,18 @@ different object, path, or package.
   slice `[]callArg` and encoding `pkgResult` with `encoding/gob` (clearing `json:"-"` fields before storing) cut warm-run user instructions by a
   further 11.0 % on `nats-server`, 8.1 % on `consul`, 6.6 % on `moby ./daemon/...`, and 5.2 % on `syncthing`, and reduced root cache entry sizes by
   9 to 12 %.
+
+## Faster search for request races
+
+- The search for a request race examined each pair of runs that come to a write, up to 64 x 64 for each write, and made a complete finding for each
+  pair. Now it first compares only the assumptions of the pairs, and makes one finding for the best pair.
+- `Program.pairs` leaves out a pair if an earlier one is equal in all that decides the assumptions. This occurs if handlers of different types lead to
+  one object. The names of the doubts are not a part of this comparison, but each doubt is in at least one pair: gotcha asks questions about it.
+- A program with 200 handlers and 1600 methods needed 13.7 s of CPU time for the two passes of a round, then 0.6 s with one pass. The findings and the
+  questions of each round are identical for it, and for `consul`, `moby` and `syncthing`.
+- Two arrivals at a place cannot be equal in all properties of `object`, because the bindings of a function are different. Thus the code that selected
+  one of two such arrivals had no effect.
+- Some searches read all the callers of a function for each caller, or all the entries of the program for each function: `findServing`, `waysTo` and
+  `ask`. Their time was quadratic for a helper method that thousands of handlers call. Now they use counters and an index. For such a program with
+  2000 handlers, one pass needed 1.5 s and needs 0.14 s. With 8000 handlers it needs 0.9 s. The searches for support, for locks around the start of a
+  goroutine (`unlocked`) and for the change of a goroutine in `meet` stayed below 1 s in programs with thousands of runs, so they did not change.
