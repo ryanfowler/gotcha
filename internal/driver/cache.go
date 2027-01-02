@@ -1461,9 +1461,8 @@ func writeAtomicFile(path string, data []byte) {
 	cleanup = false
 }
 
-// The cache removes the files that no run used for maxUnused, and then the least
-// recently used files until the others have at most maxCacheBytes. Each build of
-// gotcha makes new files for all packages: about 500 MB for a part of kubernetes
+// The cache removes the files that no run used for maxUnused, and then other files
+// until the rest has at most maxCacheBytes; see prune. Each build of gotcha makes new files for all packages: about 500 MB for a part of kubernetes
 // with 2950 packages and dependencies. The limit must be larger than the files of one
 // program. If not, each run removes files that the next run needs.
 //

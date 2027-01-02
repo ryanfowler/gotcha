@@ -106,13 +106,13 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		o.Progress.Stage("settling findings")
 	}
 	settled, res, err := r.settle(ctx, s, len(l.bad) == 0, o.Progress)
+	r.cache.prune(time.Now()) // not before settle, which reads the types and the facts again
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	r.cache.prune(time.Now()) // not before settle, which reads the types and the facts again
 	missing := slices.Concat(l.bad, res.missing)
 	if len(missing) > 0 {
 		msgs := res.errors
