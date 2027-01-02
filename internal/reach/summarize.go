@@ -512,12 +512,14 @@ func placesIn(fn *ssa.Function) []string {
 
 // unstartedLiterals returns the function literals of fn that no go statement of fn starts.
 func unstartedLiterals(fn *ssa.Function) []*ssa.Function {
-	return slices.DeleteFunc(slices.Clone(fn.AnonFuncs), func(literal *ssa.Function) bool {
-		return engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
-			start, ok := instr.(*ssa.Go)
-			return ok && start.Call.StaticCallee() == literal
-		})
+	started := make(map[*ssa.Function]bool)
+	engine.AnyInstr(fn, func(instr ssa.Instruction) bool {
+		if start, ok := instr.(*ssa.Go); ok {
+			started[start.Call.StaticCallee()] = true
+		}
+		return false
 	})
+	return slices.DeleteFunc(slices.Clone(fn.AnonFuncs), func(literal *ssa.Function) bool { return started[literal] })
 }
 
 // source names an object of a function: the value that makes it, and the index of the result if the value is a call.
