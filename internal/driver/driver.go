@@ -106,7 +106,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 		c.prune(time.Now())
 		o.Progress.Stage("settling findings")
 	}
-	settled, res, err := r.settle(ctx, s, len(l.bad) == 0)
+	settled, res, err := r.settle(ctx, s, len(l.bad) == 0, o.Progress)
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
 	}
@@ -158,7 +158,7 @@ const maxRounds = 8
 
 // settle returns the findings of the complete program, and the results of the packages from
 // which they come. If hasAll is false, some packages of the program are not in the run.
-func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled []report.Finding, res results, err error) {
+func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool, progress Progress) (settled []report.Finding, res results, err error) {
 	for round := 0; ; round++ {
 		res = r.results()
 		// The analysis of decide can fail. A dependency that is not a root has no summary in any run, so its defect changes nothing here.
@@ -175,7 +175,7 @@ func (r *run) settle(ctx context.Context, s *suite.Suite, hasAll bool) (settled 
 		if len(asked) == 0 {
 			return settled, res, nil
 		}
-		if isNew, err := r.decide(ctx, asked); err != nil || !isNew {
+		if isNew, err := r.decide(ctx, asked, progress); err != nil || !isNew {
 			return settled, res, err
 		}
 	}
