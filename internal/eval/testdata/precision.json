@@ -749,6 +749,27 @@
         "code": "errorChan <- err",
         "why": "The loop continues after a failure, so the goroutine can send a second error. The function receives at most one, and receives none if the timer expires first.",
         "proven": true
+      },
+      {
+        "rule": "use-before-error-check",
+        "file": "test/e2e/node/kubelet.go",
+        "symbol": "init",
+        "code": "numNodes = len(nodes.Items)",
+        "why": "If the call fails, GetBoundedReadySchedulableNodes returns nil. This code then panics before ExpectNoError examines the error."
+      },
+      {
+        "rule": "use-before-error-check",
+        "file": "test/e2e/storage/testsuites/disruptive.go",
+        "symbol": "(*disruptiveTestSuite).DefineTests",
+        "code": "pod2.Spec.NodeName = l.pod.Spec.NodeName",
+        "why": "If the call fails, MakeSecPod returns nil. This code then panics before ExpectNoError examines the error."
+      },
+      {
+        "rule": "resource-leak",
+        "file": "test/e2e_node/checkpoint_container.go",
+        "symbol": "init",
+        "code": "fileReader, err := os.Open(item)",
+        "why": "The test reads the file and removes it. No code closes the file."
       }
     ]
   },

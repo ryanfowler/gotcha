@@ -3,6 +3,7 @@ package errcheck
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -232,7 +233,7 @@ func usesNil(outcomes *outcome.Results, step failedStep, a *inspect.Acquisition,
 			case *ssa.Call, *ssa.Phi:
 				return x == ssa.Value(a.Call) || !engine.Dominates(x.(ssa.Instruction), a.Call)
 			case *ssa.UnOp:
-				return x.Op == token.MUL && !engine.Dominates(x, a.Call) // a variable or a field can have the answer of the code after the call
+				return x.Op == token.MUL && !engine.Dominates(x, a.Call) && isSetAfter(a.Call, x.X)
 			case *ssa.Alloc, *ssa.FreeVar:
 				return true // other code possibly changes the variable
 			}
@@ -255,6 +256,24 @@ func usesNil(outcomes *outcome.Results, step failedStep, a *inspect.Acquisition,
 		}
 	}
 	return nilUse{}
+}
+
+// isSetAfter reports whether the function sets the variable or the field at addr after call, possibly for an other object.
+func isSetAfter(call *ssa.Call, addr ssa.Value) bool {
+	return engine.AnyInstr(call.Parent(), func(instr ssa.Instruction) bool {
+		store, ok := instr.(*ssa.Store)
+		if !ok || !engine.MayPrecede(call, store, nil) {
+			return false
+		}
+		switch x := addr.(type) {
+		case *ssa.Global:
+			return store.Addr == addr
+		case *ssa.FieldAddr:
+			other, ok := store.Addr.(*ssa.FieldAddr)
+			return ok && other.Field == x.Field && types.Identical(other.X.Type(), x.X.Type())
+		}
+		return types.Identical(store.Addr.Type(), addr.Type())
+	})
 }
 
 // mayStop reports whether a call possibly does not return after an error.
