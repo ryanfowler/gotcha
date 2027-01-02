@@ -84,7 +84,7 @@ func (r *Results) runsBeside(way []ssa.Instruction, fn *ssa.Function, after bool
 			} else if !after {
 				isBeside = !isDeferred && comesBefore(instr, at)
 			}
-			return isBeside && possiblyRuns(call.Common(), runners)
+			return isBeside && r.possiblyRuns(call.Common(), runners)
 		}) {
 			return true
 		}
@@ -124,7 +124,7 @@ func (r *Results) losesOrder(instr ssa.Instruction, runners map[*ssa.Function]bo
 	}
 	switch x := instr.(type) {
 	case *ssa.Go:
-		return later && possiblyRuns(&x.Call, runners)
+		return later && r.possiblyRuns(&x.Call, runners)
 	case ssa.CallInstruction:
 		callee := engine.CalleeOf(x.Common())
 		return later && callee != nil && callee.Pkg() != own && slices.ContainsFunc(x.Common().Args, isRunner)

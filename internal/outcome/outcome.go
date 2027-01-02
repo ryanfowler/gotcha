@@ -56,7 +56,8 @@ type Results struct {
 	branches sync.Map                         // *ssa.If to *branchInfo
 	last     [purposes]atomic.Pointer[memory] // of the last search with each purpose; see memoryOf
 
-	pure sync.Map // *ssa.Function to bool; see isPure
+	pure  sync.Map // *ssa.Function to bool; see isPure
+	types typeNames
 
 	routes routes // see restricts
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -505,6 +506,49 @@ func (i interval) tests() []test {
 	return []test{{op: token.GEQ, value: i.low}, {op: token.LSS, value: i.end}}
 }
 
+// has reports whether one of the numbers fulfills all the tests. The value of each test is an integer.
+func (i interval) has(want []test) bool {
+	one := constant.MakeInt64(1)
+	var excluded []constant.Value
+	for _, t := range want {
+		n := constant.ToInt(t.value)
+		next := constant.BinaryOp(n, token.ADD, one)
+		switch t.op {
+		case token.NEQ:
+			if !slices.ContainsFunc(excluded, func(other constant.Value) bool { return constant.Compare(other, token.EQL, n) }) {
+				excluded = append(excluded, n)
+			}
+		case token.EQL:
+			i = *i.and(&interval{n, next})
+		case token.LSS:
+			i = *i.and(&interval{i.low, n})
+		case token.LEQ:
+			i = *i.and(&interval{i.low, next})
+		case token.GTR:
+			i = *i.and(&interval{next, i.end})
+		case token.GEQ:
+			i = *i.and(&interval{n, i.end})
+		}
+	}
+	count := constant.BinaryOp(i.end, token.SUB, i.low)
+	for _, n := range excluded {
+		if fits(n, i.tests()) == Possible {
+			count = constant.BinaryOp(count, token.SUB, one)
+		}
+	}
+	return constant.Sign(count) > 0
+}
+
+// limitsOf has the numbers of each integer type on a platform with 64 bits.
+var limitsOf = func() map[types.BasicKind]interval {
+	r := &Results{pass: &analysis.Pass{TypesSizes: types.SizesFor("gc", "amd64")}}
+	all := make(map[types.BasicKind]interval)
+	for kind := types.Int; kind <= types.Uintptr; kind++ {
+		all[kind] = r.integerOf(types.Typ[kind]).limits()
+	}
+	return all
+}()
+
 // limitsFor returns the tests for a number o for which some x in i fulfills x op o. There is no test if each o has such an x.
 func (i interval) limitsFor(op token.Token) []test {
 	atLeast, below := i.tests()[0], i.tests()[1]
@@ -571,21 +615,63 @@ func (s *sources) converted(x *ssa.Convert, from, to integerType, want []test) s
 		if found.can == Possible {
 			break
 		}
-		before := []test{part.is}
 		if from.bits > to.bits {
 			// The search does not calculate how often the conversion adds the change.
-			if s.value(x.X, before).can != Impossible {
+			if s.value(x.X, []test{part.is}).can != Impossible {
 				found = found.or(give(Unclear))
 			}
 			continue
 		}
-		for _, t := range want {
-			if t.value == nil || t.value.Kind() != constant.Int {
-				return give(Unclear)
-			}
-			before = append(before, test{op: t.op, value: constant.BinaryOp(t.value, token.SUB, part.change)})
+		before, ok := beforeChange(want, part.change)
+		if !ok {
+			return give(Unclear)
 		}
-		found = found.or(s.value(x.X, before))
+		found = found.or(s.value(x.X, append(before, part.is)))
+	}
+	return found
+}
+
+// beforeChange returns the tests of a number for the tests of the sum of the number and change. ok is false if a test is not about a number.
+func beforeChange(want []test, change constant.Value) (before []test, ok bool) {
+	for _, t := range want {
+		if t.value == nil || t.value.Kind() != constant.Int {
+			return nil, false
+		}
+		before = append(before, test{op: t.op, value: constant.BinaryOp(t.value, token.SUB, change)})
+	}
+	return before, true
+}
+
+// changed tells if the sum of an integer and the constant change can have such a value. If the sum is too large or too small for the type, it
+// starts again at the other end: for the largest uint8, n+1 is 0. Thus n+1 > 255 is never true.
+func (s *sources) changed(number ssa.Value, change constant.Value, want []test) source {
+	typ := s.r.integerOf(number.Type().Underlying().(*types.Basic))
+	all := typ.limits()
+	tooLarge, tooSmall := test{op: token.GEQ, value: constant.BinaryOp(all.end, token.SUB, change)}, test{op: token.LSS, value: constant.BinaryOp(all.low, token.SUB, change)}
+	found := give(Impossible)
+	for _, part := range []struct {
+		is     []test
+		change constant.Value
+	}{
+		{[]test{oppositeTest(tooLarge), oppositeTest(tooSmall)}, change},
+		{[]test{tooLarge}, constant.BinaryOp(change, token.SUB, powerOfTwo(typ.bits))},
+		{[]test{tooSmall}, constant.BinaryOp(change, token.ADD, powerOfTwo(typ.bits))},
+	} {
+		before, ok := beforeChange(want, part.change)
+		if !ok {
+			return give(Unclear)
+		}
+		for _, t := range part.is {
+			if all.has(append(slices.Clone(before), oppositeTest(t))) { // else each number of the other tests fulfills t
+				before = append(before, t)
+			}
+		}
+		if all.has(before) {
+			found = found.or(s.value(number, before))
+		}
+		if found.can == Possible {
+			break
+		}
 	}
 	return found
 }
@@ -659,8 +745,13 @@ func oppositeOf(want []test) []test {
 
 // anyOf tells if a type has a value for the tests. Something outside of the package selects the value.
 func anyOf(t types.Type, want []test) source {
+	if isInteger(t) {
+		if hasNumberFor(t, want) {
+			return give(Possible)
+		}
+		return give(Unclear)
+	}
 	var equal constant.Value
-	nums := numbersOf(t)
 	ordered, isTruth := 0, false
 	for _, w := range want {
 		switch {
@@ -676,28 +767,14 @@ func anyOf(t types.Type, want []test) source {
 				}
 			}
 			continue
-		case w.op == token.EQL && w.value.Kind() != constant.Int:
+		case w.op == token.EQL:
 			equal = w.value
-		case w.op != token.NEQ && w.op != token.EQL:
+		case w.op != token.NEQ:
 			ordered++
 		}
 		isTruth = isTruth || w.value.Kind() == constant.Bool
-		if n, exact := constant.Int64Val(constant.ToInt(w.value)); exact {
-			if w.op == token.GTR && n == math.MaxInt64 && !isUnsigned(t) {
-				return give(Unclear) // no such number
-			}
-			nums = nums.and(numbersFor(w.op, n))
-		} else if isInteger(t) {
-			if w.value.Kind() != constant.Int || constant.Sign(w.value) < 0 || w.op != token.LSS && w.op != token.LEQ && w.op != token.NEQ {
-				return give(Unclear)
-			}
-			nums = nums.and(numbers{{math.MinInt64, math.MaxInt64 - 1}}) // these are surely less than the large number
-		}
 	}
 	switch {
-	case len(nums) == 0:
-		return give(Unclear)
-	case isInteger(t):
 	case equal != nil:
 		if fits(equal, want) != Possible {
 			return give(Unclear)
@@ -899,14 +976,7 @@ func (s *sources) binary(x *ssa.BinOp, want []test) source {
 		return s.comparison(x, yes)
 	case token.ADD, token.SUB:
 		if number, change, ok := changedNumber(x); ok && s.outside(number) {
-			before := slices.Clone(want) // the tests of the number before the change
-			for i, t := range want {
-				if t.value == nil || t.value.Kind() != constant.Int {
-					return give(Unclear)
-				}
-				before[i].value = constant.BinaryOp(t.value, token.SUB, change)
-			}
-			return s.value(number, before)
+			return s.changed(number, change, want)
 		}
 	case token.AND:
 		// Some number has exactly the bits of the constant, and a different one has none, or one more.
@@ -990,6 +1060,10 @@ func (s *sources) against(v ssa.Value, op token.Token, other ssa.Value) source {
 	var want []test
 	if basic, isBasic := v.Type().Underlying().(*types.Basic); isBasic && basic.Info()&types.IsInteger != 0 {
 		all := s.r.integerOf(basic).limits()
+		if reach != nil && constant.Compare(reach.end, token.EQL, s.r.endOfLengths()) {
+			// The comparison needs nothing about the other value if only the memory limits v.
+			reach = &interval{reach.low, s.r.integerOf(types.Typ[types.Int]).limits().end}
+		}
 		for _, t := range all.and(reach).limitsFor(op) {
 			if !slices.ContainsFunc(all.tests(), func(known test) bool {
 				return known.op == t.op && constant.Compare(known.value, token.EQL, t.value)
@@ -1697,7 +1771,7 @@ func (s *sources) length(v ssa.Value, want []test) source {
 			return s.lengthAt(held{arg, s.calls.call, up}, want)
 		}
 	}
-	if !hasLength(want) {
+	if !s.r.hasLength(want) {
 		return give(Impossible)
 	}
 	if x, ok := v.(*ssa.Extract); ok && s.isMissing(x) {
@@ -1705,11 +1779,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	}
 	notEmpty := append(slices.Clone(want), test{op: token.GTR, value: constant.MakeInt64(0)})
 	if splits(v) {
-		if want = notEmpty; !hasLength(want) {
+		if want = notEmpty; !s.r.hasLength(want) {
 			return give(Impossible)
 		}
 		if s.outside(v.(*ssa.Call).Call.Args[0]) {
-			return anyOf(types.Typ[types.Uint], want)
+			return give(Possible)
 		}
 		return give(Unclear)
 	}
@@ -1732,11 +1806,11 @@ func (s *sources) length(v ssa.Value, want []test) source {
 	before := len(s.needs)
 	if s.withText(textOfLength(v, want), func() bool { return s.aboutLength(func() bool { return s.outside(v) }) }) {
 		if fits(constant.MakeInt64(0), want) != Possible || !slices.ContainsFunc(s.needs[before:], isProgramName) {
-			return anyOf(types.Typ[types.Uint], want)
+			return give(Possible)
 		}
 		// The arguments of the program always have its name, but the code can remove it.
-		if hasLength(notEmpty) {
-			return anyOf(types.Typ[types.Uint], notEmpty)
+		if s.r.hasLength(notEmpty) {
+			return give(Possible)
 		}
 		if part, ok := v.(*ssa.Slice); ok && part.Low != nil && isArguments(part.X) {
 			return give(Possible)
@@ -1886,19 +1960,23 @@ func isLength(v ssa.Value) bool {
 }
 
 // hasLength reports whether a length can fulfill all the tests.
-func hasLength(want []test) bool { return hasNumberFor(types.Typ[types.Uint], want) }
+func (r *Results) hasLength(want []test) bool {
+	return interval{constant.MakeInt64(0), r.endOfLengths()}.has(want)
+}
 
-// hasNumberFor reports whether a number of the integer type t can fulfill all the tests.
-func hasNumberFor(t types.Type, want []test) bool {
-	nums := numbersOf(t)
-	for _, t := range want {
-		n, exact := constant.Int64Val(constant.ToInt(t.value))
-		if !exact {
-			return true // possibly
-		}
-		nums = nums.and(numbersFor(t.op, n))
+// endOfLengths returns a number that is larger than each length. On a platform with 64 bits, the memory has no place for a list with 1<<48 elements, so
+// len(list)+1 is never negative. Only elements without a size permit such a list.
+func (r *Results) endOfLengths() constant.Value {
+	if size := r.integerOf(types.Typ[types.Int]); size.bits < 64 {
+		return size.limits().end
 	}
-	return len(nums) > 0
+	return powerOfTwo(48)
+}
+
+// hasNumberFor reports whether a number of the integer type t can fulfill all the tests. A test that is not about a number has no such number.
+func hasNumberFor(t types.Type, want []test) bool {
+	return every(want, func(t test) bool { return t.typ == nil && t.value != nil && t.value.Kind() == constant.Int }) &&
+		limitsOf[types.Default(t).Underlying().(*types.Basic).Kind()].has(want)
 }
 
 // hasElement reports whether the code makes the list or the map v with an element, or adds one.
@@ -2190,7 +2268,7 @@ func (s *sources) wide(v ssa.Value, seen map[ssa.Value]bool) bool {
 			if splits(list) || isArguments(list) {
 				least = 1 // see length
 			}
-			s.reach = interval{constant.MakeInt64(least), s.r.integerOf(types.Typ[types.Int]).limits().end}.and(s.reach)
+			s.reach = interval{constant.MakeInt64(least), s.r.endOfLengths()}.and(s.reach)
 			return true
 		}
 		if own := s.calleesOf(x); len(own) > 0 {

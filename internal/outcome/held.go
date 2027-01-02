@@ -254,11 +254,11 @@ func isPartOf(at, place any) bool { return at != nil && at == place }
 
 // changes reports whether the call possibly changes the place.
 func (s *sources) changes(call *ssa.Call, place any) bool {
-	return possiblyRuns(&call.Call, s.r.changersOf(place))
+	return s.r.possiblyRuns(&call.Call, s.r.changersOf(place))
 }
 
 // possiblyRuns reports whether the call possibly runs one of the functions, which also has the callers of each one.
-func possiblyRuns(call *ssa.CallCommon, fns map[*ssa.Function]bool) bool {
+func (r *Results) possiblyRuns(call *ssa.CallCommon, fns map[*ssa.Function]bool) bool {
 	if len(fns) == 0 {
 		return false
 	}
@@ -275,9 +275,9 @@ func possiblyRuns(call *ssa.CallCommon, fns map[*ssa.Function]bool) bool {
 			return fn != nil && fns[engine.Declared(engine.MethodOf(fn))]
 		})
 	}
-	key := dynamicKey(call)
+	key := r.dynamicKey(call)
 	for fn := range fns {
-		if call.IsInvoke() && fn.Name() == key || !call.IsInvoke() && (signatureKey(fn.Signature) == key || isExpression(fn, call.Signature())) {
+		if call.IsInvoke() && fn.Name() == key || !call.IsInvoke() && (r.types.of(fn.Signature) == key || isExpression(fn, call.Signature())) {
 			return true
 		}
 	}
@@ -338,7 +338,7 @@ func (r *Results) callersOf(fn *ssa.Function) []*ssa.Function {
 						r.callers[callee] = append(r.callers[callee], caller)
 					}
 					if call.Common().StaticCallee() == nil {
-						key := dynamicKey(call.Common())
+						key := r.dynamicKey(call.Common())
 						r.dynamic[key] = append(r.dynamic[key], caller)
 					}
 				}
@@ -357,20 +357,16 @@ func (r *Results) callersOf(fn *ssa.Function) []*ssa.Function {
 	if obj, ok := fn.Object().(*types.Func); ok && obj.Signature().Recv() != nil {
 		callers = slices.Concat(callers, r.dynamic[obj.Name()])
 	}
-	return slices.Concat(callers, r.dynamic[signatureKey(fn.Signature)])
+	return slices.Concat(callers, r.dynamic[r.types.of(fn.Signature)])
 }
 
-// dynamicKey returns the name of the method that the call of an interface runs, or the signature of the function value.
-func dynamicKey(call *ssa.CallCommon) string {
+// dynamicKey returns the name of the method that the call of an interface runs, or the name of the type of the function value. A method value has
+// the same type, because the receiver is not a part of it.
+func (r *Results) dynamicKey(call *ssa.CallCommon) string {
 	if call.IsInvoke() {
 		return call.Method.Name()
 	}
-	return signatureKey(call.Signature())
-}
-
-// signatureKey returns the types of the parameters and the results, which are the same for a method value.
-func signatureKey(sig *types.Signature) string {
-	return types.TypeString(types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()), nil)
+	return r.types.of(call.Signature())
 }
 
 // narrow adds to want what the conditions around the instruction at tell about v. ok is false if a condition reads the same state, but the
