@@ -388,9 +388,9 @@ type use struct {
 	Line   int    `json:"l"`
 	Column int    `json:"c"`
 
-	// completes is the channel field that the function of a write closes; see
+	// completes has the channel fields that the function of a write closes; see
 	// completedBy.
-	completes string
+	completes []string
 	// at is the index in data.instrs of the instruction that makes the use.
 	at   int
 	Open bool `json:"od,omitempty"` // see call.Open

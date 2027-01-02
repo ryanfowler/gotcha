@@ -35,7 +35,7 @@ type data struct {
 	// code can already use.
 	remade map[string]bool
 	// completed holds the results of completedBy.
-	completed map[*ssa.Function]map[ssa.Value]string
+	completed map[*ssa.Function]map[ssa.Value][]string
 	births    *births
 	setIn     map[string][]string               // see datum.SetIn
 	born      map[string]bool                   // see datum.Born
@@ -48,7 +48,7 @@ func newData(prog *engine.Program, outcomes *outcome.Results, sizes types.Sizes,
 	pkg := prog.SSA.Pkg
 	d := &data{prog: prog, outcomes: outcomes, pkg: pkg, sizes: sizes, byName: make(map[string]*datum), setters: setters,
 		roomy: make(map[string]bool), extended: make(map[string]string), remade: make(map[string]bool),
-		completed: make(map[*ssa.Function]map[ssa.Value]string), births: newBirths(pkg), setIn: make(map[string][]string), born: make(map[string]bool),
+		completed: make(map[*ssa.Function]map[ssa.Value][]string), births: newBirths(pkg), setIn: make(map[string][]string), born: make(map[string]bool),
 		exported: make(map[string]bool), around: make(map[*ssa.BasicBlock]bool)}
 	// The function that sets the package variables is not in the source.
 	if init := pkg.Func("init"); init != nil {
@@ -117,7 +117,7 @@ func (d *data) result() []datum {
 		}
 		dat := d.byName[key]
 		dat.Uses = slices.DeleteFunc(dat.Uses, func(u use) bool {
-			return u.completes != "" && !d.remade[u.completes]
+			return slices.ContainsFunc(u.completes, func(channel string) bool { return !d.remade[channel] })
 		})
 		for i := range dat.Uses {
 			u := &dat.Uses[i]
@@ -592,7 +592,7 @@ func (d *data) noteRemade(store *ssa.Store) {
 }
 
 // completedBy returns the parameters, and the other objects, for which each call of fn
-// closes a channel. It gives the field of the channel for each:
+// closes channels. It gives the fields of these channels for each:
 //
 //	func (g *group) lead(f *flight) {
 //		defer close(f.done)
@@ -600,12 +600,12 @@ func (d *data) noteRemade(store *ssa.Store) {
 //	}
 //
 // A second close of the channel panics. Thus only one goroutine makes the call for one
-// object. That is not correct if the object gets a new channel; see noteRemade.
-func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
+// object. That is not correct if the object gets a new channel for each of them; see noteRemade.
+func (d *data) completedBy(fn *ssa.Function) map[ssa.Value][]string {
 	if known, ok := d.completed[fn]; ok {
 		return known
 	}
-	closed := make(map[ssa.Value]string)
+	closed := make(map[ssa.Value][]string)
 	d.completed[fn] = closed // for a recursive call
 	var returns []*ssa.BasicBlock
 	for _, b := range fn.Blocks {
@@ -633,7 +633,7 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			if builtin, ok := common.Value.(*ssa.Builtin); ok && builtin.Name() == "close" {
 				if load, ok := common.Args[0].(*ssa.UnOp); ok {
 					if field, ok := load.X.(*ssa.FieldAddr); ok {
-						closed[field.X] = variableName(field)
+						closed[field.X] = append(closed[field.X], variableName(field))
 					}
 				}
 			}
@@ -643,9 +643,7 @@ func (d *data) completedBy(fn *ssa.Function) map[ssa.Value]string {
 			}
 			inner := d.completedBy(callee)
 			for i, param := range callee.Params {
-				if name := inner[param]; name != "" {
-					closed[common.Args[i]] = name
-				}
+				closed[common.Args[i]] = append(closed[common.Args[i]], inner[param]...)
 			}
 		}
 	}

@@ -3975,6 +3975,16 @@ name in two functions also shared one entry.
 
 No finding changed on nats-server, moby, consul and syncthing.
 
+## A function that closes two channels
+
+A write has no race with itself if its function closes a channel: the second close panics. That is not correct if other code gives the object a new
+channel. For two channels, gotcha asked this only about the last one. Now one channel that no code renews is sufficient.
+
+Known gaps:
+
+- gotcha does not see a new channel in a struct that is a field of the replaced struct. Then a write has no finding.
+- Only `request-race` knows this. `goroutine-race` still has a finding for such a handler.
+
 ## Code that an earlier step excludes
 
 `goroutine-race` proved a race in code that no run gets to, because of what the code did or gave before:
