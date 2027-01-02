@@ -35,7 +35,7 @@ import (
 const (
 	factsFileMagic  = "GTFA"
 	typesFileMagic  = "GTT2"
-	resultFileMagic = "GTR2"
+	resultFileMagic = "GTRE"
 )
 
 const (
@@ -278,7 +278,7 @@ func openCache(dir string, s *suite.Suite, tags string, loadStart time.Time) *di
 	}
 	return &diskCache{
 		dir:            dir,
-		configHash:     hash("results", resultSchema, s.Key()),
+		configHash:     hash("results", resultSchema+string(resultTypes()), s.Key()),
 		factConfigHash: hash("facts", factSchema, s.FactKey()),
 		loadStart:      loadStart,
 		factHashes:     make(map[*packages.Package]string),
@@ -1353,67 +1353,39 @@ func (c *diskCache) entryPath(key string) string {
 	return filepath.Join(c.dir, key[:2], key+".json")
 }
 
-// resultGobHeader holds the gob type descriptors for pkgResult, encoded once so
-// cached .json entries omit repeated type definitions and pooled decoders skip
-// re-parsing them on every file.
-var (
-	resultGobOnce   sync.Once
-	resultGobHeader []byte
-	resultEncPool   sync.Pool // *pooledResultEncoder
-	resultDecPool   sync.Pool // *pooledResultDecoder
-)
+// resultTypes is the start of each gob stream of a pkgResult: the descriptors of its types. An entry of the cache does not have them,
+// because they are large and the same in each entry. They contain numbers that gob gives to the types in the order of their first use
+// in the process. An entry with other numbers is not readable, so the descriptors are a part of the key.
+var resultTypes = sync.OnceValue(func() []byte {
+	var buf bytes.Buffer
+	newResultEncoder(&buf)
+	return buf.Bytes()
+})
 
-// pooledResultEncoder holds a gob.Encoder already primed with pkgResult's type
-// descriptors and its reusable output buffer.
-type pooledResultEncoder struct {
-	w   bytes.Buffer
-	enc *gob.Encoder
-}
-
-// pooledResultDecoder holds a gob.Decoder already primed with pkgResult's type
-// descriptors and its reusable input reader.
-type pooledResultDecoder struct {
-	r   bytes.Reader
-	dec *gob.Decoder
-}
-
-func initResultGob() {
-	resultGobOnce.Do(func() {
-		var buf bytes.Buffer
-		if err := gob.NewEncoder(&buf).Encode(pkgResult{}); err != nil {
-			panic(fmt.Sprintf("initResultGob: %v", err))
-		}
-		resultGobHeader = buf.Bytes()
-	})
-}
-
-func getResultEncoder() *pooledResultEncoder {
-	if v := resultEncPool.Get(); v != nil {
-		return v.(*pooledResultEncoder)
+// newResultEncoder returns an encoder that has written resultTypes to w.
+func newResultEncoder(w io.Writer) *gob.Encoder {
+	enc := gob.NewEncoder(w)
+	if err := enc.Encode(pkgResult{}); err != nil {
+		panic(fmt.Sprintf("the results have a type that gob cannot encode: %v", err))
 	}
-	e := &pooledResultEncoder{}
-	e.enc = gob.NewEncoder(&e.w)
-	if err := e.enc.Encode(pkgResult{}); err != nil {
-		panic(fmt.Sprintf("getResultEncoder: %v", err))
-	}
-	e.w.Reset()
-	return e
+	return enc
 }
 
-func getResultDecoder() *pooledResultDecoder {
-	if v := resultDecPool.Get(); v != nil {
-		return v.(*pooledResultDecoder)
-	}
-	initResultGob()
-	d := &pooledResultDecoder{}
-	d.r.Reset(resultGobHeader)
-	d.dec = gob.NewDecoder(&d.r)
-	var discard pkgResult
-	if err := d.dec.Decode(&discard); err != nil {
-		panic(fmt.Sprintf("getResultDecoder: %v", err))
+// A resultDecoder has read resultTypes, and can read many entries.
+type resultDecoder struct {
+	from bytes.Reader
+	gob  *gob.Decoder
+}
+
+var resultDecoders = sync.Pool{New: func() any {
+	d := new(resultDecoder)
+	d.from.Reset(resultTypes())
+	d.gob = gob.NewDecoder(&d.from)
+	if err := d.gob.Decode(new(pkgResult)); err != nil {
+		panic(fmt.Sprintf("gob cannot read the types of the results: %v", err))
 	}
 	return d
-}
+}}
 
 // get reads the results of a root package.
 func (c *diskCache) get(key string) (res pkgResult, ok bool) {
@@ -1421,15 +1393,13 @@ func (c *diskCache) get(key string) (res pkgResult, ok bool) {
 	if !ok {
 		return pkgResult{}, false
 	}
-	d := getResultDecoder()
-	d.r.Reset(data)
-	if err := d.dec.Decode(&res); err != nil {
-		return pkgResult{}, false
+	d := resultDecoders.Get().(*resultDecoder)
+	d.from.Reset(data)
+	if err := d.gob.Decode(&res); err != nil || d.from.Len() > 0 {
+		return pkgResult{}, false // and do not use d again
 	}
-	if d.r.Len() == 0 {
-		d.r.Reset(nil)
-		resultDecPool.Put(d)
-	}
+	d.from.Reset(nil)
+	resultDecoders.Put(d)
 	return res, true
 }
 
@@ -1453,16 +1423,13 @@ func cacheableResult(res pkgResult) pkgResult {
 }
 
 func (c *diskCache) put(key string, res pkgResult) {
-	e := getResultEncoder()
-	e.w.Reset()
-	if err := e.enc.Encode(cacheableResult(res)); err != nil {
+	var buf bytes.Buffer
+	enc := newResultEncoder(&buf)
+	buf.Reset()
+	if err := enc.Encode(cacheableResult(res)); err != nil {
 		return
 	}
-	c.putFramed(c.entryPath(key), resultFileMagic, e.w.Bytes())
-	if e.w.Cap() <= 1<<20 {
-		e.w.Reset()
-		resultEncPool.Put(e)
-	}
+	c.putFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
 }
 
 func writeAtomicFile(path string, data []byte) {
