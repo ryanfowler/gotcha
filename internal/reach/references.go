@@ -193,17 +193,17 @@ func (p *Program) uncalled(fn string) bool {
 
 // executes reports whether a command, an init function, or code that the summaries do not show leads to the function fn.
 func (p *Program) executes(fn string) bool {
-	if p.called == nil {
-		p.called = p.named(p.functions(func(fn string) bool { return isInit(fn) || p.commands[fn] }))
+	if p.runsHere(fn) {
+		return true
 	}
-	if !p.called[fn] && p.calledUnread == nil {
+	if p.calledUnread == nil {
 		// The code that converts a value to an interface names the methods of its type. Thus the calls through an interface need no root here.
 		p.calledUnread = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
 			id := strings.TrimPrefix(strings.TrimPrefix(name, ofType), outside)
 			return id == name || !p.Unread.uses(p, id)
 		}))
 	}
-	return p.called[fn] || p.calledUnread[fn]
+	return p.calledUnread[fn]
 }
 
 // WithoutTests returns the findings that are not in code for tests. A file for tests can also have a function that a command uses, or the
