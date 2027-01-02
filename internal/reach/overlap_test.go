@@ -185,6 +185,48 @@ func TestOpenConditions(t *testing.T) {
 	}
 }
 
+// TestQuestions checks which doubts the search for two runs asks about: those on the ways to both accesses, also on other ways than the one
+// that it found.
+func TestQuestions(t *testing.T) {
+	shared, object := []root{{Type: "p.S", Of: "p.main#s"}}, []*claim.Object{{}}
+	summaries := []*Summary{{
+		Package: "p",
+		Entries: []entry{
+			{Func: "p.read", Frame: shared, In: "p.main"},
+			{Func: "p.write", Frame: shared, In: "p.main"},
+			{Func: "p.other", Frame: shared, In: "p.main"},
+		},
+		Calls: []call{
+			{Caller: "p.read", Callee: "p.use", Args: object, Doubt: "to use", Open: true},
+			{Caller: "p.write", Callee: "p.change", Args: object, Doubt: "to change", Open: true},
+			{Caller: "p.other", Callee: "p.change", Args: object, Doubt: "decided"},
+			{Caller: "p.other", Callee: "p.read", Args: object, Doubt: "to read", Open: true},
+			{Caller: "p.other", Callee: "p.unrelated", Args: object, Doubt: "to unrelated", Open: true},
+		},
+	}}
+	settle := func(p *Program, use, change string) []report.Finding {
+		access := func(fn string) claim.Access { return claim.Access{Place: claim.Place{Func: fn}} }
+		rule, _ := report.LookupRule(report.RuleUnlockedFieldAccess)
+		return p.Settle([]claim.Finding{claim.Of(report.Finding{Rule: rule.ID, Package: "p", Impact: rule.Impact()},
+			&claim.Claim{Use: access(use), Changes: []claim.Access{access(change)}})})
+	}
+
+	p := Join(summaries)
+	p.RecordDoubts()
+	got := p.Undecided(summaries, settle(p, "p.use", "p.change"))
+	if want := []string{"to change", "to read", "to use"}; !slices.Equal(sorted(got), want) {
+		t.Errorf("Undecided = %q, want %q", sorted(got), want)
+	}
+
+	// The two requests need no assumption, but Examine also asks about the other way to p.read.
+	p = Join(summaries)
+	p.questions = &questions{all: make(map[askedAccess]bool)}
+	settle(p, "p.read", "p.write")
+	if got := p.askRecorded(nil); !got["to read"] || got["to unrelated"] {
+		t.Errorf("askRecorded = %q, want the doubt to read, and not the one to unrelated", sorted(got))
+	}
+}
+
 // TestGap checks that a finding without a proof tells the first missing part of the proof.
 func TestGap(t *testing.T) {
 	shared := []root{{Type: "p.S", Of: "p.main#s"}}

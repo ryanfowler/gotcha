@@ -466,7 +466,7 @@ type questions struct {
 	asked   map[string]bool
 	leading map[string]bool // the functions whose runs asked has
 	// One of all (for Examine) or byDoubt (for Undecided) is non-nil while
-	// recording calls to Program.doubts; each distinct (access, doubt) is kept once.
+	// recording calls to Program.doubts; each one is there only once.
 	all     map[askedAccess]bool
 	byDoubt map[string]map[askedAccess]bool
 }

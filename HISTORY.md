@@ -4300,6 +4300,6 @@ different object, path, or package.
 ## Faster warm runs
 
 - `driver.(*run).settle` called `Suite.Finish` and then `Suite.Undecided`, which discarded the `reach.Program`, joined all summaries a second time,
-  and ran the complete `finish` pass again only to observe calls to `Program.doubts`. Recording each distinct `(doubt, access)` once during
+  and ran the complete `finish` pass again only to observe calls to `Program.doubts`. Recording each different function and doubt of an access once during
   `Finish` and reusing the same `Program` cut warm-run user instructions by 11.1 % on `syncthing`, 8.9 % on `moby ./daemon/...`, and 7.5 % on
   `consul`, with peak RSS down 12 to 23 %.
