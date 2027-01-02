@@ -6,6 +6,8 @@ package engine
 import (
 	"go/token"
 	"go/types"
+	"hash/fnv"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -745,30 +747,24 @@ func StoredLockID(fn *ssa.Function, k LockKey) (string, bool) {
 	return id, id != "" && !pointer && IsMutex(t)
 }
 
-// fieldsID returns a short text for the names of the fields of a struct. Two structs with the same fields have the same text.
+// fieldsID returns a short text for the names of the fields of a struct. Two structs with the same fields have the same text. The
+// meter keeps the text; it can be nil.
 func fieldsID(m *meter, t *types.Struct) string {
 	if m != nil {
-		if v, ok := m.fieldsIDs.Load(t); ok {
-			return v.(string)
+		if known, ok := m.fieldsIDs.Load(t); ok {
+			return known.(string)
 		}
 	}
-	const offset64, prime64 = 14695981039346656037, 1099511628211
-	h := uint64(offset64)
-	add := func(s string) {
-		for i := range len(s) {
-			h ^= uint64(s[i])
-			h *= prime64
-		}
-	}
+	h := fnv.New64a()
 	for f := range t.Fields() {
 		if !f.Exported() {
-			add(f.Pkg().Path())
-			add(".")
+			io.WriteString(h, f.Pkg().Path())
+			io.WriteString(h, ".")
 		}
-		add(f.Name())
-		add(" ")
+		io.WriteString(h, f.Name())
+		io.WriteString(h, " ")
 	}
-	id := strconv.FormatUint(h, 36)
+	id := strconv.FormatUint(h.Sum64(), 36)
 	if m != nil {
 		m.fieldsIDs.Store(t, id)
 	}
