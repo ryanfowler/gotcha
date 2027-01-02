@@ -1,7 +1,9 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/token"
@@ -884,5 +886,229 @@ func TestProgressStages(t *testing.T) {
 	wantAlign := append(wantClean, "checking "+platforms32()[0]+" build")
 	if got := runStages("./align"); !slices.Equal(got, wantAlign) {
 		t.Errorf("align stages = %v, want %v", got, wantAlign)
+	}
+}
+
+// TestDecideCached checks the shared-load fast path of decide:
+//   - an indirect dependency type in a field shared across two roots has one identity,
+//   - removing a .types or .facts cache entry before decide falls back cleanly,
+//   - Jobs=1 and Jobs=16 produce identical findings.
+func TestDecideCached(t *testing.T) {
+	testModule(t, map[string]string{
+		"leaf/leaf.go": `package leaf
+
+type Item struct {
+	Count int
+}
+`,
+		"mid/mid.go": `package mid
+
+import "example.com/m/leaf"
+
+type Holder struct {
+	Item *leaf.Item
+	Flag bool
+}
+
+func (h *Holder) Bump() {
+	h.Item.Count++
+}
+`,
+		"r1/r1.go": `package r1
+
+import (
+	"net/http"
+	"example.com/m/mid"
+)
+
+type API struct {
+	H *mid.Holder
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "" {
+		a.H.Bump()
+	}
+}
+`,
+		"r2/r2.go": `package r2
+
+import (
+	"net/http"
+	"example.com/m/mid"
+)
+
+type API struct {
+	H *mid.Holder
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.H.Flag {
+		a.H.Bump()
+	}
+}
+`,
+		"main.go": `package main
+
+import (
+	"net/http"
+	"example.com/m/leaf"
+	"example.com/m/mid"
+	"example.com/m/r1"
+	"example.com/m/r2"
+)
+
+func main() {
+	h := &mid.Holder{Item: &leaf.Item{}}
+	http.Handle("/1", &r1.API{H: h})
+	http.Handle("/2", &r2.API{H: h})
+	http.ListenAndServe(":0", nil)
+}
+`,
+	})
+
+	s := testSuite(t, report.RuleRequestRace)
+	noCache, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2})
+	if err != nil || broken != nil {
+		t.Fatalf("no-cache: err = %v, broken = %v", err, broken)
+	}
+	wantJSON, _ := json.Marshal(noCache.Findings)
+
+	// Cached run with Jobs=1 and Jobs=16 must match no-cache run.
+	for _, jobs := range []int{1, 16} {
+		cacheDir := t.TempDir()
+		rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: jobs, CacheDir: cacheDir})
+		if err != nil || broken != nil {
+			t.Fatalf("jobs=%d: err = %v, broken = %v", jobs, err, broken)
+		}
+		gotJSON, _ := json.Marshal(rep.Findings)
+		if !bytes.Equal(gotJSON, wantJSON) {
+			t.Fatalf("jobs=%d findings differ:\nwant: %s\ngot:  %s", jobs, wantJSON, gotJSON)
+		}
+	}
+
+	// Deleting .types or .facts right before settling must fall back cleanly.
+	for _, ext := range []string{"*.types", "*.facts"} {
+		cacheDir := t.TempDir()
+		removed := false
+		rep, broken, err := Run(t.Context(), s, []string{"./..."}, Options{
+			Jobs:     2,
+			CacheDir: cacheDir,
+			Progress: hooks{stage: func(name string) {
+				if name == "settling findings" && !removed {
+					removed = true
+					matches, _ := filepath.Glob(filepath.Join(cacheDir, "*", ext))
+					for _, m := range matches {
+						os.Remove(m)
+					}
+				}
+			}},
+		})
+		if err != nil || broken != nil {
+			t.Fatalf("remove %s: err = %v, broken = %v", ext, err, broken)
+		}
+		gotJSON, _ := json.Marshal(rep.Findings)
+		if !bytes.Equal(gotJSON, wantJSON) {
+			t.Fatalf("remove %s findings differ:\nwant: %s\ngot:  %s", ext, wantJSON, gotJSON)
+		}
+	}
+}
+
+// TestDecideCachedTestVariants checks that loadImports detects two package
+// variants sharing one PkgPath (such as "mid" and "mid [mid.test]" under
+// --include-tests) and falls back cleanly without colliding.
+func TestDecideCachedTestVariants(t *testing.T) {
+	testModule(t, map[string]string{
+		"mid/mid.go": `package mid
+
+type Box struct {
+	N int
+}
+
+func (b *Box) Bump() { b.N++ }
+`,
+		"mid/mid_test.go": `package mid
+
+import "testing"
+
+func (b *Box) BumpInTest() { b.N++ }
+
+func TestBox(t *testing.T) {
+	var b Box
+	b.BumpInTest()
+}
+`,
+		"mid/ext_test.go": `package mid_test
+
+import (
+	"net/http"
+	"testing"
+	"example.com/m/mid"
+)
+
+type API struct{ B *mid.Box }
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "" {
+		a.B.Bump()
+	}
+}
+
+func TestExt(t *testing.T) {
+	http.Handle("/", &API{B: &mid.Box{}})
+}
+`,
+		"app/app.go": `package app
+
+import (
+	"net/http"
+	"example.com/m/mid"
+)
+
+type API struct{ B *mid.Box }
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "" {
+		a.B.Bump()
+	}
+}
+
+func Start() {
+	http.Handle("/", &API{B: &mid.Box{}})
+	http.ListenAndServe(":0", nil)
+}
+`,
+	})
+
+	s, err := suite.New(suite.Config{
+		Enable:       []string{report.RuleRequestRace},
+		IncludeTests: true,
+		Locks:        locks.DefaultConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noCache, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2})
+	if err != nil || broken != nil {
+		t.Fatalf("no-cache: err = %v, broken = %v", err, broken)
+	}
+	withCache, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 2, CacheDir: t.TempDir()})
+	if err != nil || broken != nil {
+		t.Fatalf("with-cache: err = %v, broken = %v", err, broken)
+	}
+	wantJSON, _ := json.Marshal(noCache.Findings)
+	gotJSON, _ := json.Marshal(withCache.Findings)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("findings differ with --include-tests:\nwant: %s\ngot:  %s", wantJSON, gotJSON)
+	}
+
+	// Also verify loadImports directly rejects two distinct nodes with one PkgPath.
+	d1 := &pkgNode{pkg: &packages.Package{ID: "example.com/m/mid", PkgPath: "example.com/m/mid"}}
+	d2 := &pkgNode{pkg: &packages.Package{ID: "example.com/m/mid [example.com/m/mid.test]", PkgPath: "example.com/m/mid"}}
+	r1 := &pkgNode{pkg: &packages.Package{ID: "r1", PkgPath: "r1"}, deps: []*pkgNode{d1}}
+	r2 := &pkgNode{pkg: &packages.Package{ID: "r2", PkgPath: "r2"}, deps: []*pkgNode{d2}}
+	r := &run{workers: 2}
+	if _, ok, err := r.loadImports(t.Context(), []*pkgNode{r1, r2}); ok || err != nil {
+		t.Fatalf("loadImports with colliding variants = (ok=%v, err=%v), want (false, nil)", ok, err)
 	}
 }
