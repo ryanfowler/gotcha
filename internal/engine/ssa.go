@@ -78,7 +78,6 @@ type Program struct {
 	callees     map[ssa.CallInstruction][]*ssa.Function // see dynamicCallees
 
 	loops       sync.Map // *ssa.Function to map[*ssa.BasicBlock]bool; see LoopBlocks
-	exits       sync.Map // *ssa.Function to []*ssa.Call; see AfterNoReturn
 	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
 	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
 	claimed     sync.Map // *ssa.BasicBlock or claimKey to Turn; see Claimed
@@ -115,7 +114,18 @@ var Analyzer = &analysis.Analyzer{
 
 func runSSA(pass *analysis.Pass) (any, error) {
 	nr := pass.ResultOf[NoReturnAnalyzer].(*noReturnResult)
+	if nr.built != nil {
+		return nr.built, nil
+	}
+	return build(pass, nr), nil
+}
 
+// build makes the SSA form of the package. It has no code after a call that nr knows.
+func build(pass *analysis.Pass, nr *noReturnResult) *Program {
+	files, info := pass.Files, pass.TypesInfo
+	if nr.source != nil {
+		files, info = nr.source.files, nr.source.info
+	}
 	self := pass.Pkg
 	prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
 	prog.SetNoReturn(func(fn *types.Func) bool { return nr.neverReturns(self, fn) })
@@ -123,7 +133,7 @@ func runSSA(pass *analysis.Pass) (any, error) {
 
 	createImports(prog, pass)
 
-	ssapkg := prog.CreatePackage(pass.Pkg, pass.Files, pass.TypesInfo, false)
+	ssapkg := prog.CreatePackage(pass.Pkg, files, info, false)
 	ssapkg.Build()
 
 	var funcs []*ssa.Function
@@ -170,19 +180,19 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	files := make([]fileEntry, 0, len(pass.Files))
+	entries := make([]fileEntry, 0, len(pass.Files))
 	seenFiles := make(map[*token.File]bool, len(pass.Files))
 	for _, f := range pass.Files {
 		if tf := pass.Fset.File(f.FileStart); tf != nil && !seenFiles[tf] {
 			seenFiles[tf] = true
-			files = append(files, fileEntry{
+			entries = append(entries, fileEntry{
 				base: token.Pos(tf.Base()),
 				end:  token.Pos(tf.Base() + tf.Size()),
 				file: tf,
 			})
 		}
 	}
-	slices.SortFunc(files, func(a, b fileEntry) int { return cmp.Compare(a.base, b.base) })
+	slices.SortFunc(entries, func(a, b fileEntry) int { return cmp.Compare(a.base, b.base) })
 
 	return &Program{
 		SSA:            &buildssa.SSA{Pkg: ssapkg, SrcFuncs: funcs},
@@ -190,10 +200,21 @@ func runSSA(pass *analysis.Pass) (any, error) {
 		GeneratedFiles: generatedFiles(pass.Fset, pass.Files),
 		Linked:         linked(pass),
 		fset:           pass.Fset,
-		files:          files,
+		files:          entries,
 		singleUse:      singleUse,
 		noReturn:       nr,
-	}, nil
+	}
+}
+
+// SyntaxOf returns the syntax of fn, or nil. Use it in place of fn.Syntax, which can have more statements; see endAfter.
+func (p *Program) SyntaxOf(fn *ssa.Function) ast.Node {
+	syntax := fn.Syntax()
+	if p.noReturn != nil && p.noReturn.source != nil {
+		if original, ok := p.noReturn.source.originals[syntax]; ok {
+			return original
+		}
+	}
+	return syntax
 }
 
 // FileOf returns the *token.File for pos without locking the shared

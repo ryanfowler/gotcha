@@ -80,47 +80,22 @@ func loopBlocks(fn *ssa.Function) map[*ssa.BasicBlock]bool {
 
 // NeverReturns reports whether call ends the process, the goroutine, or the
 // function that contains it. This is known for a static callee from its code,
-// also if it is in another package, and for the methods of testing.TB.
+// also if it is in another package, and for the methods of testing.TB. For other calls, see findEndings. The SSA form has
+// no code after such a call.
 func (p *Program) NeverReturns(call *ssa.Call) bool {
-	if m := call.Call.Method; m != nil {
-		return FuncIs(m,
-			"(testing.TB).FailNow", "(testing.TB).Fatal", "(testing.TB).Fatalf",
-			"(testing.TB).Skip", "(testing.TB).SkipNow", "(testing.TB).Skipf")
+	if m := call.Call.Method; m != nil && endsTest(m) {
+		return true
+	}
+	if p.noReturn == nil {
+		return false
+	}
+	if p.noReturn.ending[call.Pos()] {
+		return true
 	}
 	callee := call.Call.StaticCallee()
-	if callee == nil || p.noReturn == nil {
+	if callee == nil {
 		return false
 	}
 	fn, _ := callee.Object().(*types.Func)
 	return p.noReturn.neverReturns(p.SSA.Pkg.Pkg, fn)
-}
-
-// AfterNoReturn reports whether instr never runs, because each path to it goes
-// through a call for which NeverReturns is true.
-//
-// The SSA form has no code after such a call if the callee is static. Thus the
-// result is mostly of use for calls through testing.TB.
-func (p *Program) AfterNoReturn(instr ssa.Instruction) bool {
-	for _, call := range p.noReturnCalls(instr.Parent()) {
-		if ssa.Instruction(call) != instr && Dominates(call, instr) {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *Program) noReturnCalls(fn *ssa.Function) []*ssa.Call {
-	if known, ok := p.exits.Load(fn); ok {
-		return known.([]*ssa.Call)
-	}
-	var calls []*ssa.Call
-	for _, b := range fn.Blocks {
-		for _, instr := range b.Instrs {
-			if call, ok := instr.(*ssa.Call); ok && p.NeverReturns(call) {
-				calls = append(calls, call)
-			}
-		}
-	}
-	known, _ := p.exits.LoadOrStore(fn, calls)
-	return known.([]*ssa.Call)
 }

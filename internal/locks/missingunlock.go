@@ -338,7 +338,7 @@ func (ds *deadlockState) checkMissingUnlocks() {
 			if lr.InTest && !ds.r.cfg.IncludeTests {
 				continue
 			}
-			if engine.Excluded(lr.Ret.Block()) || ds.r.prog.AfterNoReturn(lr.Ret) {
+			if engine.Excluded(lr.Ret.Block()) {
 				continue
 			}
 			for _, key := range candidateKeys {

@@ -309,7 +309,7 @@ func checkEmptyLoops(c *inspect.Checker, fn *ssa.Function) {
 			loops++
 		}
 	}
-	syntax := fn.Syntax()
+	syntax := c.Prog.SyntaxOf(fn)
 	if syntax == nil || loops == 0 {
 		return
 	}

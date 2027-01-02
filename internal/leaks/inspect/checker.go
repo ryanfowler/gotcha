@@ -236,7 +236,7 @@ func (c *Checker) Mentions(n ast.Node, v types.Object) bool {
 // entering nested function literals (which are visited as their own functions).
 func (c *Checker) EachNode(visit func(fn *ssa.Function, n ast.Node) bool) {
 	for _, fn := range c.Prog.Funcs {
-		syntax := fn.Syntax()
+		syntax := c.Prog.SyntaxOf(fn)
 		if c.Skip(fn.Pos()) || syntax == nil {
 			continue
 		}

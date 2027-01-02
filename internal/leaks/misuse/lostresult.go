@@ -135,7 +135,7 @@ func fromOutside(list ssa.Value) bool {
 // isBlank reports whether the source assigns the result of call to _, or the variable that gets the result. The
 // author then knows that no code reads it.
 func isBlank(c *inspect.Checker, call *ssa.Call) bool {
-	syntax := call.Parent().Syntax()
+	syntax := c.Prog.SyntaxOf(call.Parent())
 	if syntax == nil {
 		return false
 	}

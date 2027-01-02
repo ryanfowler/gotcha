@@ -43,7 +43,7 @@ func (ds *deadlockState) checkSyncOnceDeadlocks() {
 			if !ok {
 				continue
 			}
-			if engine.Excluded(cs.Instr.Block()) || ds.r.prog.AfterNoReturn(cs.Instr) {
+			if engine.Excluded(cs.Instr.Block()) {
 				continue
 			}
 			sites = append(sites, onceDoSite{fi: fi, instr: cs.Instr, recv: recv, cb: cb})

@@ -3465,7 +3465,23 @@ always show that such a call ends the program. Now its known functions decide. W
 or testing uses for this, such as `Fatalf` or `ExitFunc`. A name such as `FatalOnError` is not one of them, because it needs a condition. The fact about a
 function tells this to its callers, so a helper that ends with such a call is also known.
 
-Known gap: a method value, as in `die := logger.Fatal; die("no user")`, still gives the finding.
+## A call through an interface that ends the run
+
+The correction above was only for `nil-result-use`. The other rules knew `log.Fatal` and `t.Fatal`, but not `s.log.Fatal`, `tb.Fatal`, or
+`die := log.Fatal; die("x")`. They had wrong findings after such calls, and each rule asked a different question.
+
+Now one place has the answer: the SSA form has no code after such a call, as it has none after `log.Fatal`. `internal/engine/endings.go` finds the calls.
+The SSA builder cannot do this for a call without a static callee. Thus gotcha gives it a copy of the syntax that has a panic after the call. No rule has to
+ask if a call ends the run, and a new rule cannot forget it. A change in each rule was the other design. It needs code in about ten searches.
+
+The name of a method usually decides. If the package has a method with the same name that returns, or a function value, gotcha first builds the SSA form to
+find the functions that the call can run. This second SSA form is necessary in few packages. gotcha does not build it for the standard library.
+
+A method `Exit` needs the parameters of `os.Exit`, or those of a logger. The review found `state.Exit()` of a state machine, after which the function
+continues. A logger that does nothing and comes from another package still counts as the end of the run.
+
+`missing-signal` and `goroutine-leak` have no finding after `t.Fatal`, although the other goroutines continue: the test failed, and its program ends soon.
+`testing.TB` now has the same answer. In consul, this removes three findings after `require.FailNow`.
 
 ## Values that a run does not have
 

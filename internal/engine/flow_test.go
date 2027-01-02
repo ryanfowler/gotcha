@@ -91,12 +91,12 @@ func TestInLoop(t *testing.T) {
 	}
 }
 
-func TestAfterNoReturn(t *testing.T) {
+func TestNeverReturns(t *testing.T) {
 	p := buildProgram(t, flowSrc)
 	calls := marks(p)
-	for id, want := range map[int64]bool{0: false, 10: false, 11: true, 12: false} {
-		if got := p.AfterNoReturn(calls[id]); got != want {
-			t.Errorf("AfterNoReturn(mark(%d)) = %v, want %v", id, got, want)
+	for id, want := range map[int64]bool{0: true, 10: true, 11: false, 12: true} {
+		if got := calls[id] != nil; got != want {
+			t.Errorf("the SSA form has mark(%d): %v, want %v", id, got, want)
 		}
 	}
 	call, ok := findInstr(srcFunc(t, p.SSA, "callsStop"), func(*ssa.Call) bool { return true })
