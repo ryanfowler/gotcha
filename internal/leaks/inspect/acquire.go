@@ -613,6 +613,19 @@ func (a Acquisition) SearchLeak(startBlock *ssa.BasicBlock, startAt int, startPr
 		}
 		return own, outcome.Continues
 	}
+	// Usually the first block releases the resource. The preparation of a walk is then not necessary. After a step from startPred, only the
+	// state of a command can be different from the one at the call.
+	if startPred == nil || a.command == nil {
+		own, verdict := ownership{command: a.commandAtCall}, outcome.Continues
+		for _, instr := range startBlock.Instrs[startAt:] {
+			if own, verdict = visit(instr, own); verdict != outcome.Continues {
+				break
+			}
+		}
+		if verdict == outcome.Prevented && !unknownUse.IsValid() {
+			return nil, "", token.NoPos
+		}
+	}
 	step := func(from, to *ssa.BasicBlock, own ownership) (next ownership, possible bool) {
 		if UnreachableBlock(to) || !own.again && blocked(from, to) || slices.Contains(a.Endless, Edge{from, to}) || asksIfTest(from, to) {
 			return own, false
