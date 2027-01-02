@@ -27,6 +27,7 @@ type meter struct {
 	paths      sync.Map                     // pathsKey to keptPaths
 	instrOrder sync.Map                     // *ssa.BasicBlock to map[ssa.Instruction]int
 	fieldsIDs  sync.Map                     // *types.Struct to string
+	conds      sync.Map                     // *ssa.Function to []blockCond
 }
 
 var (
