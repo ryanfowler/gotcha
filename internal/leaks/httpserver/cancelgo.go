@@ -40,6 +40,9 @@ func CheckCanceledGoroutines(c *inspect.Checker) {
 			}
 		}
 		for _, start := range starts {
+			if len(made) == 0 || len(defers) == 0 || endsAfter(start) == nil || !returnsAtOnce(start) {
+				continue
+			}
 			for _, m := range made {
 				if i := slices.IndexFunc(defers, func(d *ssa.Defer) bool {
 					return inspect.Cancels(d, m) && (engine.Dominates(d, start) || engine.MayPrecede(start, d, nil))
@@ -52,12 +55,9 @@ func CheckCanceledGoroutines(c *inspect.Checker) {
 }
 
 // checkCanceledGoroutine reports the goroutine of start if it needs the context that the
-// call made gives, and cancel ends the context when fn returns.
+// call made gives. fn returns at once after start, and cancel then ends the context.
 func checkCanceledGoroutine(c *inspect.Checker, fn *ssa.Function, start *ssa.Go, made *ssa.Call, cancel *ssa.Defer) {
 	callee := start.Call.StaticCallee()
-	if endsAfter(start) == nil || !returnsAtOnce(start) {
-		return
-	}
 	u := requestUses{parts: make(map[ssa.Value]inspect.RequestPart), seen: make(map[*ssa.Function]bool)}
 	for _, ref := range *made.Referrers() {
 		if ctx, ok := ref.(*ssa.Extract); ok && ctx.Index == 0 {
