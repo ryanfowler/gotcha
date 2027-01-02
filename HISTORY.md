@@ -4404,3 +4404,13 @@ different object, path, or package.
   identical.
 - Two parts stay slow, but only in unusual code. 400 locks, one in the other, need 4 GB of memory. 400 goroutines that leak in a function with 400
   return statements need 35 s.
+
+## A test for the growth of the work
+
+- `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of
+  `go build -cover`. The counts change by about 2 % between two runs, and the normal binary has no counters.
+- Some searches still need quadratic or cubic work. Thus each program has its usual growth and its usual work, and the test fails if a result is much
+  larger.
+- The old code of #727 and of each commit of #729 makes the test fail. The package `slices` needs counters too: without them, the test did not find
+  the old comparison of two instructions, which calls `slices.Index`. The test does not see loops in other packages, for example `go/ssa`, and it does
+  not see memory.
