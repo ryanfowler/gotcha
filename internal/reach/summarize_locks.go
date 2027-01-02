@@ -60,9 +60,10 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 	symbol := engine.Frame(fn).RelString(s.pkg.Pkg)
 	type acqKey struct {
 		lock string
+		at   claim.Object // s.a.mu and s.b.mu are different locks with one ID
 		excl bool
 	}
-	seenAcq := make(map[acqKey]int) // (lock, excl) -> index in s.LockAcqs
+	seenAcq := make(map[acqKey]int) // the index in s.LockAcqs
 	for _, acq := range fi.Acquires {
 		if acq.InInit || acq.Private {
 			continue
@@ -94,8 +95,9 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 			acqGates = append(acqGates, lockGate{ID: gID, Excl: excl})
 		}
 		slices.SortFunc(acqGates, func(a, b lockGate) int { return strings.Compare(a.ID, b.ID) })
-		if idx, exists := seenAcq[acqKey{toID, toExcl}]; !exists {
-			seenAcq[acqKey{toID, toExcl}] = len(s.LockAcqs)
+		key := acqKey{toID, taken, toExcl}
+		if idx, exists := seenAcq[key]; !exists {
+			seenAcq[key] = len(s.LockAcqs)
 			s.LockAcqs = append(s.LockAcqs, lockAcq{
 				Lock:   toID,
 				Name:   toName,
@@ -111,7 +113,7 @@ func (s *summarizer) lockOrders(fi *lockset.FuncInfo) {
 				Tests:  tests,
 			})
 		} else {
-			// Intersect gates across all acquisition sites of (lock, excl) so
+			// Intersect gates across all acquisition sites of one key so
 			// a gated site cannot mask an ungated acquisition of the same lock.
 			known := &s.LockAcqs[idx]
 			gates := intersectGates(known.Gates, acqGates)

@@ -281,3 +281,80 @@ func main() {
 		})
 	}
 }
+
+// TestTwoLocksOfOneType tests that a lock order names the lock of the correct object if a function takes the same field of two objects.
+func TestTwoLocksOfOneType(t *testing.T) {
+	t.Parallel()
+	const shared = `package shared
+
+import "sync"
+
+type Part struct{ Mu sync.Mutex }
+
+type State struct {
+	A, B *Part
+	Top  sync.Mutex
+}
+`
+	const touch = `package touch
+
+import "example.com/app/shared"
+
+func Touch(s *shared.State) {
+	BODY
+}
+`
+	const main = `package main
+
+import (
+	"net/http"
+
+	"example.com/app/shared"
+	"example.com/app/touch"
+)
+
+type server struct{ s *shared.State }
+
+func (v *server) down(http.ResponseWriter, *http.Request) {
+	v.s.Top.Lock()
+	defer v.s.Top.Unlock()
+	touch.Touch(v.s)
+}
+
+func (v *server) up(http.ResponseWriter, *http.Request) {
+	v.s.B.Mu.Lock()
+	defer v.s.B.Mu.Unlock()
+	v.s.Top.Lock()
+	v.s.Top.Unlock()
+}
+
+func main() {
+	v := &server{&shared.State{A: &shared.Part{}, B: &shared.Part{}}}
+	http.HandleFunc("/down", v.down)
+	http.HandleFunc("/up", v.up)
+	http.ListenAndServe(":8080", nil)
+}
+`
+	const takeA, takeB = "s.A.Mu.Lock(); s.A.Mu.Unlock()\n", "s.B.Mu.Lock(); s.B.Mu.Unlock()\n"
+	for name, tc := range map[string]struct {
+		body string
+		line int // the line in the body with the lock
+	}{
+		"first":  {takeB + takeA, 0},
+		"second": {takeA + takeB, 1},
+		"again":  {takeA + takeB + takeA + takeB, 1},
+		"only":   {takeB, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := clitest.WriteModule(t, map[string]string{
+				"go.mod": "module example.com/app\n\ngo 1.24\n", "main.go": main, "shared/shared.go": shared,
+				"touch/touch.go": strings.Replace(touch, "BODY", tc.body, 1),
+			})
+			found := clitest.JSONReportIn(t, dir, "--enable="+report.RuleLockOrder, "./...").Findings
+			if len(found) != 1 || found[0].Line != 6+tc.line {
+				t.Errorf("got %+v, want one finding at line %d", found, 6+tc.line)
+			}
+		})
+	}
+}

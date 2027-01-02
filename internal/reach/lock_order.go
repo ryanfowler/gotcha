@@ -301,10 +301,11 @@ func mergeGates(base, extra []lockGate, skipA, skipB string) []lockGate {
 }
 
 // crossPackageInversion returns a finding for two orders of the same two locks that can block
-// each other, if there are such orders. It prefers two orders that the program proves.
+// each other, if there are such orders. It prefers two orders that the program proves, and then two orders of the same objects in two
+// runs: a function can also take the lock of another object of the type.
 func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite []packageLockEdge) (claim.Finding, bool) {
-	var first claim.Finding
-	found := false
+	var best claim.Finding
+	found, same := false, false // same is true if best has the same objects in two runs
 	for _, a := range orders {
 		for _, b := range opposite {
 			if a.pkg == b.pkg && !a.crossPkg && !b.crossPkg {
@@ -365,19 +366,22 @@ func (p *Program) crossPackageInversion(info report.RuleInfo, orders, opposite [
 					about = claim.OppositeOrders(use, change)
 				}
 			}
+			meets := false
 			if a.assumed || b.assumed {
 				f.Assume(claim.KnownCode.String())
 			} else if about != nil {
-				if o := p.meet(about); o.evidence == claim.Proof && len(o.open) == 0 {
+				o := p.meet(about)
+				if o.evidence == claim.Proof && len(o.open) == 0 {
 					return claim.Of(f, about), true
 				}
+				meets = o.evidence != claim.None || len(o.open) > 0
 			}
-			if !found {
-				first, found = claim.Of(f, about), true
+			if !found || meets && !same {
+				best, found, same = claim.Of(f, about), true, meets
 			}
 		}
 	}
-	return first, found
+	return best, found
 }
 
 // order returns the order of the edge e in the frame of a function in which one object leads

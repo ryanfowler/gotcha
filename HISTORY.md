@@ -4197,3 +4197,6 @@ different object, path, or package.
   does not count, because it is often `s.Close()` after an error.
 - `http.ServeTLS(l, nil, cert, key)` has its handler in the second argument. gotcha looked at the last one, and gave a proven race the assumption
   that a server uses `http.DefaultServeMux`.
+- `lock-order-inversion`: a function that locks `s.A.Mu` and then `s.B.Mu` recorded only the first place, because both have the same type and field.
+  The path of the object is now a part of the key. If no order is proven, the finding shows two orders that can have the same objects.
+  There is still at most one finding for two locks.
