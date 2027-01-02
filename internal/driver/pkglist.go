@@ -219,6 +219,8 @@ type watchedDir struct {
 	Fixed bool
 	// IsTree is true if the go command also looked in the directories below.
 	IsTree bool
+	// IsLink is true if the directory is a symbolic link. A pattern such as "./..." does not follow it.
+	IsLink bool
 	// Package is the name of the package in the directory, or "" if there is none, or if it has errors.
 	Package string
 	Files   map[string]watchedFile // all the files that the go command uses; see isBuildFile
@@ -424,6 +426,11 @@ func readNames(dir string) (files, dirs []string, err error) {
 	return files, dirs, err
 }
 
+func isLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&fs.ModeSymlink != 0
+}
+
 // watch adds the directories to the list, and for a tree also those below. It does not go into a different module, if this is
 // not one of roots. It returns false if something changed after the time start, or if the system does not give good stamps.
 func (l *packageList) watch(dirs map[string]bool, roots map[string]bool, tests bool, start time.Time) bool {
@@ -441,7 +448,7 @@ func (l *packageList) watch(dirs map[string]bool, roots map[string]bool, tests b
 			if err != nil || statErr != nil {
 				return
 			}
-			d := &watchedDir{Stamp: stampOf(info), IsTree: dirs[paths[i]], Files: make(map[string]watchedFile, len(files))}
+			d := &watchedDir{Stamp: stampOf(info), IsTree: dirs[paths[i]], IsLink: isLink(paths[i]), Files: make(map[string]watchedFile, len(files))}
 			for _, name := range files {
 				f, err := readWatched(filepath.Join(paths[i], name), tests)
 				if err != nil || f.Missing || !f.Stamp.isGood(start) {
@@ -825,6 +832,8 @@ func (l *packageList) refresh(tests bool, start time.Time) (same, refreshed bool
 				if d.Fixed || !d.IsTree || len(d.Files) > 0 {
 					changed.Store(true)
 				}
+			case !d.Fixed && isLink(at.dir) != d.IsLink:
+				changed.Store(true)
 			case stampOf(info) == d.Stamp:
 			case d.Fixed:
 				changed.Store(true)

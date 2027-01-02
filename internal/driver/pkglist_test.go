@@ -309,6 +309,30 @@ func TestListFromCache(t *testing.T) {
 	}
 }
 
+// A pattern does not follow a symbolic link, also if the files behind the link are the same.
+func TestListOfLinkedPackage(t *testing.T) {
+	prepareLists(t)
+	for _, tests := range []bool{false, true} {
+		lt, err := newListTest(t.TempDir(), tests, "./...")
+		if err = errors.Join(err, lt.fill()); err != nil {
+			t.Fatal(err)
+		}
+		toLink := func(dir string) error { return errors.Join(rename("b", "../moved")(dir), link("../moved", "b")(dir)) }
+		toDir := func(dir string) error { return errors.Join(remove("b")(dir), rename("../moved", "b")(dir)) }
+		for i, change := range []listChange{toLink, toDir} {
+			if err := change(lt.query.dir); err != nil {
+				t.Fatal(err)
+			}
+			if used, _, err := lt.check(); err != nil || used {
+				t.Errorf("tests = %v, change %d: used = %v, err = %v", tests, i, used, err)
+			}
+			if !lt.isStored() {
+				t.Errorf("tests = %v, change %d: the next run did not use the list of the cache", tests, i)
+			}
+		}
+	}
+}
+
 // The settings of the go command are a part of the key.
 func TestListOfSettings(t *testing.T) {
 	prepareLists(t)
