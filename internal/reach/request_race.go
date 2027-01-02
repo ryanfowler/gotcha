@@ -16,6 +16,7 @@ import (
 // Races returns the data that requests change without a lock. All the data that
 // one function changes is one finding. The rules are the rules to report.
 func (p *Program) Races(rules map[string]bool) []report.Finding {
+	p.prepare()
 	var out []report.Finding
 	var names []string
 	var extra [][]report.EvidenceStep

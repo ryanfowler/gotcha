@@ -4502,6 +4502,11 @@ different object, path, or package.
   `settle` so `decide` would not re-analyze large packages. Even when bounded to at most 6 roots >= 256 KB, keeping the 3 qualifying roots on
   `moby ./daemon/...` raised peak RSS by +40.3 % (1204 MB to 1689 MB) for -2.28 % instructions, and on `consul ./agent/...` raised peak RSS by
   +7.1 % (2863 MB to 3066 MB) for -3.44 % instructions, because `outcome.Results.pass` retains `facts.imported` and `ssa.Program` stubs across phases.
+- Rejected (`faster-arrival-keys`): replacing `fmt.Sprintf("%q", ...)` in `findArrivals` and `waysTo` with direct length-prefixed encoders cut
+  warm `tailscale ./...` instructions by -4.5 %, but median warm wall time improved only from 2.66 s to 2.59 s (-2.6 %) for +53 lines.
+- Rejected (`faster-findshared`): caching `p.shared[s.fn][s.binding]` and `p.turns[fnName]` in `findShared` and scanning `known` when `len(known)`
+  was smaller than the loop combinations in `knows` gave -3.5 % instructions but only -0.9 % warm wall time (2.71 s to 2.68 s) on `tailscale ./...`
+  for +41 lines.
 
 ## A test for the growth of the work
 
