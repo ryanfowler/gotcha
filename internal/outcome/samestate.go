@@ -147,13 +147,13 @@ func operatorOf(v ssa.Value) (name string, operands []ssa.Value) {
 		return "." + strconv.Itoa(x.Field), []ssa.Value{x.X}
 	case *ssa.Extract:
 		return "#" + strconv.Itoa(x.Index), []ssa.Value{x.Tuple}
-	case *ssa.ChangeType:
-		return x.Type().String(), []ssa.Value{x.X}
+	case *ssa.ChangeType: // the underlying type decides the result, and two local types can have the same name
+		return x.Type().Underlying().String(), []ssa.Value{x.X}
 	case *ssa.Convert:
 		_, fromBasic := x.X.Type().Underlying().(*types.Basic) // the elements of a list can change
 		_, toBasic := x.Type().Underlying().(*types.Basic)
 		if fromBasic && toBasic {
-			return x.Type().String(), []ssa.Value{x.X}
+			return x.Type().Underlying().String(), []ssa.Value{x.X}
 		}
 	case *ssa.Call:
 		if builtin, ok := x.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "len" {
