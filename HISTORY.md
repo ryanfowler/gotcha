@@ -4468,6 +4468,11 @@ different object, path, or package.
   dependency position in `pkgResult`. First-edit line moves save 69.4 % of instructions on `pebble` (`internal/base/internal.go`, 6.55 s to 1.77 s),
   54.2 % on `syncthing` (`lib/protocol/protocol.go`, 2.34 s to 1.24 s), and 32.3 % on `kubernetes ./...` (`pkg/apis/core/types.go`, 40.05 s to 27.62 s),
   with cold-run overhead of -0.2 % on `bbolt`, +1.0 % on `syncthing`, and +1.5 % on `kubernetes ./...`.
+- Skipping `gcexportdata.Write` in `storeTypes` on content-key hits (recording only `hashPkgTypesNoPos` and the already-loaded `.facts` bytes in
+  memory, since importers in the same run use `n.tpkg` directly and later runs either hit `rootCacheKey` or rebuild types via `typesOnly`) removes
+  another 29.0 % to 44.9 % of instructions on `kubernetes ./...` after an edit to `pkg/apis/core/types.go` (`edit1`: 286.7 B to 203.5 B, 34.5 s to
+  23.2 s; `edit2`: 313.9 B to 173.0 B, 29.0 s to 15.4 s; subsequent edit to `pkg/scheduler/scheduler.go`: 259.7 B to 251.6 B, 25.8 s to 19.4 s),
+  5.6 % on `pebble`, and 4.7 % to 5.6 % on `syncthing`.
 - Rejected earlier form with positions in the key (`typesPosHash` for direct dependencies): it gave no gain for edits that move lines on `pebble`
   (+0.2 %), and could miss a line move in an indirect dependency `Y` whose type appeared in a direct dependency `X`. Calling `gcexportdata.Write` a
   second time without a `FileSet` was also rejected because it added 22.6 % cold overhead on `kubernetes ./...` (re-exporting transitive API types in
