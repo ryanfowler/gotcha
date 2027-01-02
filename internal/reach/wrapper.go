@@ -38,7 +38,8 @@ func newWrappers(res *lockset.Result) wrappers {
 // a handler that such a function makes of v. Within names the functions of the package that get v or call it, and the methods of interfaces
 // that get it: gates tells whether they possibly hold a lock.
 func (s *summarizer) follow(e *entry, v ssa.Value, instr ssa.Instruction) {
-	f := &follower{wrappers: s.wrappers, seen: make(map[place]bool), contents: make(map[*ssa.FieldAddr]*contents)}
+	_, isFunc := v.Type().Underlying().(*types.Signature)
+	f := &follower{wrappers: s.wrappers, isObject: !isFunc, seen: make(map[place]bool), contents: make(map[*ssa.FieldAddr]*contents)}
 	e.Locked = f.use(place{v: v}, instr) && len(f.calls) > 0
 	e.Through, e.Within = f.through, f.within
 	if s.leaf(v) {
@@ -260,7 +261,11 @@ func (s *summarizer) leaf(v ssa.Value) bool {
 		if sel == nil || types.IsInterface(v.Type()) {
 			return false
 		}
-		v = s.pkg.Prog.MethodValue(sel)
+		method := s.pkg.Prog.FuncValue(sel.Obj().(*types.Func).Origin()) // a generic type has no method value
+		if method == nil {
+			return false
+		}
+		v = method
 	}
 }
 
@@ -324,6 +329,7 @@ func isHandler(t types.Type) bool {
 // follower follows one function value to its calls.
 type follower struct {
 	wrappers
+	isObject bool // the handler is an object with the method ServeHTTP, and no function
 	seen     map[place]bool
 	contents map[*ssa.FieldAddr]*contents
 	calls    []ssa.CallInstruction // the calls of the handler
@@ -466,15 +472,29 @@ func (f *follower) stored(p place, addr ssa.Value) bool {
 	}
 }
 
+// runs reports whether the call c of a value at p runs the handler for a request. The value of a call through an interface can be the
+// handler, or an object that holds it, as middleware does. Each method that gets the request can do the work of the handler. A method
+// without a request, such as Run, can start a server and then return.
+func (f *follower) runs(p place, c *ssa.CallCommon) bool {
+	if c.Value != p.v || !c.IsInvoke() {
+		return c.Value == p.v
+	}
+	return isRequest(c.Signature())
+}
+
 func (f *follower) call(p place, x ssa.CallInstruction) bool {
 	common := x.Common()
-	if common.Value == p.v {
+	runs := f.runs(p, common)
+	// Another method of the handler object gets no handler from here: if it gives the object to a server, its own code shows this.
+	if runs || common.Value == p.v && p.field == nil && f.isObject {
 		fi := f.wrappers[x.Parent()]
 		if fi == nil {
 			return false
 		}
 		i := slices.IndexFunc(fi.Calls, func(site *lockset.CallSite) bool { return site.Instr == x })
-		f.calls = append(f.calls, x)
+		if runs {
+			f.calls = append(f.calls, x)
+		}
 		if i >= 0 && !fi.Calls[i].Async && fi.Calls[i].Held.MustHold() {
 			return true
 		}

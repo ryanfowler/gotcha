@@ -175,7 +175,11 @@ func (p *Program) uncalled(fn string) bool {
 		// If gotcha examines the standard library, the code does not show who names its functions; see use.
 		p.public = p.named(slices.DeleteFunc(sorted(p.refs), func(name string) bool {
 			name, ok := strings.CutPrefix(name, outside)
-			return !ok || !p.importable(name) && !engine.IsStdlibPkg(packageOfFunc(name))
+			pkg := name // the name of a package, or of a function
+			if !p.pkgs[name] {
+				pkg = packageOfFunc(name)
+			}
+			return !ok || !p.importable(name) && !engine.IsStdlibPkg(pkg)
 		}))
 	}
 	return !p.public[fn] && !p.executes(fn)

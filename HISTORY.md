@@ -4262,3 +4262,29 @@ each analysis, or a real bug with a finding that was too low or missing.
   field. The search for values now calculates with the exact numbers of the type. The sets of numbers that a walk uses stay as they are, because they
   exclude no number that is possible.
 - Accepted limit: a walk does not keep a comparison of a parameter with a number above the largest `int64`. Two such conditions have a `likely` finding.
+
+## Request races that an unrelated fact hid
+
+Six small programs showed races that gotcha did not report, or reported with a wrong level or line. In each of them, gotcha used a fact about a
+different object, path, or package.
+
+- A lock around `r.Run()`, where the interface `r` holds a handler and `Run` starts a server, counted as a lock around the handler. Now only a method
+  that gets a request calls the handler. The name of the method is not important, and the
+  object can be the handler or hold it, as in middleware.
+- For a package path such as `gopkg.in/yaml.v3`, gotcha cut the path at the first dot of the last part. So it did not see that a file for a different
+  build uses the package, and hid its proven findings. The name of a function or a type has no dot, so the last dot is the correct one.
+- A function that closes a channel of its object can run only one time for this object. But a function without a return had no end that the close must
+  come before, so a close in a branch before `os.Exit` was sufficient. For such a function, a close now counts only if no run can get without it to
+  an exit or to a loop that possibly never ends. A loop that counts or reads a map ends. Accepted limit: a close in each of two branches does not count.
+- `lazy-init-race`: a store in one branch counted as a store before each use, if the only use was a call such as `s.start()`. Now each way to a call
+  after the construction needs a store. Two branches that both have a store are sufficient. Accepted limit: a call on a way that never has a store
+  does not count, because it is often `s.Close()` after an error. Accepted limit: a call also does not count if a store can follow it, for example
+  in a branch after `s.start()`, or in the next round of a loop. Rejected: to count the call if the later store does not always run. A constructor
+  that can fail before its last store, as in `if err := s.read(); err != nil { return nil }; s.cache = make(...)`, then gets a wrong finding.
+- `http.ServeTLS(l, nil, cert, key)` has its handler in the second argument. gotcha looked at the last one, and gave a proven race the assumption
+  that a server uses `http.DefaultServeMux`.
+- `lock-order-inversion`: a function that locks `s.A.Mu` and then `s.B.Mu` recorded only the first place, because both have the same type and field.
+  The path of the object is now a part of the key. If no order is proven, the finding shows two orders that can have the same objects.
+  There is still at most one finding for two locks.
+- A handler with a type parameter, such as `*server[T]`, stopped gotcha with a nil pointer, because SSA has no method value for it. gotcha now
+  examines the declared method.

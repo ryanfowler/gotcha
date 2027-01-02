@@ -52,6 +52,13 @@ func TestPackageOfFunc(t *testing.T) {
 		"(*net/http.Server).Serve":             "net/http",
 		"(example.com/a.b/c.T).M$1":            "example.com/a.b/c",
 		"example.com/c.F[example.com/other.T]": "example.com/c",
+		"gopkg.in/yaml.v3.Marshal":             "gopkg.in/yaml.v3",
+		"gopkg.in/yaml.v3.Marshal$1":           "gopkg.in/yaml.v3",
+		"gopkg.in/yaml.v3.init#1":              "gopkg.in/yaml.v3",
+		"(*gopkg.in/yaml.v3.Node).Decode$1$2":  "gopkg.in/yaml.v3",
+		"(a/pkg.v2.Map[K, V]).Get":             "a/pkg.v2",
+		"(*a/pkg.v2.Map[func(K) V]).Get":       "a/pkg.v2",
+		"a/pkg.v2.T":                           "a/pkg.v2",
 	} {
 		if got := packageOfFunc(fn); got != want {
 			t.Errorf("%s: got %s, want %s", fn, got, want)
