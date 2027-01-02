@@ -3181,6 +3181,14 @@ section is in gotcha.
   - vault (`GOGC=100`, 1.80 s in `gotchalocks`, out of about 174 s wall / 344 s CPU): `WithRun` 0.74 s (33 findings); all other 5 functions take
     0.28 s in total.
   Rejected: no single memoization or ordering change reaches the 3 % CPU or wall-time threshold on any of the three projects.
+- Caching 32-bit platform check results (`driver.checkPlatformPkgs`, branch `faster-warm-platform-checks`, about 240 lines of code): on a warm
+  run of `nats-server` (`GOMAXPROCS=4`), user instructions fell by 39.7 % (18.37B to 11.08B), user CPU by 47.4 % (4.62 s to 2.43 s), wall time
+  by 41.2 % (4.61 s to 2.71 s), and peak RSS by 25.5 % (411 MB to 307 MB) with one 68-byte entry; cold cache runs were unchanged (+0.14 %
+  instructions). Rejected: it helps only warm runs of projects that have an `atomic-align-32` finding (1 of 9 tested projects, saving about 2 s),
+  while adding new cache key inputs and a risk of stale results.
+- An index of all channel operations of a package for `isOnlyClosed` in `internal/leaks/resource` (branch `faster-package-scans`, about 100 more lines
+  than the search for one channel). On nats-server, `CheckSpins` took 1.48 % of the instructions. To ask `ignoresSignal` before the search needs three
+  lines and gives 0.29 %. The index gives 0.07 %. Rejected: the rest is not worth a second form of the search.
 - A loop that can move by 0, as in `for len(b) > 0 { n := int(b[1]); b = b[n:] }`. A trial version (about 230 lines) looked for a number from bytes, or
   from a function that can return 0, and for conditions that let the loop continue with 0. In 288 projects (271 loaded, 83 of them only in part),
   it has 10 hits, and no loop is really endless. In 3, the code examined the same byte before, but read it again. In 2, a different counter ends
