@@ -4188,3 +4188,5 @@ different object, path, or package.
 
 - A lock around `r.Run()`, where the interface `r` holds a handler and `Run` starts a server, counted as a lock around the handler. Now only a method
   that gets a request calls the handler. A method `ServeHTTP` of an object that holds the handler still counts, because middleware does this.
+- For a package path such as `gopkg.in/yaml.v3`, gotcha cut the path at the first dot of the last part. So it did not see that a file for a different
+  build uses the package, and hid its proven findings. The name of a function or a type has no dot, so the last dot is the correct one.

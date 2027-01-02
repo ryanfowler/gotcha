@@ -574,12 +574,13 @@ func (s *Summary) relevant(findings []claim.Finding) map[string]bool {
 	return relevant
 }
 
-// packageOfFunc returns the path of the package of the function with the name fn; see claim.FuncID.
+// packageOfFunc returns the path of the package of the function with the name fn; see claim.FuncID. The path can have dots, but the name of
+// a function or of a type has none. So fn must not be the path of a package.
 func packageOfFunc(fn string) string {
-	fn, _, _ = strings.Cut(strings.TrimLeft(fn, "(*"), "[") // without the type arguments
-	dir := strings.LastIndex(fn, "/") + 1
-	name, _, _ := strings.Cut(fn[dir:], ".")
-	return fn[:dir] + name
+	if method, ok := strings.CutPrefix(fn, "("); ok {
+		fn, _, _ = strings.Cut(strings.TrimPrefix(method, "*"), ")") // the type of the receiver
+	}
+	return packageOf(fn)
 }
 
 // free reports whether nothing in the function of the use can protect it.

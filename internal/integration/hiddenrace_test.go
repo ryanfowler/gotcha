@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -109,5 +110,61 @@ func main() {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestPackageWithDot tests that a file of a different build can call a function, whatever the path of the package is.
+func TestPackageWithDot(t *testing.T) {
+	t.Parallel()
+	const code = `package pkg
+
+import "net/http"
+
+type server struct{ count int }
+
+func (s *server) hit(w http.ResponseWriter, r *http.Request) { s.count++ }
+
+func Other() {}
+
+func (s *server) start() {
+	http.HandleFunc("/", s.hit)
+	http.ListenAndServe(":8080", nil)
+}
+`
+	const use, tagged = "package main\n\nimport \"PATH\"\n\n", "//go:build special\n\n"
+	for _, path := range []string{"internal/pkg", "internal/pkg.v2", "internal/a.b/pkg"} {
+		for name, tc := range map[string]struct {
+			start, call string // the function that starts the server, and its call in a file with a build tag
+			inside      string // a file with a build tag in the package itself
+			want        string
+		}{
+			"function":     {start: "func Start() { (&server{}).start() }", call: "pkg.Start()", want: report.ConfidenceProven},
+			"method":       {start: "type T struct{}\n\nfunc (*T) Start() { (&server{}).start() }", call: "new(pkg.T).Start()", want: report.ConfidenceProven},
+			"generic":      {start: "func Start[V any]() { (&server{}).start() }", call: "pkg.Start[int]()", want: report.ConfidenceProven},
+			"genericType":  {start: "type T[V any] struct{}\n\nfunc (T[V]) Start() { (&server{}).start() }", call: "pkg.T[int]{}.Start()", want: report.ConfidenceProven},
+			"literal":      {start: "func Start() { func() { (&server{}).start() }() }", call: "pkg.Start()", want: report.ConfidenceProven},
+			"sameDir":      {start: "func start() { (&server{}).start() }", inside: "func init() { start() }", want: report.ConfidenceProven},
+			"noCall":       {start: "func Start() { (&server{}).start() }", want: ""},
+			"noCallInside": {start: "func start() { (&server{}).start() }", inside: "func init() { println() }", want: ""},
+		} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				main := strings.Replace(use, "PATH", "example.com/app/"+path, 1)
+				files := map[string]string{
+					"go.mod":         "module example.com/app\n\ngo 1.24\n",
+					"main.go":        main + "func main() { pkg.Other() }\n",
+					path + "/pkg.go": code + "\n" + tc.start + "\n",
+				}
+				if tc.call != "" {
+					files["tagged.go"] = tagged + main + "func init() { " + tc.call + " }\n"
+				}
+				if tc.inside != "" {
+					files[path+"/tagged.go"] = tagged + "package pkg\n\n" + tc.inside + "\n"
+				}
+				if got := confidenceOf(t, report.RuleRequestRace, maps.Clone(files)); got != tc.want {
+					t.Errorf("got %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
