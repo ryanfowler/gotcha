@@ -47,7 +47,7 @@ func (c *checker) doubtOf(step *accessStep, around ...ssa.Instruction) *doubt {
 		return cmp.Or(inner, &doubt{})
 	case step.at.Block() == nil:
 		return inner
-	case c.needsClose(step.at), c.needsSet(step.at):
+	case c.needsClose(step.at), c.needsSet(step.at), c.excludes(around, step.at):
 		return neverRuns
 	}
 	var d *doubt
@@ -370,7 +370,7 @@ func runs(instr, store ssa.Instruction, depth int) bool {
 // doubtOfSteps returns the doubt that a run of the function does start and then other, or nil. If anyOrder is true, or if
 // other is a defer statement, other can also be the first step. other leads to an access of the memory at loc.
 func (c *checker) doubtOfSteps(start, other ssa.Instruction, anyOrder bool, loc engine.Location) *doubt {
-	if c.needsSet(other) {
+	if c.needsSet(other) || c.excludes(nil, other) {
 		return neverRuns
 	}
 	free := c.testsFirstUse(loc)

@@ -3935,8 +3935,8 @@ Known gaps:
 
 - A race is likely, and not silent, if a helper before the callback always fails, or if the code around the call already excludes the argument.
 - A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
-- In one package, the proof is still wrong for `for !check() {}` with a callback that always gives false, and for `a() == nil || b() == nil` with two
-  callbacks that always fail.
+- In a different package, the proof is still wrong for `for !check() {}` with a callback that always gives false, for a loop over a list that is nil
+  for this call, and for the default case of a `select` statement with a closed channel. The fact has only conditions that compare one value.
 
 ## Silent races behind a condition
 
@@ -3963,6 +3963,24 @@ Known gaps, all without a finding:
 - The caller does not know the result of the callback, or a different function passes the callback on.
 - `ctx` is in a field, comes from `context.WithValue`, or other code gets its cancel function before the goroutine starts.
 - A helper examines `ctx.Err()`, or the other access is in a second goroutine.
+
+## Code that an earlier step excludes
+
+`goroutine-race` proved a race in code that no run gets to, because of what the code did or gave before:
+
+- Two goroutines write only for `ctx.Err() == nil`, and both start after the call of `cancel`. The same is true for the default case of a `select`
+  statement with a canceled context or a closed channel.
+- `a() == nil || b() == nil` with two callbacks that always fail, and `for !check() {}` with a callback that always gives false.
+
+gotcha now removes each edge with such a condition. If no path to the access or to the start of its goroutine is left, there is no finding. The signal
+must come on each path to the start, and in the function that starts the goroutine, or in one that calls it.
+
+On nats-server, moby, consul and syncthing, no finding changed.
+
+Known gaps, which still give a wrong proof:
+
+- The channel is in a field, or a helper closes it.
+- `for !s.ready() {}` in the same function, if the method always gives false. This loop never ends, so the code after it is also not useful.
 
 ## The order around a callback of a different package
 
