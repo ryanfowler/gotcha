@@ -190,7 +190,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 			}
 			if recordBody {
 				a.bodyAt = a.at
-				a.calleeEnter = a.enter
+				a.calleeEnter = a.enter & goEnter
 				a.claimed = a.claimed.And(c.claims(a.at))
 			}
 			if !recordBody {
@@ -410,7 +410,7 @@ func (c *checker) importCallee(s *summary, call ssa.CallInstruction, held map[ss
 	}
 	c.markCertainSpawns(inner)
 	for _, g := range inner.spawns {
-		if g.uncertain {
+		if g.uncertain && !c.permits(target, call, g.at) {
 			continue
 		}
 		if len(s.spawns) >= c.spawnLimit() {

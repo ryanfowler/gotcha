@@ -113,7 +113,8 @@ type access struct {
 	// access at its end, or nil.
 	deferred *ssa.Defer
 	// bodyAt is the instruction in spawn.body that makes or calls the
-	// access, and calleeEnter is its enter mask inside bodyAt.
+	// access, and calleeEnter is its enter mask inside bodyAt. It also has
+	// the event that starts the goroutine, see context.AfterFunc.
 	bodyAt ssa.Instruction
 	calls  []token.Pos // the calls that lead to the access, outermost first
 	loc    engine.Location

@@ -3909,6 +3909,130 @@ func count() int {
 	return n
 }
 `},
+	// The result of a callback, or a context, permits the start of the goroutine.
+	{name: "permittedstart", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() int {
+	n := 0
+	startIf(func() bool { return true }, func() { n++ })
+	return n
+}
+
+func startIf(permits func() bool, fn func()) {
+	if permits() {
+		go fn()
+	}
+}
+`},
+	{name: "refusedstart", code: `
+func demo() { count(); time.Sleep(10 * time.Millisecond) }
+
+func count() int {
+	n := 0
+	startIf(func() bool { return false }, func() { n++ })
+	return n
+}
+
+func startIf(permits func() bool, fn func()) {
+	if permits() {
+		go fn()
+	}
+}
+`},
+	{name: "startbeforecancel", rule: report.RuleGoroutineRace, shows: "race", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startaftertwocancels", code: `
+func demo() { count(context.Background(), true); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context, on bool) int {
+	n := 0
+	ctx, cancel := context.WithCancel(ctx)
+	if on {
+		cancel()
+	} else {
+		cancel()
+	}
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startaftertimeout", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	ctx, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
+	{name: "startincase", code: `
+func demo() { count(make(chan int)); time.Sleep(10 * time.Millisecond) }
+
+func count(ch chan int) int {
+	n := 0
+	startIn(ch, func() bool { return true }, func() { n++ })
+	return n
+}
+
+func startIn(ch <-chan int, permits func() bool, fn func()) {
+	select {
+	case <-ch:
+		if permits() {
+			go fn()
+		}
+	default:
+	}
+}
+`},
+	{name: "startaftercancel", code: `
+func demo() { count(context.Background()); time.Sleep(10 * time.Millisecond) }
+
+func count(ctx context.Context) int {
+	n := 0
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	go startAfter(ctx, func() { n++ })
+	return n
+}
+
+func startAfter(ctx context.Context, fn func()) {
+	if ctx.Err() != nil {
+		return
+	}
+	go fn()
+}
+`},
 	// The deferred calls run in the reverse order of their statements.
 	{name: "signalbeforewrite", rule: report.RuleGoroutineRace, shows: "race", code: `
 func demo() { count() }
@@ -11550,6 +11674,37 @@ func checkPaths(t *testing.T, cases []pathCase) {
 				t.Errorf("no finding of %s with the right confidence: %+v", tc.rule, runs.findings[tc.name])
 			}
 		})
+	}
+}
+
+// TestIgnoredRace checks the line of a race that has a likely pair of accesses, and then a proven one. An ignore comment counts
+// only at the line of the finding.
+func TestIgnoredRace(t *testing.T) {
+	t.Parallel()
+	const ignore = " //gotcha:ignore goroutine-race checked"
+	dir := clitest.WriteModule(t, map[string]string{
+		"go.mod": "module example.com/demo\n\ngo 1.25\n",
+		"p.go": `package p
+
+func AtLikely() int {
+	x := 0
+	for i := 0; i < 2; i++ {
+		go func() { x = 1 }()
+	}
+	return x` + ignore + `
+}
+
+func AtProven() int {
+	x := 0
+	for i := 0; i < 2; i++ {
+		go func() { x = 1 }()` + ignore + `
+	}
+	return x
+}
+`})
+	findings := clitest.JSONReportIn(t, dir, "--enable=goroutine-race", "./...").Findings
+	if len(findings) != 1 || findings[0].Line != 6 || findings[0].Confidence != report.ConfidenceProven {
+		t.Errorf("got %+v, want only the proven race at line 6", findings)
 	}
 }
 

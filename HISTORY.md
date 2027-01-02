@@ -3661,7 +3661,8 @@ assignment. Five more searches had the same problem, and a small program shows i
 `IsNotEmpty` in `internal/engine` had it too, for a text that the code compares with a constant. All of them now remember their results. The
 other searches have a small limit, or remember their values.
 
-Known gap: `canSucceed` in `internal/outcome` still doubles for `err = errors.Join(err, err)`.
+`canSucceed` in `internal/outcome` still doubled for `err = errors.Join(err, err)`: 25 such lines needed 71 seconds. Its exact search did not use the
+memory of the first search, because its answer also depends on the way to the call. It now keeps its answers until the end of one question.
 
 ## A body that the code replaced
 
@@ -3933,6 +3934,32 @@ Known gaps:
 - A race is only likely if the function changes the parameter before the condition, or if the result of a method value decides.
 - In one package, the proof is still wrong for `for !check() {}` with a callback that always gives false, and for `a() == nil || b() == nil` with two
   callbacks that always fail.
+
+## Silent races behind a condition
+
+Two forms of a race had no finding, although the same form with a different condition had a proven one:
+
+- `run(func() bool { return true }, func() { x = 1 })`, if `run` starts the second callback only if the first one returns true. A start under a condition
+  did not count for a caller, except for a comparison with nil. It now counts if the arguments of the call fulfil all conditions. Constants count too.
+- `go after(ctx, fn)`, if `after` returns for `ctx.Err() != nil` and then starts `fn`. `ctx.Err()` counted as a wait for the end of the context. But if
+  the result is nil, the goroutine did not see the end. Thus a later cancel does not order the accesses.
+
+No finding changed in moby, consul, syncthing, bbolt, caddy, and pebble.
+
+The goroutine must be able to start before the end of the context: some run gets to the start without a call of `cancel` and without a wait for the end,
+and a time limit is not zero or negative. A deadline counts only with a positive constant after `time.Now()`. A start behind a wait for a channel has no
+finding: possibly no code gives the signal. A `select` statement with a default case does not wait, if the caller did not use its own channel before.
+
+A variable gets one finding. Before, the first pair of accesses gave it, also if only a later pair has a proof. Now a finding with an assumption waits
+until the search ends, and a proven one comes first. The search for a proof examines at most 1000 more pairs of a function, because a function can have
+millions of them. Without a proof, the first finding counts. The line of a finding can thus change. An ignore comment stays at its line: at the line of
+the likely finding, it does not hide the proven one, and at the line of the proven one, it hides the only finding of the variable.
+
+Known gaps, all without a finding:
+
+- The caller does not know the result of the callback, or a different function passes the callback on.
+- `ctx` is in a field, comes from `context.WithValue`, or other code gets its cancel function before the goroutine starts.
+- A helper examines `ctx.Err()`, or the other access is in a second goroutine.
 
 ## The order around a callback of a different package
 

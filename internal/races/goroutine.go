@@ -90,6 +90,33 @@ func (c *checker) checkGoroutines(s *summary) {
 	memoryRule := report.RuleGoroutineRace
 	var assumes []string // see starterRacesByName
 	const unrelated = report.RuleUnrelatedWait
+	// likely has the first finding with an assumption for each memory, and waiting has their memory. They wait for the end of the search,
+	// because a later pair of accesses can prove a race on the same memory. A function can have millions of pairs, so the search for a proof
+	// examines only maxRepeats of them.
+	const maxRepeats = 1000
+	type finding struct {
+		x, y access
+		emit func()
+	}
+	var likely []finding
+	waiting, repeats := make(foundAccesses), 0
+	emitLikely := func() {
+		for _, f := range likely {
+			if !done.has(f.x, f.y) {
+				f.emit()
+			}
+		}
+		likely, waiting = nil, make(foundAccesses)
+	}
+	// isSettled reports whether the finding for the memory of x and y is known.
+	isSettled := func(x, y access) bool {
+		if !done.has(x, y) && waiting.has(x, y) {
+			if repeats++; repeats == maxRepeats {
+				emitLikely()
+			}
+		}
+		return done.has(x, y)
+	}
 	found := func(g, h *spawn, x, y access, trigger, msg string, evidence []report.Evidence) {
 		var steps *doubt // about a run that does the two steps in s.fn
 		if start != nil {
@@ -101,32 +128,70 @@ func (c *checker) checkGoroutines(s *summary) {
 		// Another function can call the same code and see the same race.
 		xp, yp := x.reportPos(), y.reportPos()
 		pair := [2]token.Pos{min(xp, yp), max(xp, yp)}
-		if i, ok := c.startersAt[yp]; ok {
+		isRepeat := waiting.has(x, y)
+		if i, ok := c.startersAt[yp]; ok && !isRepeat && !slices.Contains(c.findings[i].Starters, claim.FuncID(s.fn)) {
 			c.findings[i].Starters = append(c.findings[i].Starters, claim.FuncID(s.fn))
 		}
-		var doubts []*doubt
-		if !c.pairs[pair] {
-			startsG, startsH := g.steps(y.loc), h.steps(y.loc)
-			doubts = []*doubt{c.doubtOf(startsG), c.doubtOf(startsH), steps, c.doubtOf(x.steps, wayOf(startsG)...), c.doubtOf(y.steps, wayOf(startsH)...)}
-			if slices.Contains(doubts, neverRuns) {
-				return
-			}
-			own := &accessStep{at: y.step(), loc: y.loc} // the function itself makes the access y
-			startY := own
-			if h != nil {
-				own, startY = nil, h.steps(y.loc)
-			}
-			pointer, same := c.doubtOfPointer(append(wayOf(g.steps(y.loc)), wayOf(x.steps)...), append(wayOf(startY), wayOf(y.steps)...))
-			if !same {
-				return
-			}
-			doubts = append(doubts, pointer)
-			doubts = append(doubts, c.doubtOfState(s.fn, g.how.onEvent(), g.steps(y.loc), h.steps(y.loc), own, x.steps, y.steps))
+		isHidden := c.pairs[pair] || c.reported[yp] || c.skip(yp) // emit gives no finding
+		if isRepeat && isHidden {
+			return
 		}
-		done.add(x)
-		if !c.pairs[pair] {
+		if c.pairs[pair] {
+			done.add(x)
+			return
+		}
+		var assumptions []string
+		assume := func(text string) { assumptions = append(assumptions, text) }
+		startsG, startsH := g.steps(y.loc), h.steps(y.loc)
+		doubts := []*doubt{c.doubtOf(startsG), c.doubtOf(startsH), steps, c.doubtOf(x.steps, wayOf(startsG)...), c.doubtOf(y.steps, wayOf(startsH)...)}
+		if slices.Contains(doubts, neverRuns) {
+			return
+		}
+		own := &accessStep{at: y.step(), loc: y.loc} // the function itself makes the access y
+		startY := own
+		if h != nil {
+			own, startY = nil, h.steps(y.loc)
+		}
+		pointer, same := c.doubtOfPointer(append(wayOf(g.steps(y.loc)), wayOf(x.steps)...), append(wayOf(startY), wayOf(y.steps)...))
+		if !same {
+			return
+		}
+		doubts = append(doubts, pointer)
+		doubts = append(doubts, c.doubtOfState(s.fn, g.how.onEvent(), g.steps(y.loc), h.steps(y.loc), own, x.steps, y.steps))
+		for _, d := range doubts {
+			if d != nil {
+				assume(d.text(c))
+			}
+		}
+		assumptions = append(assumptions, assumes...)
+		if g.scoped && g.scope == (engine.Location{}) && c.prog.SSA.Pkg.Pkg.Name() == "main" && !c.servesDefault() {
+			assume("A server gives its requests directly to http.DefaultServeMux.")
+		}
+		if _, possibly := orderedByLock(&x, &y); possibly {
+			if under := cmp.Or(x.under, y.under); under != nil {
+				assume(fmt.Sprintf("%s holds no lock that orders the two accesses.", under.Name()))
+			} else {
+				assume("No function of a different package holds a lock that orders the two accesses.")
+			}
+		}
+		turn := x.claimed.Excludes(y.claimed)
+		switch {
+		case h == nil:
+			turn = x.claimed.Excludes(c.claims(y.at))
+		case g.at == h.at:
+			turn = max(turn, c.claims(g.at).Wait)
+		}
+		if turn != engine.NoWait {
+			assume("More than one goroutine can get the turn that the accesses need.")
+		}
+		if x.open || y.open {
+			assume("The call through an interface or a function value runs the function that this package supplies.")
+		}
+		usual := memoryRule
+		emit := func() {
+			done.add(x)
 			c.pairs[pair] = true
-			rule, title := memoryRule, fmt.Sprintf("data race on %s", x.loc)
+			rule, title := usual, fmt.Sprintf("data race on %s", x.loc)
 			switch x.use {
 			case useChannel:
 				rule, title = report.RuleCloseRace, fmt.Sprintf("channel %s is closed while another goroutine can use it", x.loc)
@@ -151,41 +216,20 @@ func (c *checker) checkGoroutines(s *summary) {
 				return
 			}
 			c.startersAt[yp], f.Starters = len(c.findings)-1, []string{claim.FuncID(s.fn)}
-			if rule == memoryRule {
+			if rule == usual {
 				f.Consequence = raceConsequence(x, y, f.Consequence)
 			}
 			f.Trigger = cmp.Or(trigger, f.Trigger)
-			for _, d := range doubts {
-				if d != nil {
-					f.Assume(d.text(c))
-				}
-			}
-			for _, text := range assumes {
+			for _, text := range assumptions {
 				f.Assume(text)
 			}
-			if g.scoped && g.scope == (engine.Location{}) && c.prog.SSA.Pkg.Pkg.Name() == "main" && !c.servesDefault() {
-				f.Assume("A server gives its requests directly to http.DefaultServeMux.")
-			}
-			if _, possibly := orderedByLock(&x, &y); possibly {
-				if under := cmp.Or(x.under, y.under); under != nil {
-					f.Assume(fmt.Sprintf("%s holds no lock that orders the two accesses.", under.Name()))
-				} else {
-					f.Assume("No function of a different package holds a lock that orders the two accesses.")
-				}
-			}
-			turn := x.claimed.Excludes(y.claimed)
-			switch {
-			case h == nil:
-				turn = x.claimed.Excludes(c.claims(y.at))
-			case g.at == h.at:
-				turn = max(turn, c.claims(g.at).Wait)
-			}
-			if turn != engine.NoWait {
-				f.Assume("More than one goroutine can get the turn that the accesses need.")
-			}
-			if x.open || y.open {
-				f.Assume("The call through an interface or a function value runs the function that this package supplies.")
-			}
+		}
+		switch {
+		case len(assumptions) == 0 || isHidden || repeats >= maxRepeats:
+			emit()
+		case !isRepeat:
+			likely = append(likely, finding{x, y, emit})
+			waiting.add(x)
 		}
 	}
 	// conflict resolves an append to the shared element before checking
@@ -249,7 +293,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		}
 		start = g.at
 		for _, y := range self {
-			if x, ok := c.useBeforeStore(s, g, y); ok && !done.has(x, y) {
+			if x, ok := c.useBeforeStore(s, g, y); ok && !isSettled(x, y) {
 				evidence := []report.Evidence{{Pos: g.pos, Label: "timer starts"}}
 				evidence = addAccess(evidence, x, "in the timer function")
 				evidence = addAccess(evidence, y, "after the timer starts")
@@ -265,7 +309,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					continue // see useBeforeStore
 				}
 				if x.use == useWaitGroupDone && y.use == useWaitGroup && y.write {
-					if x.loc.Overlaps(y.loc) && !done.has(x, y) && c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
+					if x.loc.Overlaps(y.loc) && !isSettled(x, y) && c.wgDoneRacesWithAddAfterGo(s, g, x, y) {
 						evidence := []report.Evidence{{Pos: g.pos, Label: "goroutine starts"}}
 						evidence = addAccess(evidence, x, "in the goroutine")
 						evidence = addAccess(evidence, y, "after the goroutine starts")
@@ -279,7 +323,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				if !ok || strings.Contains(x.loc.Path, "[?]") && engine.SameSweep(y.at, g.at) {
 					continue
 				}
-				if done.has(x, y) {
+				if isSettled(x, y) {
 					if x.use != useWaitGroup {
 						c.meter.pair(x, y, silentReported)
 					}
@@ -350,7 +394,7 @@ func (c *checker) checkGoroutines(s *summary) {
 					if !ok {
 						continue
 					}
-					if done.has(x, y) {
+					if isSettled(x, y) {
 						c.meter.pair(x, y, silentReported)
 						continue
 					}
@@ -370,6 +414,7 @@ func (c *checker) checkGoroutines(s *summary) {
 			}
 		}
 	}
+	emitLikely()
 	if len(silent) == 0 {
 		return
 	}
@@ -377,7 +422,7 @@ func (c *checker) checkGoroutines(s *summary) {
 		memoryRule = unrelated
 		for _, p := range silent {
 			x, y, _ := conflict(*p.x, *p.y)
-			if done.has(x, y) || orderedByOnce(&x, &y) {
+			if isSettled(x, y) || orderedByOnce(&x, &y) {
 				continue
 			}
 			var races bool
@@ -389,6 +434,7 @@ func (c *checker) checkGoroutines(s *summary) {
 				besideOther(p.g, p.h, x, y)
 			}
 		}
+		emitLikely()
 	})
 }
 
@@ -1064,7 +1110,7 @@ func (c *checker) entersWithoutStarter(s *summary, g spawn, x access, after chan
 	if x.enter.has(after) {
 		return true
 	}
-	if !x.calleeEnter.has(after) || !g.inLibrary() && (x.bodyAt == nil || g.body == nil || !x.enter.has(after&^bySignal)) {
+	if !x.calleeEnter.has(after) || !g.inLibrary() && (x.bodyAt == nil || g.body == nil || !x.enter.has(after&^(bySignal|byCancel))) {
 		return false
 	}
 	return c.entersFrom(g, x, after, func(at ssa.Instruction) *hearing {
