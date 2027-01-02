@@ -343,6 +343,16 @@ func (is *I) True(ok bool) {
 
 		{"helper that stops for a different reason", "func note(err error) { if len(os.Args) > 9 { os.Exit(1) }; fmt.Println(err) }\n", "note(err)", "", true, osImport},
 		{"helper with a condition after the stop", "func note(err error) { if len(os.Args) > 9 { os.Exit(1) }; if err != nil { fmt.Println(err) } }\n", "note(err)", "", true, osImport},
+		{"helper before the helper that it calls", "func caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\nfunc callee(err error) { if len(os.Args) > 8 { os.Exit(1) }; fmt.Println(err) }\n", "caller(err)", "", true, osImport},
+		{"helper after the helper that it calls", "func callee(err error) { if len(os.Args) > 8 { os.Exit(1) }; fmt.Println(err) }\nfunc caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\n", "caller(err)", "", true, osImport},
+		{"helpers that call each other", "func caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\nfunc callee(err error) { if len(os.Args) > 8 { caller(err) }; fmt.Println(err) }\n", "caller(err)", "", true, osImport},
+		{"helpers that call each other, in the other order", "func callee(err error) { if len(os.Args) > 8 { caller(err) }; fmt.Println(err) }\nfunc caller(err error) { if len(os.Args) > 9 { os.Exit(1) }; callee(err) }\n", "callee(err)", "", true, osImport},
+		{"helper that stops in a deferred call", "func check(err error) { defer func() { if err == nil { os.Exit(1) } }() }\n", "check(err)", "", false, osImport},
+		{"helper of a different package that stops in a deferred call", "", "other.DeferExit(err)", "", false, otherImport},
+		{"helper that defers a helper that stops", "func check(err error) { defer end(err, len(os.Args)) }\nfunc end(err error, n int) { if n > 8 && err == nil { os.Exit(1) } }\n", "check(err)", "", false, osImport},
+		{"text of an error that a call changes", "func clear(err *error) { *err = nil }\n", "func() { _, err = fmt.Println() }(); if err == nil { select {} }; clear(&err); fmt.Println(err.Error())", "", false, ""},
+		{"text of an error that a condition changes", "func reset(err *error) bool { *err = nil; return false }\n",
+			"func() { _, err = fmt.Println() }(); if err == nil || reset(&err) { select {} }; fmt.Println(err.Error())", "", false, ""},
 		{"helper that stops for one of two reasons", "func check(err error) { if len(os.Args) > 9 || err != nil && len(os.Args) > 8 { os.Exit(1) } }\n", "check(err)", "check(err)", false, osImport},
 		{"helper that stops after two conditions", "func check(err error) { if len(os.Args) > 9 { if err != nil { os.Exit(1) } } }\n", "check(err)", "check(err)", false, osImport},
 		{"helper with a variable", "type state struct{ err error }\n\nfunc (s *state) check(err error) { s.err = err; if s.err != nil && len(os.Args) > 9 { os.Exit(1) } }\n",
@@ -364,7 +374,7 @@ func (is *I) True(ok bool) {
 		"go.mod":         "module example.com/demo\n\ngo 1.24\n",
 		"is/is.go":       isLibrary,
 		"fatal/fatal.go": "package fatal\n\nimport \"testing\"\n\n" + strings.ReplaceAll(fatal, "fatal", "Fatal"),
-		"other/other.go": "package other\n\nimport (\n\t\"os\"\n\n\t\"example.com/demo/fatal\"\n)\n\ntype Alias = fatal.Fatal\n\nfunc Note(err error) {\n\tif len(os.Args) > 9 {\n\t\tos.Exit(1)\n\t}\n}\n\nfunc Check(a interface{ NoError(error) }, err error) { a.NoError(err) }\n",
+		"other/other.go": "package other\n\nimport (\n\t\"os\"\n\n\t\"example.com/demo/fatal\"\n)\n\ntype Alias = fatal.Fatal\n\nfunc DeferExit(err error) {\n\tdefer func() {\n\t\tif err == nil {\n\t\t\tos.Exit(1)\n\t\t}\n\t}()\n}\n\nfunc Note(err error) {\n\tif len(os.Args) > 9 {\n\t\tos.Exit(1)\n\t}\n}\n\nfunc Check(a interface{ NoError(error) }, err error) { a.NoError(err) }\n",
 	}
 	// The same method of two interfaces, in both orders: only the types that have the larger interface always return.
 	for name, functions := range map[string]string{
@@ -493,11 +503,18 @@ func TestLeakWithoutReturn(t *testing.T) {
 		{"process", "if err != nil && len(os.Args) > 9 { os.Exit(1) }", false},
 		{"both", "if err != nil && len(os.Args) > 9 { if len(os.Args) > 10 { log.Fatal(err) }; t.FailNow() }", false},
 		{"logger", "if err != nil && len(os.Args) > 9 { l.Fatal(err) }", false},
+		{"unknown function that gets one that panics", "if err != nil && len(os.Args) > 9 { f(func() { panic(1) }) }", false},
+		{"known function that gets one that panics", "if err != nil && len(os.Args) > 9 { run(func() { panic(1) }) }", true},
+		{"method Panic", "if err != nil && len(os.Args) > 9 { p.Panic(err) }", false},
+		{"interface that looks like a test", "if err != nil && len(os.Args) > 9 { s.Fatal(err) }", false},
+		{"helper of a method that looks like a test", "if err != nil && len(os.Args) > 9 { end(s, err) }", false},
+		{"method value", "g := s.Fatal; if len(os.Args) > 8 { g = p.print }; if err != nil && len(os.Args) > 9 { g(err) }", false},
+		{"interface that embeds a test", "if err != nil && len(os.Args) > 9 { e.Fatal(err) }", true},
 		{"interface of a test", "if err != nil && len(os.Args) > 9 { tb.Fatal(err) }", true},
 	}
 	files := map[string]string{"go.mod": "module example.com/demo\n\ngo 1.24\n"}
 	for i, tc := range cases {
-		call := "check(t, tb, l, err)"
+		call := "check(t, tb, l, p, s, e, f, err)"
 		if tc.helper == "" {
 			call = "_ = err.Error()"
 		}
@@ -513,9 +530,30 @@ var _ = log.Fatal
 
 type logger interface{ Fatal(...any) }
 
-func check(t *testing.T, tb testing.TB, l logger, err error) { ` + tc.helper + ` }
+type panicker interface {
+	Panic(any)
+	print(...any)
+}
 
-func Leak(t *testing.T, tb testing.TB, l logger, run func() error, name string) {
+type similar interface {
+	FailNow()
+	Fatal(...any)
+}
+
+type embeds interface{ testing.TB }
+
+func run(f func()) {
+	if len(os.Args) > 11 {
+		panic(1)
+	}
+	f()
+}
+
+func end(s similar, err error) { s.Fatal(err) }
+
+func check(t *testing.T, tb testing.TB, l logger, p panicker, s similar, e embeds, f func(func()), err error) { ` + tc.helper + ` }
+
+func Leak(t *testing.T, tb testing.TB, l logger, p panicker, s similar, e embeds, f func(func()), run func() error, name string) {
 	ch := make(chan error)
 	go func() { ch <- run() }()
 	_, err := os.Stat(name)

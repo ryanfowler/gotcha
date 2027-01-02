@@ -72,24 +72,36 @@ func (r *Results) examineStops() {
 	})
 }
 
-// onlyUnwinds reports whether call surely does not end the process: if it stops, a panic or the end of the goroutine ends the function.
+// onlyUnwinds reports whether the code shows that call does not end the process: if it stops, a panic or the end of the goroutine ends the
+// function. A function that the code does not show can do each of them, whatever its name is.
 func (r *Results) onlyUnwinds(call ssa.CallInstruction) bool {
 	common := call.Common()
 	if common.IsInvoke() {
-		if isError(common.Value.Type()) {
-			return true // a panic, because the error is nil
-		}
-		if strings.HasPrefix(common.Method.Name(), "Fatal") && !isTest(common.Value.Type()) {
-			return false // such as a logger
-		}
+		t := common.Value.Type()
+		return isError(t) || isTest(t) // a call of a method of an error panics if the error is nil
 	}
-	return r.Unwinds(call) && !slices.ContainsFunc(r.calledFacts(call), func(fact *facts.MayStop) bool { return fact.Exits })
+	made, ok := call.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	funcs, known := r.prog.KnownFuncs(made)
+	return known && !slices.ContainsFunc(funcs, func(fn *ssa.Function) bool { return r.factOf(fn) == nil }) &&
+		!slices.ContainsFunc(r.calledFacts(call), func(fact *facts.MayStop) bool { return fact.Exits })
 }
 
-// isTest reports whether t has the methods of a test, so that its method Fatal ends only the goroutine.
+// isTest reports whether the interface t has the private method of testing.TB. Thus only the types of the package testing, and types that embed
+// them, implement it.
 func isTest(t types.Type) bool {
-	obj, _, _ := types.LookupFieldOrMethod(t, false, nil, "FailNow")
-	return obj != nil
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for method := range iface.Methods() {
+		if !method.Exported() && method.Pkg().Path() == "testing" {
+			return true
+		}
+	}
+	return false
 }
 
 // RunsDeferred reports whether the deferred call d possibly runs, on a way after it without a blocked step. It does not run if each way
@@ -498,7 +510,10 @@ func (r *Results) judgesArg(call ssa.CallInstruction, stop *facts.MayStop, i int
 //
 //	func checkErr(a asserter, err error) { a.NoErr(err) }
 func (r *Results) examineJudges() {
-	r.judged = make(map[*ssa.Function][]int)
+	r.judged = make(map[*ssa.Function][]int, len(r.prog.Funcs))
+	for _, fn := range r.prog.Funcs {
+		r.judged[fn] = nil // known, so that the result does not depend on the order of the functions
+	}
 	engine.Repeat(r.prog.Funcs, func(fn *ssa.Function) bool {
 		old := r.judged[fn]
 		var open []int
@@ -540,13 +555,14 @@ func (r *Results) stopReasons(fn *ssa.Function, isParam func(ssa.Value) bool) (r
 			if r.showsPanics() {
 				stops = append(stops, x)
 			}
-		case *ssa.Call:
-			stop := r.mayStop(x)
+		case *ssa.Call, *ssa.Defer:
+			call := x.(ssa.CallInstruction)
+			stop := r.mayStop(call)
 			if stop != nil {
-				stops = append(stops, x)
+				stops = append(stops, instr)
 			}
-			for i, arg := range x.Call.Args {
-				if canTellFailure(arg.Type()) && comesFrom(arg, isParam) && r.judgesArg(x, stop, i) {
+			for i, arg := range call.Common().Args {
+				if canTellFailure(arg.Type()) && comesFrom(arg, isParam) && r.judgesArg(call, stop, i) {
 					reasons = append(reasons, arg)
 				}
 			}
@@ -752,7 +768,7 @@ func (r *Results) neverReturns(call ssa.CallInstruction) bool {
 	return ok && r.prog.NeverReturns(made)
 }
 
-// isAfterTest reports whether call runs only if a test shows that err, a load of a variable, is not nil, and no store to the variable comes
+// isAfterTest reports whether call runs only if a test shows that err, a load of a variable, is not nil, and nothing changes the variable
 // between. This ignores a different goroutine or a function literal that changes the variable, which a proof could not exclude.
 func isAfterTest(err ssa.Value, call ssa.Instruction) (is bool) {
 	load, ok := err.(*ssa.UnOp)
@@ -766,8 +782,11 @@ func isAfterTest(err ssa.Value, call ssa.Instruction) (is bool) {
 		}
 		tested, ok := test.err.(*ssa.UnOp)
 		is = ok && tested.X == load.X && tested.Op == load.Op && !slices.ContainsFunc(*load.X.Referrers(), func(ref ssa.Instruction) bool {
-			_, stores := ref.(*ssa.Store)
-			return stores && engine.MayPrecede(branch, ref, branch) && engine.MayPrecede(ref, call, branch)
+			_, changes := ref.(*ssa.Store)
+			if call, ok := ref.(ssa.CallInstruction); ok { // the called function can change the variable
+				changes = slices.Contains(call.Common().Args, load.X)
+			}
+			return changes && engine.MayPrecede(branch, ref, branch) && engine.MayPrecede(ref, call, branch)
 		})
 		return !is
 	})

@@ -3530,12 +3530,15 @@ tells for each parameter if a function possibly stops because of it, also throug
 log, and ends the process for a different reason, prevents no proof.
 
 For a goroutine that waits forever, it is sufficient that the function ends. A call that can only panic, or only end the goroutine as `t.FailNow()` does, thus
-does not prevent the proof. A call that can end the process does. Without this rule, the change lost the correct proof of a leak in kubernetes (`portforward.go`). The
+does not prevent the proof. A call that can end the process does, and also a call of a function that the code does not show: a method with the name `Panic` or `Fatal`
+can call `os.Exit`. Only the methods of `testing.TB` are known. Without this rule, the change lost the correct proof of a leak in kubernetes (`portforward.go`). The
 proof assumes that other code recovers the panic, as a test framework or an HTTP server does; gotcha does not examine this.
 
 Known gaps:
 
 - a call that gives a value (`v := Must(run())`), two results as the arguments, and `require.NotNil`, which also refuses a nil pointer in an interface
+- a helper that calls `err.Error()` without a check, as in `func text(err error) string { return err.Error() }`: it panics only if there is no error, and the fact
+  `facts.JudgesParams` does not tell this difference. If each such helper counted, a call after the check of the error would also lose its correct proof
 - an error in a field of a struct or in a slice, a generic helper whose type parameter has the constraint `error`, and a method value, if a function gets them and
   possibly stops because of the error
 - a helper in a variable that the code changes, or in a field
