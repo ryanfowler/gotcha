@@ -113,11 +113,12 @@ jobs:
       - uses: ./.github/actions/go
         with:
           version: ${{ env.GO_VERSION }}
-      # The key changes if the ledger has an other commit for one of the modules.
+      # The key changes if corpus.sh changes, or if the ledger has an other commit for one of the modules.
       - id: corpus
         run: |
-          key=$(jq -c '[$ARGS.positional[] as $m | [$m, .[$m].url, .[$m].commit, .[$m].setup]]' \
-            internal/eval/testdata/precision.json --args $MODULES | sha256sum | cut -c1-32)
+          cd internal/eval/testdata
+          modules=$(jq -c '$ARGS.positional[] as $m | [$m, .[$m].url, .[$m].commit, .[$m].setup]' precision.json --args ${MODULES#std })
+          key=$(cat - corpus.sh <<<"$modules" | sha256sum | cut -c1-32)
           echo "key=corpus-$key" >> "$GITHUB_OUTPUT"
         shell: bash
       - id: cached
@@ -145,6 +146,9 @@ jobs:
           # A module that the test does not find gives no failure.
           for module in $MODULES; do
             grep -q -e "--- PASS: TestPrecision/$module " "$RUNNER_TEMP/log" || { echo "no result for $module"; exit 1; }
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$module" != std ]; then
+              grep -qE -e "--- (PASS|SKIP): TestPrecisionOptIn/$module " "$RUNNER_TEMP/log" || { echo "no opt-in result for $module"; exit 1; }
+            fi
           done
         shell: bash # with pipefail
 
