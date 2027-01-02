@@ -70,7 +70,16 @@ func fromCheckingClient(resp ssa.Value) bool {
 // NilSince returns the check that shows that the error err is nil in block b, or nil if there
 // is no such check.
 func NilSince(err ssa.Value, b *ssa.BasicBlock) *ssa.If {
+	var defBlock *ssa.BasicBlock
+	if _, variable, ok := changingVariable(err); ok {
+		defBlock = variable.Block()
+	} else if def, ok := err.(ssa.Instruction); ok {
+		defBlock = def.Block()
+	}
 	for from := b.Idom(); from != nil; b, from = from, from.Idom() {
+		if defBlock != nil && !defBlock.Dominates(from) {
+			return nil
+		}
 		if len(b.Preds) != 1 {
 			continue
 		}

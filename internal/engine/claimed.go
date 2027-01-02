@@ -74,27 +74,47 @@ const maxClaimDepth = 2
 // can then also permit several runs.
 //
 // Several analyzers can call Claimed at the same time.
+type blockClaimKey struct {
+	b      *ssa.BasicBlock
+	locked bool
+	depth  int
+}
+
 func (p *Program) Claimed(instr ssa.Instruction) Turn {
-	b := instr.Block()
-	if known, ok := p.claimed.Load(b); ok {
-		return known.(Turn)
-	}
-	found := p.claimedAt(instr, false, 0)
-	p.claimed.Store(b, found)
-	return found
+	return p.claimedAt(instr, false, 0)
 }
 
 // claimedAt is Claimed at a number of calls. locked is true if a caller holds a lock.
-func (p *Program) claimedAt(instr ssa.Instruction, locked bool, depth int) (found Turn) {
-	Conditions(instr, func(branch *ssa.If, holds bool) {
+func (p *Program) claimedAt(instr ssa.Instruction, locked bool, depth int) Turn {
+	b := instr.Block()
+	if b == nil {
+		return Turn{}
+	}
+	Work(b.Parent(), 1)
+	return p.claimedBlock(b, locked, depth)
+}
+
+func (p *Program) claimedBlock(b *ssa.BasicBlock, locked bool, depth int) Turn {
+	var key any = b
+	if locked || depth != 0 {
+		key = blockClaimKey{b, locked, depth}
+	}
+	if known, ok := p.claimed.Load(key); ok {
+		return known.(Turn)
+	}
+	var found Turn
+	if idom := b.Idom(); idom != nil && idom != b {
+		found = p.claimedBlock(idom, locked, depth)
+	}
+	if branch, holds := entryCondition(b); branch != nil {
 		found = found.And(p.wins(needBool(branch.Cond, holds), locked, depth))
-	})
-	selected(instr, func(at *ssa.Select, s *ssa.SelectState) bool {
-		if !at.Blocking && p.forOthers(s.Chan) {
-			found = found.And(Turn{MayWait, stateOf(s.Chan)})
+	}
+	if b.Idom() != nil && len(b.Preds) == 1 {
+		if at, state := Selected(b.Preds[0], b); state != nil && !at.Blocking && p.forOthers(state.Chan) {
+			found = found.And(Turn{MayWait, stateOf(state.Chan)})
 		}
-		return false
-	})
+	}
+	p.claimed.Store(key, found)
 	return found
 }
 

@@ -19,7 +19,15 @@ type FieldTests map[string][]string
 // TestsBefore returns the tests of fields that lead to instr in its function, without those of
 // the field that instr itself loads or stores. A function of the package can also make the test, or give the value for it.
 func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
-	tests := make(FieldTests)
+	b := instr.Block()
+	if b == nil {
+		return nil
+	}
+	Work(b.Parent(), 1)
+	bt := p.blockTests(b)
+	if len(bt) == 0 {
+		return nil
+	}
 	used := ""
 	switch x := instr.(type) {
 	case *ssa.UnOp:
@@ -27,46 +35,82 @@ func (p *Program) TestsBefore(instr ssa.Instruction) FieldTests {
 	case *ssa.Store:
 		used = placeName(x.Addr)
 	}
-	necessaryConditions(instr, func(branch *ssa.If, holds bool) {
-		add := func(place, test string) {
-			if place != "" && place != used {
-				tests[place] = append(tests[place], test)
-			}
+	tests := make(FieldTests, len(bt))
+	for place, all := range bt {
+		if place != used {
+			tests[place] = slices.Clone(all)
 		}
-		cond, holds := returnedTest(branch.Cond, holds)
-		value := returnedValue(testedValue(cond))
-		if place := testedPlace(value); place != "" {
-			add(place, testText(cond, holds))
-		} else if call, ok := value.(*ssa.Call); ok {
-			// The test depends on each place that the function reads.
-			places := p.placesRead(FuncValue(call.Call.Value), maxGetters)
-			if len(places) == 0 {
-				return
-			}
-			test := call.String() + testText(cond, holds)
-			for _, place := range places {
-				add(place, test)
-			}
-		}
-	})
+	}
 	if len(tests) == 0 {
 		return nil
-	}
-	for place, all := range tests {
-		slices.Sort(all)
-		tests[place] = slices.Compact(all)
 	}
 	return tests
 }
 
-// necessaryConditions is Conditions with the conditions around the only assignment that gives a variable the value that a condition needs:
+func (p *Program) blockTests(b *ssa.BasicBlock) FieldTests {
+	if b == nil {
+		return nil
+	}
+	if known, ok := p.fieldTests.Load(b); ok {
+		return known.(FieldTests)
+	}
+	var parent FieldTests
+	if idom := b.Idom(); idom != nil && idom != b {
+		parent = p.blockTests(idom)
+	}
+	var added FieldTests
+	if branch, holds := entryCondition(b); branch != nil {
+		visitNecessary(branch, holds, func(br *ssa.If, h bool) {
+			add := func(place, test string) {
+				if place == "" {
+					return
+				}
+				if added == nil {
+					added = make(FieldTests)
+				}
+				added[place] = append(added[place], test)
+			}
+			cond, h := returnedTest(br.Cond, h)
+			value := returnedValue(testedValue(cond))
+			if place := testedPlace(value); place != "" {
+				add(place, testText(cond, h))
+			} else if call, ok := value.(*ssa.Call); ok {
+				// The test depends on each place that the function reads.
+				places := p.placesRead(FuncValue(call.Call.Value), maxGetters)
+				if len(places) == 0 {
+					return
+				}
+				test := call.String() + testText(cond, h)
+				for _, place := range places {
+					add(place, test)
+				}
+			}
+		})
+	}
+	res := parent
+	if len(added) > 0 {
+		res = make(FieldTests, len(parent)+len(added))
+		for place, all := range parent {
+			res[place] = all
+		}
+		for place, all := range added {
+			merged := append(slices.Clone(res[place]), all...)
+			slices.Sort(merged)
+			res[place] = slices.Compact(merged)
+		}
+	}
+	p.fieldTests.Store(b, res)
+	return res
+}
+
+// visitNecessary visits branch and the conditions around the only assignment that gives a variable the value that a condition needs:
 //
 //	size := 0
 //	if h.on {
 //		size = len(h.name)
 //	}
 //	if size > 0 { // also needs h.on
-func necessaryConditions(instr ssa.Instruction, visit func(branch *ssa.If, holds bool)) {
+func visitNecessary(branch *ssa.If, holds bool, visit func(branch *ssa.If, holds bool)) {
 	var seen []*ssa.Phi
 	var visitAll func(branch *ssa.If, holds bool)
 	visitAll = func(branch *ssa.If, holds bool) {
@@ -96,7 +140,7 @@ func necessaryConditions(instr ssa.Instruction, visit func(branch *ssa.If, holds
 		}
 		Conditions(end, visitAll)
 	}
-	Conditions(instr, visitAll)
+	visitAll(branch, holds)
 }
 
 // excludes reports whether cond does not have the result holds if the value that it tests is k.

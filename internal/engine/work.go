@@ -26,6 +26,7 @@ type meter struct {
 	soleStores sync.Map                     // ssa.Value to *ssa.Store (nil if none)
 	paths      sync.Map                     // pathsKey to keptPaths
 	instrOrder sync.Map                     // *ssa.BasicBlock to map[ssa.Instruction]int
+	excluded   sync.Map                     // *ssa.Function to []bool
 }
 
 var (

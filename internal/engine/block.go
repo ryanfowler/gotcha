@@ -40,15 +40,52 @@ func Excluded(b *ssa.BasicBlock) bool {
 	if b == nil {
 		return false
 	}
-	Work(b.Parent(), 1)
-	for ; b != nil; b = b.Idom() {
-		if len(b.Preds) != 1 {
-			continue
+	fn := b.Parent()
+	Work(fn, 1)
+	if m := meterOf(fn); m != nil && len(fn.Blocks) >= 16 {
+		if v, ok := m.excluded.Load(fn); ok {
+			return v.([]bool)[b.Index]
 		}
-		pred := b.Preds[0]
-		if len(pred.Succs) == 2 && pred.Succs[0] != pred.Succs[1] && NeverTaken(pred, slices.Index(pred.Succs, b)) {
+		excl := computeExcluded(fn)
+		v, _ := m.excluded.LoadOrStore(fn, excl)
+		return v.([]bool)[b.Index]
+	}
+	for ; b != nil; b = b.Idom() {
+		if blockDirectlyExcluded(b) {
 			return true
 		}
 	}
 	return false
+}
+
+func blockDirectlyExcluded(b *ssa.BasicBlock) bool {
+	if len(b.Preds) != 1 {
+		return false
+	}
+	pred := b.Preds[0]
+	return len(pred.Succs) == 2 && pred.Succs[0] != pred.Succs[1] && NeverTaken(pred, slices.Index(pred.Succs, b))
+}
+
+func computeExcluded(fn *ssa.Function) []bool {
+	state := make([]uint8, len(fn.Blocks)) // 0: unknown, 1: false, 2: true
+	var check func(*ssa.BasicBlock) bool
+	check = func(b *ssa.BasicBlock) bool {
+		if b == nil {
+			return false
+		}
+		if s := state[b.Index]; s != 0 {
+			return s == 2
+		}
+		if blockDirectlyExcluded(b) || check(b.Idom()) {
+			state[b.Index] = 2
+			return true
+		}
+		state[b.Index] = 1
+		return false
+	}
+	excl := make([]bool, len(fn.Blocks))
+	for _, b := range fn.Blocks {
+		excl[b.Index] = check(b)
+	}
+	return excl
 }

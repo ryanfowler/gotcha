@@ -84,6 +84,7 @@ type Program struct {
 	waits       sync.Map // *ssa.Function to *functionWaits; see waitsOf
 	calleeWaits sync.Map // calleeDepth to Wait; see calleeWait
 	claimed     sync.Map // *ssa.BasicBlock or claimKey to Turn; see Claimed
+	fieldTests  sync.Map // *ssa.BasicBlock to FieldTests; see TestsBefore
 	lockCalls   sync.Map // *ssa.Function to lockCalls; see lockCallsOf
 	reads       sync.Map // readsKey to []string; see placesRead
 

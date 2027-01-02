@@ -408,6 +408,17 @@ func failsAfter(call ssa.CallInstruction) bool {
 	if _, ok := call.(*ssa.Call); !ok {
 		return false // a deferred call runs at each return
 	}
+	res := call.Parent().Signature.Results()
+	hasPtr := false
+	for i := range res.Len() {
+		if _, ok := res.At(i).Type().Underlying().(*types.Pointer); ok {
+			hasPtr = true
+			break
+		}
+	}
+	if !hasPtr {
+		return false
+	}
 	var fails, gives []*ssa.Return // the returns with only nil, and with a different pointer
 	for _, b := range call.Parent().Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
