@@ -293,7 +293,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 			p.dynamic[fn] = true
 		}
 		for name, refs := range s.Refs {
-			join(p.refs, name, refs)
+			p.refs[name] = append(p.refs[name], refs...)
 		}
 		for _, fn := range s.Initial {
 			p.initial[fn]++
@@ -306,21 +306,21 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		maps.Copy(p.fields, s.Fields)
 		maps.Copy(p.sets, s.Sets)
 		for name, ifaces := range s.Exposed {
-			join(p.exposed, name, ifaces)
+			p.exposed[name] = append(p.exposed[name], ifaces...)
 		}
 		for fn, pairs := range s.Opposed {
-			join(p.opposed, fn, pairs)
+			p.opposed[fn] = append(p.opposed[fn], pairs...)
 		}
 		for _, fn := range s.Loops {
 			p.loops[fn] = true
 		}
 		p.pkgs[s.Package] = true
-		join(p.needs, s.Package, s.Needs)
+		p.needs[s.Package] = append(p.needs[s.Package], s.Needs...)
 		for _, setting := range s.Settings {
 			p.settings[setting] = true
 		}
 		for to, from := range s.Widened {
-			join(p.widened, to, from)
+			p.widened[to] = append(p.widened[to], from...)
 		}
 		for i := range s.Calls {
 			c := &s.Calls[i]
@@ -919,16 +919,6 @@ func (p *Program) variable(root, path string) variableID {
 	}
 	root, path = p.nearest(root, path)
 	return variableID{p.syms.id(root), p.syms.id(path)}
-}
-
-// join adds the values to those of the key. The first values of a key stay those of their summary, without a copy: most names are in only
-// one summary.
-func join[T any](m map[string][]T, key string, values []T) {
-	if old := m[key]; old != nil || len(values) == 0 {
-		m[key] = append(old, values...)
-	} else {
-		m[key] = slices.Clip(values) // the next values do not change the summary
-	}
 }
 
 // Prepare builds the large tables of the program at the same time, and not each one at its first use. The program must have its Unread.
