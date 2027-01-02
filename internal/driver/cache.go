@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -717,17 +718,25 @@ func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
 	}
 
 	var res pkgResult
+	var targetRootKey string
 	if n.isRoot && !n.cached {
 		var ok bool
-		if res, ok = c.get(n.content.rootKey); !ok {
+		if targetRootKey, ok = c.getRef(n.content.rootKey); !ok {
+			return false, false
+		}
+		if res, ok = c.get(targetRootKey); !ok {
 			return false, false
 		}
 	}
 	var facts *pkgFacts
 	var factsData []byte
+	var targetFactKey string
 	if n.needed {
 		var ok bool
-		if factsData, ok = c.getFacts(n.content.factKey); !ok {
+		if targetFactKey, ok = c.getRef(n.content.factKey); !ok {
+			return false, false
+		}
+		if factsData, ok = c.getFacts(targetFactKey); !ok {
 			return false, false
 		}
 		var err error
@@ -740,14 +749,16 @@ func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
 	if n.isRoot && !n.cached {
 		n.pkgResult = res
 		n.cached = true
-		markUsed(c.entryPath(n.content.rootKey), now)
+		markUsed(c.refPath(n.content.rootKey), now)
+		markUsed(c.entryPath(targetRootKey), now)
 		c.put(n.rootCacheKey, res)
 	}
 	if !n.needed {
 		return true, true
 	}
 	n.ownFacts = facts
-	markUsed(c.factsPath(n.content.factKey), now)
+	markUsed(c.refPath(n.content.factKey), now)
+	markUsed(c.factsPath(targetFactKey), now)
 	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, factsData)
 	return true, false
 }
@@ -806,70 +817,74 @@ func (c *diskCache) contentRootKeyParts(contentFactKey string) []keyPart {
 	}
 }
 
-// hasDepPosition reports whether any part of res records a file position
-// outside pkg's own source files. Such results cannot be cached under a
-// position-free content key because a line move in a dependency would make the
-// stored line stale.
+var depFileLineRe = regexp.MustCompile(`([^\s:'"()]+\.go):\d+`)
+
+// hasDepPosition reports whether any string in res records a file path outside
+// pkg's own source files, or mentions a foreign "<file>.go:<line>" reference.
+// Such results cannot be cached under a position-free content key because a
+// line move in a dependency would make the stored line stale.
 func hasDepPosition(pkg *packages.Package, res pkgResult) bool {
 	own := make(map[string]bool)
+	ownBase := make(map[string]bool)
 	for f := range sourceFiles(pkg) {
 		own[f] = true
+		ownBase[filepath.Base(f)] = true
 	}
-	isDep := func(f string) bool { return f != "" && !own[f] }
-	for _, f := range res.Findings {
-		if isDep(f.File) {
+	checkString := func(s string) bool {
+		if (strings.HasSuffix(s, ".go") || strings.HasSuffix(s, ".s")) && !own[s] {
 			return true
 		}
-		for _, ev := range f.Evidence {
-			if isDep(ev.File) {
-				return true
-			}
-		}
-		for _, fx := range f.Fixes {
-			for _, ed := range fx.Edits {
-				if isDep(ed.File) {
+		if strings.Contains(s, ".go:") {
+			for _, m := range depFileLineRe.FindAllStringSubmatch(s, -1) {
+				file := m[1]
+				if strings.ContainsAny(file, `/\`) {
+					if !own[file] {
+						return true
+					}
+				} else if !ownBase[file] {
 					return true
 				}
 			}
 		}
+		return false
 	}
-	for _, m := range res.Matrices {
-		if isDep(m.File) {
-			return true
+	var walk func(v reflect.Value) bool
+	walk = func(v reflect.Value) bool {
+		if !v.IsValid() {
+			return false
 		}
-		for _, fld := range m.Fields {
-			for _, cell := range fld.Cells {
-				if isDep(cell.File) {
+		switch v.Kind() {
+		case reflect.String:
+			return checkString(v.String())
+		case reflect.Pointer, reflect.Interface:
+			if v.IsNil() {
+				return false
+			}
+			return walk(v.Elem())
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				if walk(v.Index(i)) {
+					return true
+				}
+			}
+		case reflect.Map:
+			iter := v.MapRange()
+			for iter.Next() {
+				if walk(iter.Key()) || walk(iter.Value()) {
+					return true
+				}
+			}
+		case reflect.Struct:
+			typ := v.Type()
+			for i := range typ.NumField() {
+				if typ.Field(i).IsExported() && walk(v.Field(i)) {
 					return true
 				}
 			}
 		}
+		return false
 	}
-	if r := res.Reach; r != nil {
-		for _, tf := range r.TestFiles {
-			if isDep(tf) {
-				return true
-			}
-		}
-		for _, d := range r.Data {
-			for _, u := range d.Uses {
-				if isDep(u.File) {
-					return true
-				}
-			}
-		}
-		for _, e := range r.LockOrders {
-			if isDep(e.File) {
-				return true
-			}
-		}
-		for _, a := range r.LockAcqs {
-			if isDep(a.File) {
-				return true
-			}
-		}
-	}
-	return false
+	return walk(reflect.ValueOf(res))
 }
 
 // recordDigests computes n's position-free output digests (transTypesNoPosHash,
@@ -927,8 +942,25 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 		binary.LittleEndian.PutUint64(numBuf[:], uint64(v))
 		h.Write(numBuf[:])
 	}
+	writeBool := func(b bool) {
+		if b {
+			writeInt(1)
+		} else {
+			writeInt(0)
+		}
+	}
 	seen := make(map[types.Type]int)
 	var walkType func(t types.Type)
+	walkTypeArgs := func(targs *types.TypeList) {
+		if targs == nil {
+			writeInt(0)
+			return
+		}
+		writeInt(int64(targs.Len()))
+		for i := range targs.Len() {
+			walkType(targs.At(i))
+		}
+	}
 	walkTypeParams := func(tps *types.TypeParamList) {
 		if tps == nil {
 			writeInt(0)
@@ -961,6 +993,24 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 			walkType(v.Type())
 		}
 	}
+	walkNamedOrAlias := func(kind string, obj *types.TypeName, targs *types.TypeList, tps *types.TypeParamList) bool {
+		if obj.Pkg() != pkg {
+			writePart(h, "ext-"+kind)
+			if obj.Pkg() != nil {
+				writePart(h, obj.Pkg().Path())
+			} else {
+				writePart(h, "")
+			}
+			writePart(h, obj.Name())
+			walkTypeArgs(targs)
+			return false
+		}
+		writePart(h, kind)
+		writePart(h, obj.Name())
+		walkTypeArgs(targs)
+		walkTypeParams(tps)
+		return true
+	}
 	walkType = func(t types.Type) {
 		if t == nil {
 			writePart(h, "nil")
@@ -976,74 +1026,23 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 		case *types.Basic:
 			writePart(h, "basic")
 			writeInt(int64(t.Kind()))
+			writePart(h, t.Name())
 		case *types.Named:
-			obj := t.Obj()
-			if obj.Pkg() != pkg {
-				writePart(h, "ext-named")
-				if obj.Pkg() != nil {
-					writePart(h, obj.Pkg().Path())
-				} else {
-					writePart(h, "")
-				}
-				writePart(h, obj.Name())
-				if targs := t.TypeArgs(); targs != nil {
-					writeInt(int64(targs.Len()))
-					for i := range targs.Len() {
-						walkType(targs.At(i))
-					}
-				}
-				return
+			if walkNamedOrAlias("named", t.Obj(), t.TypeArgs(), t.TypeParams()) {
+				walkType(t.Underlying())
+				walkMethods(t.NumMethods(), t.Method)
 			}
-			writePart(h, "named")
-			writePart(h, obj.Name())
-			if targs := t.TypeArgs(); targs != nil {
-				writeInt(int64(targs.Len()))
-				for i := range targs.Len() {
-					walkType(targs.At(i))
-				}
-			}
-			walkTypeParams(t.TypeParams())
-			walkType(t.Underlying())
-			walkMethods(t.NumMethods(), t.Method)
 		case *types.Alias:
-			obj := t.Obj()
-			if obj.Pkg() != pkg {
-				writePart(h, "ext-alias")
-				if obj.Pkg() != nil {
-					writePart(h, obj.Pkg().Path())
-				} else {
-					writePart(h, "")
-				}
-				writePart(h, obj.Name())
-				if targs := t.TypeArgs(); targs != nil {
-					writeInt(int64(targs.Len()))
-					for i := range targs.Len() {
-						walkType(targs.At(i))
-					}
-				}
-				return
+			if walkNamedOrAlias("alias", t.Obj(), t.TypeArgs(), t.TypeParams()) {
+				walkType(t.Rhs())
 			}
-			writePart(h, "alias")
-			writePart(h, obj.Name())
-			if targs := t.TypeArgs(); targs != nil {
-				writeInt(int64(targs.Len()))
-				for i := range targs.Len() {
-					walkType(targs.At(i))
-				}
-			}
-			walkTypeParams(t.TypeParams())
-			walkType(t.Rhs())
 		case *types.Struct:
 			writePart(h, "struct")
 			writeInt(int64(t.NumFields()))
 			for i := range t.NumFields() {
 				f := t.Field(i)
 				writePart(h, f.Name())
-				if f.Embedded() {
-					writeInt(1)
-				} else {
-					writeInt(0)
-				}
+				writeBool(f.Embedded())
 				writePart(h, t.Tag(i))
 				walkType(f.Type())
 			}
@@ -1056,11 +1055,7 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 			}
 		case *types.Signature:
 			writePart(h, "sig")
-			if t.Variadic() {
-				writeInt(1)
-			} else {
-				writeInt(0)
-			}
+			writeBool(t.Variadic())
 			if recv := t.Recv(); recv != nil {
 				writePart(h, "recv")
 				walkType(recv.Type())
@@ -1096,11 +1091,7 @@ func hashPkgTypesNoPos(pkg *types.Package) [sha256.Size]byte {
 			writeInt(int64(t.Len()))
 			for i := range t.Len() {
 				term := t.Term(i)
-				if term.Tilde() {
-					writeInt(1)
-				} else {
-					writeInt(0)
-				}
+				writeBool(term.Tilde())
 				walkType(term.Type())
 			}
 		default:
@@ -1222,11 +1213,9 @@ func collectExportFiles(fset *token.FileSet, pkg *types.Package) []*token.File {
 	return files
 }
 
-// storeTypes writes the exported types of n to disk if they are available.
-func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
-	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {
-		return
-	}
+// writeTypes computes the position-free type digest of n.tpkg and writes
+// [noPosSum || gcexportdata] to n's .types cache file.
+func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]byte, bool) {
 	var noPosSum [sha256.Size]byte
 	if !isImmutablePkg(n.pkg) {
 		noPosSum = hashPkgTypesNoPos(n.tpkg)
@@ -1234,11 +1223,20 @@ func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
 	var buf bytes.Buffer
 	buf.Write(noPosSum[:])
 	if err := gcexportdata.Write(&buf, fset, n.tpkg); err != nil {
-		return
+		return noPosSum, false
 	}
 	c.stored.Store(true)
 	c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
-	if n.needed && n.content.transTypesNoPosHash == "" {
+	return noPosSum, true
+}
+
+// storeTypes writes the exported types of n to disk if they are available.
+func (c *diskCache) storeTypes(n *pkgNode, fset *token.FileSet) {
+	if c == nil || n.factCacheKey == "" || n.changed || n.tpkg == nil {
+		return
+	}
+	noPosSum, ok := c.writeTypes(n, fset)
+	if ok && n.needed && n.content.transTypesNoPosHash == "" {
 		if data, err := n.ownFacts.encodeGob(n.pkg.PkgPath); err == nil {
 			c.recordDigests(n, data, noPosSum)
 		}
@@ -1258,18 +1256,11 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 	c.stored.Store(true)
 	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, data)
 	if n.content.factKey != "" && n.content.factKey != n.factCacheKey {
-		c.putFramed(c.factsPath(n.content.factKey), factsFileMagic, data)
+		c.putRef(n.content.factKey, n.factCacheKey)
 	}
 	if n.tpkg != nil {
-		var noPosSum [sha256.Size]byte
-		if !isImmutablePkg(n.pkg) {
-			noPosSum = hashPkgTypesNoPos(n.tpkg)
-		}
-		c.recordDigests(n, data, noPosSum)
-		var buf bytes.Buffer
-		buf.Write(noPosSum[:])
-		if err := gcexportdata.Write(&buf, fset, n.tpkg); err == nil {
-			c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
+		if noPosSum, ok := c.writeTypes(n, fset); ok {
+			c.recordDigests(n, data, noPosSum)
 		}
 	}
 	if n.isRoot {
@@ -1281,17 +1272,32 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 // storeResult writes the results of a root under the conditions of store.
 func (c *diskCache) storeResult(n *pkgNode) {
 	if c != nil && n.factCacheKey != "" && !n.changed {
-		var buf bytes.Buffer
-		if err := gob.NewEncoder(&buf).Encode(cacheableResult(n.pkgResult)); err != nil {
-			return
-		}
-		data := buf.Bytes()
 		c.stored.Store(true)
-		c.putFramed(c.entryPath(n.rootCacheKey), resultFileMagic, data)
+		c.put(n.rootCacheKey, n.pkgResult)
 		if n.content.rootKey != "" && n.content.rootKey != n.rootCacheKey && !hasDepPosition(n.pkg, n.pkgResult) {
-			c.putFramed(c.entryPath(n.content.rootKey), resultFileMagic, data)
+			c.putRef(n.content.rootKey, n.rootCacheKey)
 		}
 	}
+}
+
+func (c *diskCache) refPath(key string) string {
+	return filepath.Join(c.dir, key[:2], key+".ref")
+}
+
+func (c *diskCache) getRef(key string) (string, bool) {
+	raw, err := os.ReadFile(c.refPath(key))
+	if err != nil || len(raw) != hex.EncodedLen(sha256.Size) {
+		return "", false
+	}
+	target := string(raw)
+	if !isHex(target) {
+		return "", false
+	}
+	return target, true
+}
+
+func (c *diskCache) putRef(key, target string) {
+	writeAtomicFile(c.refPath(key), []byte(target))
 }
 
 func (c *diskCache) factsPath(key string) string {
@@ -1525,7 +1531,7 @@ func isCacheFile(dir, name string) bool {
 		return true
 	}
 	key, ext, _ := strings.Cut(name, ".")
-	return (ext == "facts" || ext == "json" || ext == "types") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
+	return (ext == "facts" || ext == "json" || ext == "types" || ext == "ref") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
 }
 
 // isHex reports whether s has only the digits that package hex writes.

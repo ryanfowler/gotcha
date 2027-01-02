@@ -49,7 +49,7 @@ func TestCachePrune(t *testing.T) {
 		_, err := os.Stat(filepath.Join(c.dir, filepath.FromSlash(name)))
 		return err == nil
 	}
-	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + tempPrefix + "123"}
+	removed := []string{"ab/" + key + ".facts", "ab/" + key + ".types", "ab/" + key + ".json", "ab/" + key + ".ref", "ab/" + tempPrefix + "123"}
 	kept := []string{binHashFile, "notes.json", "ab/notes.json", "ab/" + key + ".txt", "cd/" + key + ".json", "src/" + key + ".json", "ab/" + key + "0.json"}
 	for _, name := range slices.Concat(removed, kept) {
 		write(name, old)
@@ -636,6 +636,7 @@ type Iface interface {
 }
 
 func Variadic(xs ...int) int { return len(xs) }
+func BasicNames(b byte, r rune, a any) {}
 `
 	encode := func(pkg *types.Package) []byte {
 		sum := hashPkgTypesNoPos(pkg)
@@ -678,6 +679,9 @@ func Variadic(xs ...int) int { return len(xs) }
 		"alias":           strings.Replace(baseSrc, "type Alias = Box[int]", "type Alias = Box[string]", 1),
 		"variadic":        strings.Replace(baseSrc, "func Variadic(xs ...int) int", "func Variadic(xs []int) int", 1),
 		"pointer recv":    strings.Replace(baseSrc, "func (b *Box[T]) Get() T", "func (b Box[T]) Get() T", 1),
+		"byte vs uint8":   strings.Replace(baseSrc, "b byte", "b uint8", 1),
+		"rune vs int32":   strings.Replace(baseSrc, "r rune", "r int32", 1),
+		"any vs iface{}":  strings.Replace(baseSrc, "a any", "a interface{}", 1),
 	}
 	for name, src := range mutations {
 		_, pkgX := checkSourcePkg(t, "example.com/p", src)
@@ -1022,5 +1026,58 @@ func TestContentCacheKeyMutations(t *testing.T) {
 	rp := c1.contentRootKeyParts(hashKeyParts(fp))
 	if hashKeyParts(rp) == hashKeyParts(omit(rp, "version")) {
 		t.Fatal("version prefix did not affect contentRootKey")
+	}
+}
+
+func TestHasDepPosition(t *testing.T) {
+	pkg := &packages.Package{GoFiles: []string{"/mod/pkg/own.go"}}
+	cases := []struct {
+		name string
+		res  pkgResult
+		want bool
+	}{
+		{
+			name: "own file and message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at own.go:42",
+			}}}},
+			want: false,
+		},
+		{
+			name: "foreign file path",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File: "/mod/dep/other.go",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign file:line in message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at driver-call.go:130",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign path with same basename in message",
+			res: pkgResult{Findings: []claim.Finding{{Finding: report.Finding{
+				File:    "/mod/pkg/own.go",
+				Message: "written at /mod/dep/own.go:130",
+			}}}},
+			want: true,
+		},
+		{
+			name: "foreign file in Reach",
+			res: pkgResult{Reach: &reach.Summary{
+				TestFiles: []string{"/mod/dep/dep_test.go"},
+			}},
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		if got := hasDepPosition(pkg, tc.res); got != tc.want {
+			t.Errorf("%s: hasDepPosition = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

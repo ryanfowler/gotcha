@@ -4456,6 +4456,23 @@ different object, path, or package.
   `Loop` nodes to `All` (marking extra returns as forced), and skipping `w.starts()` turned an open finding into a false proof after the blind walk.
   Because real projects rarely hit this path, any future shortcut must reuse the graph built by `Walk` for the same query rather than run a second walk.
 
+## Content-hash cache cutoff after an edit
+
+- Editing one file in a widely imported package previously invalidated the source-based cache key of every transitive importer (for example, 40 s for
+  one file in `kubernetes` `pkg/apis/core/types.go`).
+- Now each package also has a position-free content key built from its own inputs plus its dependencies' transitive position-free exported types
+  (`hashPkgTypesNoPos`) and transitive `.facts` hashes. Root results are stored under the content key only when a reflection walk (`hasDepPosition`)
+  confirms no string in the result cites a foreign `.go`/`.s` file or foreign `<file>.go:<line>`. Content-key hits never load `.types`: leaf roots
+  skip all work, while intermediate packages rebuild fresh `.types` with exact positions via the existing types-only path without running analyzers.
+- Measurement across 2,098 real roots (`moby ./daemon/...` 260/260, `consul ./...` 356/356, `kubernetes ./...` 1,482/1,482) showed 100 % have no
+  dependency position in `pkgResult`. First-edit line moves save 69.4 % of instructions on `pebble` (`internal/base/internal.go`, 6.55 s to 1.77 s),
+  54.2 % on `syncthing` (`lib/protocol/protocol.go`, 2.34 s to 1.24 s), and 32.3 % on `kubernetes ./...` (`pkg/apis/core/types.go`, 40.05 s to 27.62 s),
+  with cold-run overhead of -0.2 % on `bbolt`, +1.0 % on `syncthing`, and +1.5 % on `kubernetes ./...`.
+- Rejected earlier form with positions in the key (`typesPosHash` for direct dependencies): it gave no gain for edits that move lines on `pebble`
+  (+0.2 %), and could miss a line move in an indirect dependency `Y` whose type appeared in a direct dependency `X`. Calling `gcexportdata.Write` a
+  second time without a `FileSet` was also rejected because it added 22.6 % cold overhead on `kubernetes ./...` (re-exporting transitive API types in
+  every importer) and differed between `compactPackage` and `gcexportdata.Read` on `k8s.io/apimachinery/pkg/apis/meta/internalversion`.
+
 ## A test for the growth of the work
 
 - `internal/growth` scans 12 kinds of generated programs with the sizes n and 4n. It counts the executed statements of gotcha with the counters of
