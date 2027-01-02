@@ -52,6 +52,7 @@ func Excluded(b *ssa.BasicBlock) bool {
 	return false
 }
 
+// blockDirectlyExcluded reports whether no run takes the only edge to b.
 func blockDirectlyExcluded(b *ssa.BasicBlock) bool {
 	if len(b.Preds) != 1 {
 		return false

@@ -136,8 +136,11 @@ type blockCond struct {
 	excluded bool
 }
 
+// minIndexedCondsBlocks is the number of blocks from which condsOf keeps the conditions of a function.
 const minIndexedCondsBlocks = 16
 
+// condsOf returns the conditions of the blocks of fn, by the index of the block. A search through the dominators then visits only the blocks
+// with a condition. It returns nil for a small function, and if no analysis of its package runs: the meter keeps the result.
 func condsOf(fn *ssa.Function) []blockCond {
 	if fn == nil || len(fn.Blocks) < minIndexedCondsBlocks {
 		return nil

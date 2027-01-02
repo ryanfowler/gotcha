@@ -96,6 +96,7 @@ func (p *Program) claimedAt(instr ssa.Instruction, locked bool, depth int) Turn 
 	return p.claimedBlock(b, locked, depth)
 }
 
+// claimedBlock is claimedAt for each instruction of b. The turn of a block has the turn of the block that dominates it.
 func (p *Program) claimedBlock(b *ssa.BasicBlock, locked bool, depth int) Turn {
 	var key any = b
 	if locked || depth != 0 {
