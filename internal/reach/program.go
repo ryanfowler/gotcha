@@ -108,6 +108,8 @@ type Program struct {
 	initial  map[string]int // the number of calls in the initial values of package variables
 	// commands holds the function main of each command.
 	commands map[string]bool
+	// unused holds the functions of Summary.UnusedTests.
+	unused map[string]bool
 	// privacy keeps the results of private; see private.go.
 	privacy *privacy
 	// loops holds the functions that wait for events in a loop.
@@ -250,6 +252,7 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 		refs:       make(map[string][]string),
 		needs:      make(map[string][]string),
 		commands:   make(map[string]bool),
+		unused:     make(map[string]bool),
 		exposed:    make(map[string][]string),
 		fields:     make(map[string]map[string]string),
 		loops:      make(map[string]bool),
@@ -271,6 +274,9 @@ func newProgram(summaries []*Summary, complete bool) *Program {
 	for _, s := range summaries {
 		p.entries = append(p.entries, s.Entries...)
 		p.tests = append(p.tests, s.TestFiles...)
+		for _, fn := range s.UnusedTests {
+			p.unused[fn] = true
+		}
 		for _, fn := range s.Values {
 			p.values[fn], p.passed[fn] = true, true
 		}
