@@ -118,10 +118,13 @@ func TestGrowth(t *testing.T) {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
 			base, small, large := s.work(t, p.source(1), part), s.work(t, p.source(p.n), part), s.work(t, p.source(factor*p.n), part)
+			if small.total() <= base.total() {
+				t.Fatalf("the work does not depend on the size: %d and %d statements", base.total(), small.total())
+			}
 			got := float64(large.total()-base.total()) / float64(small.total()-base.total())
 			t.Logf("%d, %d, %d statements; growth %.1f", base.total(), small.total(), large.total(), got)
 			if work := large.total() / 1000; got > maxGrowth*p.growth || float64(work) > maxWork*float64(p.work) {
-				t.Errorf("a program of %d times the size needs %.1f times the work, usually %.1f times. The work is %d, usually %d. These statements grow the most:\n%s",
+				t.Errorf("a program of %d times the size needs %.1f times the work, usually %.1f times. The work is %d thousand statements, usually %d. These statements grow the most:\n%s",
 					factor, got, p.growth, work, p.work, large.largest(small))
 			}
 		})
@@ -139,8 +142,8 @@ func (s *scan) work(t *testing.T, source, part string) counts {
 	t.Helper()
 	dir, data := t.TempDir(), t.TempDir()
 	file := "package main\n\nimport (\n"
-	for name, path := range map[string]string{"context": "context", "fmt": "fmt", "http": "net/http", "os": "os", "sync": "sync"} {
-		if strings.Contains(source, name+".") {
+	for _, path := range []string{"context", "fmt", "net/http", "os", "sync"} {
+		if strings.Contains(source, filepath.Base(path)+".") {
 			file += strconv.Quote(path) + "\n"
 		}
 	}
@@ -156,7 +159,7 @@ func (s *scan) work(t *testing.T, source, part string) counts {
 	cmd := exec.Command(s.scanner, "--cache-dir", s.cache, "--config", "", "--confidence=unsupported", "-f", "json", ".")
 	cmd.Dir = dir
 	// The counters are not atomic, so only one thread runs.
-	cmd.Env = append(os.Environ(), "GOCOVERDIR="+data, "GOMAXPROCS=1", "GOWORK=off")
+	cmd.Env = append(os.Environ(), "GOCOVERDIR="+data, "GOMAXPROCS=1", "GOWORK=off", "GOTCHA_RACES_STATS=") // with statistics, gotcha does not use the cache
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	var exit *exec.ExitError
