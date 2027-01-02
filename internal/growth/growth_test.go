@@ -50,7 +50,7 @@ var functions = []program{
 			each(n, "func (s *store) work#() { s.inc(#); s.inc(2); s.mu.Lock(); s.n--; s.mu.Unlock() }") +
 			"func run(s *store) {\n" + each(n, "go s.work#()") + "}\n"
 	}},
-	{name: "wait group", n: 50, growth: 15.9, work: 54000, source: func(n int) string {
+	{name: "wait group", n: 50, growth: 10.9, work: 33500, source: func(n int) string {
 		return "func run(r []int) {\nvar wg sync.WaitGroup\n" + each(n, "wg.Add(1); go func() { defer wg.Done(); r[#] = 1 }()") + "wg.Wait()\nprintln(r[0])\n}\n"
 	}},
 	{name: "channel", n: 50, growth: 13.4, work: 40000, source: func(n int) string {
