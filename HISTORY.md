@@ -3985,6 +3985,18 @@ Known gaps:
 - gotcha does not see a new channel in a struct that is a field of the replaced struct. Then a write has no finding.
 - Only `request-race` knows this. `goroutine-race` still has a finding for such a handler.
 
+## Suspicions that stay as they are
+
+A search for mistakes in the code found these, and a small program confirmed them. No change is necessary or simple:
+
+- A handler behind about 20 nested wrappers that each call the next handler in two places costs one second more, and each wrapper more costs two
+  times as much (`placeOf` in `internal/reach`). No project has so many.
+- If one path to a map reads it under a lock and the other path does not, the last path in the code decides which of two rules has a finding
+  (`sameOwner` in `internal/locks`). Both rules name the same variable, and both are only likely.
+- `s.once = new(sync.Once)` for a field of type `*sync.Once` does not count as a new start. There is also no finding for a renewed field of type
+  `sync.Once`, for which it does count. Thus a race between two runs of the function stays silent.
+- `ownsPointee` in `internal/locks` examines the complete package for each question. nats-server and syncthing ask it no question.
+
 ## Code that an earlier step excludes
 
 `goroutine-race` proved a race in code that no run gets to, because of what the code did or gave before:

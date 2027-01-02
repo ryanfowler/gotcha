@@ -34,6 +34,23 @@ func sliceConcreteFull(a [4]int) {
 func appendConcreteExact(a [4]int) {
 	globalSlice = append([]int(nil), a[:]...)
 }
+
+func sliceToCapacity(b []int) {
+	globalSlice = b[:1][:cap(b[:1])]
+}
+
+func sliceToOwnCapacity(b []int) {
+	b = append(b, 1)
+	globalSlice = b[:cap(b)]
+}
+
+func sliceToLength(b []int) {
+	globalSlice = b[:len(b)]
+}
+
+func sliceToOtherCapacity(b, c []int) {
+	globalSlice = b[:cap(c)]
+}
 `
 
 func TestGivesSpareCapacityGenericArray(t *testing.T) {
@@ -48,6 +65,10 @@ func TestGivesSpareCapacityGenericArray(t *testing.T) {
 		{"sliceConcretePartial", true},
 		{"sliceConcreteFull", false},
 		{"appendConcreteExact", false},
+		{"sliceToCapacity", true}, // two slices for the function
+		{"sliceToOwnCapacity", false},
+		{"sliceToLength", false},
+		{"sliceToOtherCapacity", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn, func(t *testing.T) {
