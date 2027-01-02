@@ -10790,7 +10790,7 @@ func show(name string) {
 }
 `},
 	// The function that gets the value ends the program if there is no value.
-	{name: "nilresulthelper", rule: report.RuleNilResultUse, code: `
+	noFinding(pathCase{name: "nilresulthelper", rule: report.RuleNilResultUse, code: `
 type config struct{ text string }
 
 func demo() { show("missing") }
@@ -10820,7 +10820,7 @@ func show(name string) {
 	ensure(c)
 	fmt.Println(c.text)
 }
-`},
+`}),
 	// The caller knows that the value exists: it made the value, or it examined it before.
 	{name: "nilresultwritten", rule: report.RuleNilResultUse, code: `
 type config struct{ text string }

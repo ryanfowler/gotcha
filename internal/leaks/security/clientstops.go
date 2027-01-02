@@ -170,6 +170,9 @@ func (m *clientStops) failureOf(instr ssa.Instruction) (cause string, exits bool
 func stopsFor(instr ssa.Instruction) (err ssa.Value, exits bool) {
 	switch x := instr.(type) {
 	case *ssa.Panic:
+		if engine.StoppingCall(x) != nil {
+			return nil, false
+		}
 		return inspect.FailureBefore(x), false
 	case *ssa.Call:
 		if endsServer(x) {

@@ -394,6 +394,9 @@ func endsWithFailure(b *ssa.BasicBlock) bool {
 			})
 		}
 	}
+	if len(b.Preds) == 1 && engine.PassedCheck(b.Preds[0], b) != nil {
+		return endsWithFailure(b.Preds[0]) // b comes after the condition of the helper
+	}
 	return false
 }
 

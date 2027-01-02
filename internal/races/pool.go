@@ -375,7 +375,7 @@ func (c *checker) checkPoolDoublePuts(fn *ssa.Function, directPuts, deferPuts []
 			if !engine.Dominates(d1.instr, d2.instr) {
 				continue
 			}
-			if _, ok := canReachDeferRun(d2.instr); !ok {
+			if _, ok := c.canReachDeferRun(d2.instr); !ok {
 				continue
 			}
 			reportedDefer[d2.instr] = true

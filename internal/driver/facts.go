@@ -75,6 +75,8 @@ func copyKnownFact(dst, src analysis.Fact) bool {
 		*d = *src.(*facts.AtomicFields)
 	case *engine.NoReturn:
 		*d = *src.(*engine.NoReturn)
+	case *engine.Checks:
+		*d = *src.(*engine.Checks)
 	case *facts.Helper:
 		*d = *src.(*facts.Helper)
 	case *facts.CommandUse:

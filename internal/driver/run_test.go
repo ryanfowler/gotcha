@@ -535,6 +535,101 @@ func Decode(parts []string) (n int, err error) {
 	}
 }
 
+// A call of a helper that returns only for a good argument adds a condition to the function. A long test has hundreds of these calls.
+func TestWorkOfCheckedCalls(t *testing.T) {
+	const calls = 400
+	// The limit is also for the packages that the code imports, thus it imports none.
+	testModule(t, map[string]string{"app/app.go": `package app
+
+type failure struct{}
+
+func (failure) Error() string { return "empty" }
+
+type store struct{ n int }
+
+func (s *store) add(n int) error {
+	if n < 0 {
+		return failure{}
+	}
+	s.n += n
+	return nil
+}
+
+func noError(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func isTrue(ok bool) {
+	if !ok {
+		panic("false")
+	}
+}
+
+func Use(s *store, done chan error) {
+	err := s.add(1)
+` + strings.Repeat("\tnoError(err)\n\terr = s.add(s.n)\n\tisTrue(err == nil)\n\tnoError(s.add(2))\n", calls/3) + `	go func() { done <- s.add(3) }()
+	noError(<-done)
+}
+`})
+	defer func(limit int64) { maxWork = limit }(maxWork)
+	maxWork = 5_000 * calls
+	_, broken, err := Run(t.Context(), testSuite(t), []string{"./..."}, Options{Jobs: 4, CacheDir: t.TempDir()})
+	if err != nil || broken != nil {
+		t.Errorf("broken = %v, err = %v, want a complete analysis", broken, err)
+	}
+}
+
+// The state that decides the result of a call can depend on the call itself: the code sets the variable with the object again after it examined
+// the error, and a function literal reads the variable.
+func TestWorkOfReplacedObject(t *testing.T) {
+	testModule(t, map[string]string{"app/app.go": `package app
+
+type failure struct{}
+
+func (failure) Error() string { return "empty" }
+
+type appender interface{ Commit() error }
+
+type first struct{ n int }
+
+func (f *first) Commit() error {
+	if f.n == 0 {
+		return failure{}
+	}
+	return nil
+}
+
+type second struct{ n int }
+
+func (s *second) Commit() error {
+	if s.n == 1 {
+		return failure{}
+	}
+	return nil
+}
+
+func Use(ok bool, done chan error) error {
+	var app appender = &first{}
+	if err := app.Commit(); err != nil {
+		return err
+	}
+	app = &second{}
+	ch := make(chan error)
+	go func() { ch <- app.Commit() }()
+	if ok {
+		return nil
+	}
+	return <-ch
+}
+`})
+	rep, broken, err := Run(t.Context(), testSuite(t, report.RuleGoroutineLeak), []string{"./..."}, Options{Jobs: 4, CacheDir: t.TempDir()})
+	if err != nil || broken != nil || len(rep.Findings) != 1 {
+		t.Errorf("report = %v, broken = %v, err = %v, want the leak of the goroutine", rep, broken, err)
+	}
+}
+
 // After the analyzers, the driver asks package outcome about the doubts of the findings. The limit counts this work together with that of the
 // analyzers: if they leave no unit, these questions stop the analysis, and the package has no findings.
 func TestWorkLimitAfterAnalyzers(t *testing.T) {

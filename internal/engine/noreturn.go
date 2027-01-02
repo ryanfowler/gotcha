@@ -31,7 +31,7 @@ var NoReturnAnalyzer = &analysis.Analyzer{
 	Requires:   []*analysis.Analyzer{Syntax},
 	Run:        runNoReturn,
 	ResultType: reflect.TypeFor[*noReturnResult](),
-	FactTypes:  []analysis.Fact{new(NoReturn)},
+	FactTypes:  []analysis.Fact{new(NoReturn), new(Checks)},
 }
 
 type noReturnResult struct {
@@ -39,8 +39,10 @@ type noReturnResult struct {
 	imported map[*types.Func]bool
 	// ending has the positions of the calls that end the run, if the SSA builder does not know it; see findEndings.
 	ending map[token.Pos]bool
-	source *source  // the syntax for the SSA form, or nil for that of the pass
-	built  *Program // the SSA form, if findEndings needed it and found nothing
+	// checked has the calls that return only for a good argument, by their position; see findChecks.
+	checked map[token.Pos][]Check
+	source  *source  // the syntax for the SSA form, or nil for that of the pass
+	built   *Program // the SSA form, if findEndings needed it and found nothing
 }
 
 // neverReturns reports whether fn, which code of the package self uses, never
@@ -130,6 +132,11 @@ func runNoReturn(pass *analysis.Pass) (any, error) {
 	case open:
 		r = find(false)
 		r.findEndings(pass)
+	}
+	r.findChecks(pass, decls, funcDecls)
+	if len(r.ending) > 0 || len(r.checked) > 0 {
+		r.built = nil
+		r.source = r.addStops(pass)
 	}
 	for fn := range r.local {
 		pass.ExportObjectFact(fn, new(NoReturn))
