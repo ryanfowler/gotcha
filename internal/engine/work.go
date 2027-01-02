@@ -20,7 +20,7 @@ const depthInterval = 1 << 14
 
 // A meter counts the work of all analyzers for one package.
 type meter struct {
-	prog       *ssa.Program // set before a search can find the meter
+	prog       atomic.Pointer[ssa.Program] // atomic, because the packages that share an entry of quickMeters read it
 	max, done  atomic.Int64
 	stoppedIn  atomic.Pointer[ssa.Function] // nil if the work is below the limit
 	soleStores sync.Map                     // ssa.Value to *ssa.Store (nil if none)
@@ -60,9 +60,9 @@ func LimitWork(pkg *types.Package, units int64) (end func() error) {
 
 // forgetProgram ends the connection of m with its program. Without this, the program and all types that it uses stay in memory.
 func (m *meter) forgetProgram() {
-	if m.prog != nil {
-		meters.Delete(m.prog)
-		quickMeter(m.prog).CompareAndSwap(m, nil)
+	if prog := m.prog.Load(); prog != nil {
+		meters.Delete(prog)
+		quickMeter(prog).CompareAndSwap(m, nil)
 	}
 }
 
@@ -72,7 +72,7 @@ func startMeter(prog *ssa.Program, pkg *types.Package) {
 	if m, ok := meters.Load(pkg); ok {
 		m := m.(*meter)
 		m.forgetProgram()
-		m.prog = prog
+		m.prog.Store(prog)
 		meters.Store(prog, m)
 		quickMeter(prog).Store(m)
 	}
@@ -83,7 +83,7 @@ func meterOf(fn *ssa.Function) *meter {
 		return nil
 	}
 	m := quickMeter(fn.Prog).Load()
-	if m != nil && m.prog == fn.Prog {
+	if m != nil && m.prog.Load() == fn.Prog {
 		return m
 	}
 	slow, ok := meters.Load(fn.Prog)
