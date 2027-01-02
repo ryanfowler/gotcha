@@ -41,8 +41,11 @@ const (
 const (
 	tempPrefix  = ".gotcha-cache-"
 	binHashFile = ".gotcha-binary"
-	stableAge   = 2 * time.Second
 )
+
+// stableAge is the time after which a write to a file surely gives it a new modification time. The clock of some file systems
+// has steps of 2 s. Only a test changes it.
+var stableAge = 2 * time.Second
 
 // minRealModTime rejects constant timestamps (such as 0, 1, or pre-2009
 // SOURCE_DATE_EPOCH values) that packages or containers assign to binaries.
@@ -694,7 +697,7 @@ func (c *diskCache) loadContent(n *pkgNode) (factsHit, fullHit bool) {
 	n.content.factsData = factsData
 	markUsed(c.refPath(n.content.factKey), now)
 	markUsed(c.factsPath(targetFactKey), now)
-	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, factsData)
+	writeFramed(c.factsPath(n.factCacheKey), factsFileMagic, factsData)
 	return true, false
 }
 
@@ -1069,7 +1072,7 @@ func (c *diskCache) getTypes(key string) (exportData []byte, noPosSum [sha256.Si
 	if key == "" {
 		return nil, noPosSum, false
 	}
-	data, ok := c.getFramed(c.typesPath(key), typesFileMagic)
+	data, ok := readFramed(c.typesPath(key), typesFileMagic)
 	if !ok || len(data) < sha256.Size {
 		return nil, noPosSum, false
 	}
@@ -1157,7 +1160,7 @@ func (c *diskCache) writeTypes(n *pkgNode, fset *token.FileSet) ([sha256.Size]by
 		return noPosSum, false
 	}
 	c.stored.Store(true)
-	c.putFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
+	writeFramed(c.typesPath(n.factCacheKey), typesFileMagic, buf.Bytes())
 	return noPosSum, true
 }
 
@@ -1196,7 +1199,7 @@ func (c *diskCache) store(n *pkgNode, fset *token.FileSet) error {
 		return err
 	}
 	c.stored.Store(true)
-	c.putFramed(c.factsPath(n.factCacheKey), factsFileMagic, data)
+	writeFramed(c.factsPath(n.factCacheKey), factsFileMagic, data)
 	if n.content.factKey != "" && n.content.factKey != n.factCacheKey {
 		c.putRef(n.content.factKey, n.factCacheKey)
 	}
@@ -1251,13 +1254,13 @@ func (c *diskCache) typesPath(key string) string {
 }
 
 func (c *diskCache) getFacts(key string) ([]byte, bool) {
-	return c.getFramed(c.factsPath(key), factsFileMagic)
+	return readFramed(c.factsPath(key), factsFileMagic)
 }
 
-// getFramed reads and validates a cache file (4-byte magic + 32-byte SHA-256
+// readFramed reads and validates a cache file (4-byte magic + 32-byte SHA-256
 // checksum + payload). Missing, truncated, zero-length, or corrupted files are
 // treated as cache misses so the package is re-analyzed.
-func (c *diskCache) getFramed(path, magic string) ([]byte, bool) {
+func readFramed(path, magic string) ([]byte, bool) {
 	raw, err := os.ReadFile(path)
 	headerLen := len(magic) + sha256.Size
 	if err != nil || len(raw) < headerLen {
@@ -1274,7 +1277,7 @@ func (c *diskCache) getFramed(path, magic string) ([]byte, bool) {
 	return payload, true
 }
 
-func (c *diskCache) putFramed(path, magic string, data []byte) {
+func writeFramed(path, magic string, data []byte) {
 	sum := sha256.Sum256(data)
 	framed := make([]byte, 0, len(magic)+sha256.Size+len(data))
 	framed = append(framed, magic...)
@@ -1293,8 +1296,34 @@ func (c *diskCache) entryPath(key string) string {
 var resultTypes = sync.OnceValue(func() []byte {
 	var buf bytes.Buffer
 	newResultEncoder(&buf)
+	// The other types of the cache get their numbers here too. If not, the numbers of the facts would depend on the files that a run reads.
+	for _, v := range []any{packageList{}, map[string]fileHash{}} {
+		if err := gob.NewEncoder(io.Discard).Encode(v); err != nil {
+			panic(fmt.Sprintf("the cache has a type that gob cannot encode: %v", err))
+		}
+	}
 	return buf.Bytes()
 })
+
+// readGob reads into v what writeGob wrote. It returns false if there is no such file, or if it is damaged.
+func readGob(path, magic string, v any) bool {
+	resultTypes() // before gob gives a number to the types of v
+	data, ok := readFramed(path, magic)
+	if !ok || gob.NewDecoder(bytes.NewReader(data)).Decode(v) != nil {
+		return false
+	}
+	markUsed(path, time.Now())
+	return true
+}
+
+// writeGob replaces a file of the cache.
+func writeGob(path, magic string, v any) {
+	resultTypes() // as in readGob
+	var buf bytes.Buffer
+	if gob.NewEncoder(&buf).Encode(v) == nil {
+		writeFramed(path, magic, buf.Bytes())
+	}
+}
 
 // newResultEncoder returns an encoder that has written resultTypes to w.
 func newResultEncoder(w io.Writer) *gob.Encoder {
@@ -1323,7 +1352,7 @@ var resultDecoders = sync.Pool{New: func() any {
 
 // get reads the results of a root package.
 func (c *diskCache) get(key string) (res pkgResult, ok bool) {
-	data, ok := c.getFramed(c.entryPath(key), resultFileMagic)
+	data, ok := readFramed(c.entryPath(key), resultFileMagic)
 	if !ok {
 		return pkgResult{}, false
 	}
@@ -1363,7 +1392,7 @@ func (c *diskCache) put(key string, res pkgResult) {
 	if err := enc.Encode(cacheableResult(res)); err != nil {
 		return
 	}
-	c.putFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
+	writeFramed(c.entryPath(key), resultFileMagic, buf.Bytes())
 }
 
 func writeAtomicFile(path string, data []byte) {
@@ -1514,7 +1543,7 @@ func isCacheFile(dir, name string) bool {
 		return true
 	}
 	key, ext, _ := strings.Cut(name, ".")
-	return (ext == "facts" || ext == "json" || ext == "types" || ext == "ref" || ext == "hashes") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
+	return (ext == "facts" || ext == "json" || ext == "types" || ext == "ref" || ext == "hashes" || ext == "list") && len(key) == hex.EncodedLen(sha256.Size) && isHex(key) && strings.HasPrefix(key, dir)
 }
 
 // isHex reports whether s has only the digits that package hex writes.

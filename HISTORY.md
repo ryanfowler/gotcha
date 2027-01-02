@@ -4527,6 +4527,28 @@ different object, path, or package.
   (0.16 to 0.18 s for 9,442 files). On the slow machine, 40 workers need 2.3 s and not 6 to 10 s.
 - Rejected: a list of numbers for each field, and not a map of structures, in the file of the hashes. It reads 70,000 hashes in 65 ms and not in 114 ms, for
   20 more lines.
+- `go list` opens each source file to read its imports. The cache now keeps the list of the packages, and the stamp of each file and directory that
+  the go command read for it (`pkglist.go`). If a stamp changed, the run reads the file, and compares only the part that the go command uses. For packages
+  with C code or with errors, and for tests with `go:embed`, a run asks the go command each time, but only about them and with `go list -find`.
+- Runs with a full cache, all rules, 6 processors, median of 5, and the source files that gotcha and the go command open:
+
+  | Project | Time before | Time now | Files before | Files now |
+  | --- | --- | --- | --- | --- |
+  | `tailscale` | 3.5 s | 2.1 s | 21,574 | 494 |
+  | `kubernetes` | 4.4 s | 2.1 s | 47,027 | 339 |
+  | `cockroach` | 4.5 s | 2.2 s | 46,079 | 360 |
+
+  A cold run needs 0.1 % more instructions on `kubernetes` (805.8 B to 806.9 B).
+- Learned about the go command: An empty directory `vendor` changes the list. With tests, the list also depends on the names of the test functions,
+  because the main package of a test is a file that the go command makes. For some wrong files, the error text depends on whether the file is 2 s old.
+  Without tests, a changed test file does not change the list, so such a change does not need a new one. If an import has an error, the go command does
+  not run cgo for the package, but `-find` does.
+- Package `gob` gives numbers to types in the order of their first use in a process, and these numbers are in the keys of the results. When only some
+  runs read a list, the keys changed, and the second run analyzed all again. Now all types of the cache get their numbers at the same place.
+- A list is for the cache only if each file was 2 s old at the start of `go list`. So the run directly after a new import makes the list, and the next run
+  makes it again. A change of a function in a file with C code also needs a new list.
+- Rejected: to predict the result of cgo, of `pkg-config` or of a missing module without the go command. The `-find` question needs 0.1 s for 300 packages with
+  C code. Also rejected: lists for patterns that are import paths, for `-mod=mod`, `-modfile`, `-overlay` and `-toolexec`, and for other package drivers.
 
 ## Time and memory after the analysis of a very large program
 

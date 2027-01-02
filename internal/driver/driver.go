@@ -78,7 +78,7 @@ func Run(ctx context.Context, s *suite.Suite, patterns []string, o Options) (rep
 	start := time.Now()
 	o.Progress.Stage("loading packages")
 	tags := normalTags(o.Tags)
-	l, err := load(ctx, o.Dir, patterns, s.IncludeTests, tags)
+	l, err := load(ctx, listQuery{o.Dir, patterns, s.IncludeTests, tags}, o.CacheDir, start)
 	if ctx.Err() != nil { // the error of the stopped go command does not tell why
 		return nil, nil, context.Cause(ctx)
 	}
