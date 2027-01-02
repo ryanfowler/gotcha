@@ -141,18 +141,19 @@ type lockAcq struct {
 
 // lockEdge records one site where a function acquires To while holding From.
 type lockEdge struct {
-	From     string     `json:"from"`
-	To       string     `json:"to"`
-	FromName string     `json:"fn_from"`
-	ToName   string     `json:"fn_to"`
-	FromExcl bool       `json:"fx,omitempty"`
-	ToExcl   bool       `json:"tx,omitempty"`
-	Func     string     `json:"f"`
-	Symbol   string     `json:"s"`
-	File     string     `json:"file"`
-	Line     int        `json:"l"`
-	Column   int        `json:"c"`
-	Gates    []lockGate `json:"g,omitempty"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	FromName string `json:"fn_from"`
+	ToName   string `json:"fn_to"`
+	FromExcl bool   `json:"fx,omitempty"`
+	ToExcl   bool   `json:"tx,omitempty"`
+	Func     string `json:"f"`
+	Symbol   string `json:"s"`
+	File     string `json:"file"`
+	Line     int    `json:"l"`
+	Column   int    `json:"c"`
+	// Gates are the other locks that the function holds at the site. They can contain From, but not To: the edges of one site share them.
+	Gates []lockGate `json:"g,omitempty"`
 	// Held and Taken are the locks From and To in the frame of Func, or nil.
 	Held  *claim.Object     `json:"h,omitempty"`
 	Taken *claim.Object     `json:"t,omitempty"`

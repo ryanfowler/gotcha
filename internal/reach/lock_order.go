@@ -462,19 +462,19 @@ func compareLockEdges(a, b packageLockEdge) int {
 // least one side exclusive) that serializes them, including one edge's held
 // lock appearing as a gate of the other.
 func sharesLockGate(a, b lockEdge) bool {
-	hasGate := func(gates []lockGate, id string, otherExcl bool) bool {
-		for _, g := range gates {
-			if g.ID == id && (g.Excl || otherExcl) {
+	hasGate := func(e lockEdge, id string, otherExcl bool) bool {
+		for _, g := range e.Gates {
+			if g.ID == id && id != e.From && (g.Excl || otherExcl) {
 				return true
 			}
 		}
 		return false
 	}
-	if hasGate(a.Gates, b.From, b.FromExcl) || hasGate(b.Gates, a.From, a.FromExcl) {
+	if hasGate(a, b.From, b.FromExcl) || hasGate(b, a.From, a.FromExcl) {
 		return true
 	}
 	for _, ga := range a.Gates {
-		if hasGate(b.Gates, ga.ID, ga.Excl) {
+		if ga.ID != a.From && hasGate(b, ga.ID, ga.Excl) {
 			return true
 		}
 	}
