@@ -1,6 +1,8 @@
 package reach
 
 import (
+	"slices"
+
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/ryanfowler/gotcha/internal/engine"
@@ -18,31 +20,39 @@ import (
 // The names of two channels can be equal although the channels are different, and a goroutine can use data after its signal. So the answer
 // is never that there surely is an order.
 
-type instrSignals struct {
-	instr ssa.Instruction
-	sigs  []engine.Signal
+// funcWaits holds the instructions of a function that ordered examines for each goroutine that the function starts.
+type funcWaits struct {
+	fn    *ssa.Function
+	locks []*ssa.Call // the calls for which Signals.LocksElse is true
+	waits []wait
 }
 
-func (s *summarizer) scanOrdered(fn *ssa.Function) {
-	if s.orderedFn == fn {
-		return
+// wait is an instruction, which starts no goroutine, with its signals.
+type wait struct {
+	instr   ssa.Instruction
+	signals []engine.Signal
+}
+
+// waitsOf returns the waits of fn. It keeps them for the next call, which is usually for the same function.
+func (s *summarizer) waitsOf(fn *ssa.Function) *funcWaits {
+	if s.waits != nil && s.waits.fn == fn {
+		return s.waits
 	}
-	s.orderedFn = fn
-	s.orderedLocks = s.orderedLocks[:0]
-	s.orderedSigs = s.orderedSigs[:0]
+	s.waits = &funcWaits{fn: fn}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			if call, ok := instr.(*ssa.Call); ok && s.signals.LocksElse(call) {
-				s.orderedLocks = append(s.orderedLocks, call)
+				s.waits.locks = append(s.waits.locks, call)
 			}
 			if _, starts := instr.(*ssa.Go); starts {
 				continue // the waits of another goroutine
 			}
-			if sigs := s.signals.At(instr); len(sigs) > 0 {
-				s.orderedSigs = append(s.orderedSigs, instrSignals{instr, sigs})
+			if signals := s.signals.At(instr); len(signals) > 0 {
+				s.waits.waits = append(s.waits.waits, wait{instr, signals})
 			}
 		}
 	}
+	return s.waits
 }
 
 // ordered reports whether two runs of fn possibly start their goroutines with the instruction at so that they never run at the same time.
@@ -56,23 +66,15 @@ func (s *summarizer) ordered(fn *ssa.Function, at ssa.CallInstruction, held lock
 	if len(gives) == 0 {
 		return false
 	}
-	s.scanOrdered(fn)
-	mayHold := held.MayHold()
-	if !mayHold {
-		for _, call := range s.orderedLocks {
-			if engine.MayPrecede(call, at, nil) {
-				mayHold = true
-				break
-			}
-		}
-	}
+	known := s.waitsOf(fn)
+	mayHold := held.MayHold() || slices.ContainsFunc(known.locks, func(call *ssa.Call) bool { return engine.MayPrecede(call, at, nil) })
 	frees := func(instr ssa.Instruction) bool { return freesAll(instr, held) }
-	for _, e := range s.orderedSigs {
+	for _, e := range known.waits {
 		if e.instr == at {
 			continue
 		}
 		_, deferred := e.instr.(*ssa.Defer)
-		for _, w := range e.sigs {
+		for _, w := range e.signals {
 			if !w.WaitsFor(gives) {
 				continue
 			}
