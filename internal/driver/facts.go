@@ -29,6 +29,7 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 	defer gobRegMu.Unlock()
 
 	seen := make(map[*analysis.Analyzer]bool)
+	var added []analysis.Fact
 	var visit func(a *analysis.Analyzer)
 	visit = func(a *analysis.Analyzer) {
 		if seen[a] {
@@ -40,6 +41,7 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 			if !gobRegFactType[t] {
 				gob.Register(f)
 				gobRegFactType[t] = true
+				added = append(added, f)
 			}
 		}
 		for _, req := range a.Requires {
@@ -48,6 +50,20 @@ func registerAnalyzerFacts(analyzers []*analysis.Analyzer) {
 	}
 	for _, a := range analyzers {
 		visit(a)
+	}
+	// Pre-encode newly registered fact types in deterministic order so
+	// encoding/gob assigns identical global type IDs across processes even
+	// when packages are encoded concurrently.
+	if len(added) > 0 {
+		slices.SortFunc(added, func(a, b analysis.Fact) int {
+			return compareType(reflect.TypeOf(a), reflect.TypeOf(b))
+		})
+		sample := make([]gobFact, len(added))
+		for i, f := range added {
+			sample[i] = gobFact{Fact: f}
+		}
+		var discard bytes.Buffer
+		_ = gob.NewEncoder(&discard).Encode(sample)
 	}
 }
 
@@ -250,6 +266,9 @@ func (pf *pkgFacts) encodeGob(pkgPath string) ([]byte, error) {
 	}
 	slices.SortFunc(gfacts, func(x, y gobFact) int {
 		if c := strings.Compare(string(x.Object), string(y.Object)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(x.Name, y.Name); c != 0 {
 			return c
 		}
 		return strings.Compare(reflect.TypeOf(x.Fact).String(), reflect.TypeOf(y.Fact).String())

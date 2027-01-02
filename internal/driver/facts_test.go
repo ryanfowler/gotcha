@@ -1,10 +1,13 @@
 package driver
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -229,4 +232,74 @@ func C() {}
 		})
 	}
 	wg.Wait()
+}
+
+// TestFactsDeterministic verifies that two cold runs produce byte-for-byte
+// identical .facts files, including for methods used as bound method values.
+func TestFactsDeterministic(t *testing.T) {
+	testModule(t, map[string]string{
+		"dep/dep.go": `package dep
+
+import "io"
+
+type Writer struct{}
+
+func (w *Writer) WriteTo(dst io.Writer, data []byte) error {
+	_, err := dst.Write(data)
+	return err
+}
+
+func Use(w *Writer, dst io.Writer, data []byte) error {
+	fn := w.WriteTo
+	return fn(dst, data)
+}
+`,
+		"main.go": `package main
+
+import (
+	"bytes"
+	"example.com/m/dep"
+)
+
+func main() {
+	var b bytes.Buffer
+	_ = dep.Use(&dep.Writer{}, &b, nil)
+}
+`,
+	})
+
+	s := testSuite(t)
+	d1, d2 := t.TempDir(), t.TempDir()
+	for _, dir := range []string{d1, d2} {
+		if _, broken, err := Run(t.Context(), s, []string{"./..."}, Options{Jobs: 4, CacheDir: dir}); err != nil || broken != nil {
+			t.Fatalf("Run: err=%v broken=%v", err, broken)
+		}
+	}
+	checked := 0
+	err := filepath.WalkDir(d1, func(p1 string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(p1) != ".facts" {
+			return err
+		}
+		rel, _ := filepath.Rel(d1, p1)
+		p2 := filepath.Join(d2, rel)
+		b1, err := os.ReadFile(p1)
+		if err != nil {
+			return err
+		}
+		b2, err := os.ReadFile(p2)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(b1, b2) {
+			t.Errorf(".facts differ for %s: len=(%d, %d)", rel, len(b1), len(b2))
+		}
+		checked++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked == 0 {
+		t.Fatal("no .facts files compared")
+	}
 }

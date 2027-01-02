@@ -34,7 +34,7 @@ var Analyzer = &analysis.Analyzer{
 		r.failures.examine(r)
 		r.examineStops()
 		for fn, stop := range r.stops {
-			if obj, ok := fn.Object().(*types.Func); ok && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
+			if obj, ok := fn.Object().(*types.Func); ok && fn.Synthetic == "" && obj.Origin() == obj && obj.Pkg() == pass.Pkg {
 				pass.ExportObjectFact(obj, stop)
 			}
 		}
