@@ -76,8 +76,12 @@ func (r *run) check(n *pkgNode, typesOnly, withInfo bool) (*checkedPackage, erro
 			p.syntax.info.Scopes = make(map[ast.Node]*types.Scope)
 		}
 	}
+	imp := newImporter(n)
+	if r.loaded != nil {
+		imp = r.loaded.importer(n)
+	}
 	conf := &types.Config{
-		Importer:         newImporter(n),
+		Importer:         imp,
 		Sizes:            p.sizes,
 		IgnoreFuncBodies: typesOnly,
 	}

@@ -184,6 +184,7 @@ type run struct {
 	roots, all []*pkgNode
 	keepsTypes bool            // a new analysis of a package needs the types and the facts of its dependencies, and no cache has them
 	asked      map[string]bool // see decide
+	loaded     *loadedImports  // non-nil during decide when imports are preloaded from cache
 }
 
 // analyze runs the suite on the roots and on their dependencies. The run then has a
@@ -225,17 +226,48 @@ func analyze(ctx context.Context, s *suite.Suite, roots []*packages.Package, cac
 // such a root.
 func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progress) (isNew bool, err error) {
 	maps.Copy(r.asked, asked)
+	var todo []*pkgNode
 	for _, n := range r.all {
 		if n.isRoot && n.pkgErr == nil {
 			n.cached = n.Reach == nil || !n.Reach.IsAsked(asked)
-			isNew = isNew || !n.cached
+			if !n.cached {
+				todo = append(todo, n)
+			}
 		}
 		n.needed, n.rdeps, n.transDeps, n.height, n.sourceBytes = false, nil, nil, 0, 0
 		n.remImporters.Store(0)
 	}
-	if !isNew {
+	if len(todo) == 0 {
 		return false, nil
 	}
+	defer progress.Stage("settling findings")
+
+	if r.cache != nil {
+		loaded, ok, err := r.loadImports(ctx, todo)
+		if err != nil {
+			return true, err
+		}
+		if ok {
+			for _, n := range todo {
+				n.remDeps.Store(0)
+				for _, f := range n.pkg.CompiledGoFiles {
+					n.sourceBytes += r.cache.fileSize(f)
+				}
+			}
+			sub := &run{
+				suite:   r.suite,
+				cache:   r.cache,
+				workers: r.workers,
+				filters: r.filters,
+				fset:    loaded.fset,
+				asked:   r.asked,
+				loaded:  loaded,
+			}
+			progress.Packages(len(todo), false)
+			return true, sub.processAll(ctx, todo, progress)
+		}
+	}
+
 	work := selectWork(r.all, r.cache)
 	roots := 0
 	for _, n := range work {
@@ -244,9 +276,7 @@ func (r *run) decide(ctx context.Context, asked map[string]bool, progress Progre
 		}
 	}
 	progress.Packages(len(work), len(work) > roots)
-	err = r.processAll(ctx, work, progress)
-	progress.Stage("settling findings")
-	return true, err
+	return true, r.processAll(ctx, work, progress)
 }
 
 // processAll processes the nodes, each one after its imports. It stops after the
@@ -257,7 +287,7 @@ func (r *run) processAll(ctx context.Context, work []*pkgNode, progress Progress
 	}
 	ready := newReadyQueue(len(work), r.workers)
 	for _, n := range work {
-		if len(n.deps) == 0 {
+		if n.remDeps.Load() == 0 {
 			ready.push(n)
 		}
 	}
@@ -408,8 +438,12 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 	}
 	if r.cache != nil {
 		n.changed = !checked.current || !r.cache.verifyUnparsed(n.pkg) || n.defect != nil
-		for _, dep := range n.deps {
-			n.changed = n.changed || dep.changed
+		if r.loaded != nil {
+			n.changed = n.changed || r.loaded.depChanged[n]
+		} else {
+			for _, dep := range n.deps {
+				n.changed = n.changed || dep.changed
+			}
 		}
 	}
 	if n.needed && !hasTypes {
@@ -424,14 +458,19 @@ func (r *run) process(n *pkgNode) (cached bool, err error) {
 		return cached, nil
 	}
 
-	imported := make(map[*types.Package]*pkgFacts, len(n.transDeps))
-	n.without = nil
-	for _, dep := range n.transDeps {
-		if dep.defect != nil {
-			n.without = append(n.without, dep.pkg.PkgPath)
-		}
-		if dep.tpkg != nil && dep.ownFacts != nil {
-			imported[dep.tpkg] = dep.ownFacts
+	var imported map[*types.Package]*pkgFacts
+	if r.loaded != nil {
+		imported, n.without = r.loaded.dependencies(n)
+	} else {
+		imported = make(map[*types.Package]*pkgFacts, len(n.transDeps))
+		n.without = nil
+		for _, dep := range n.transDeps {
+			if dep.defect != nil {
+				n.without = append(n.without, dep.pkg.PkgPath)
+			}
+			if dep.tpkg != nil && dep.ownFacts != nil {
+				imported[dep.tpkg] = dep.ownFacts
+			}
 		}
 	}
 	facts := newFactSet(checked.types, imported)
