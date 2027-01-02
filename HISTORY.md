@@ -4552,13 +4552,13 @@ A generated program has 10,040 packages and 3,000 findings. It ran with an empty
 - The summaries of `kubernetes ./...` have 96 MB of text, but only 15 MB of it is different. Each summary now keeps one copy of equal texts
   (251 MB to 180 MB in use with a full cache). A run with a full cache needs about 6 % more instructions, on all processors.
 - The check for 32-bit platforms looks at the imports of each command once, and not once for each package with a finding.
-- The join of the summaries uses the lists of names of a summary without a copy. This gives little: 199 MB and not 205 MB, and no clear change of the time.
 - During an analysis with an empty cache, the program of the table keeps 640 MB at most, and `kubernetes ./...` 437 MB. The parts are the summaries (49 % and
   35 %), the facts for the importers (about 33 %), and the types (13 % and 19 %). The largest memory of the process is 5 to 7 times larger: the rest is the work on the
   current packages, and memory that the collector did not free yet. With `GOGC`, the work of the collector depends on the allocated bytes, and only a little on the
   memory in use.
 - Writing the types of the packages to the cache makes 34 % of all allocated bytes of a run of `kubernetes ./...` with an empty cache, and 18 % of the generated
   program. This is the largest single part that is known now.
+- Rejected: the join of the summaries uses the lists of names of a summary without a copy. It saves 6 of 205 MB, and no clear time.
 - Rejected: one table of texts for all summaries. It needs a lock, and it saves only 17 MB more.
 - Rejected: a list of the fields with text, in place of a walk through the types of a summary. It needs twice the code, a new field is easy to forget, and
   it saved less.
